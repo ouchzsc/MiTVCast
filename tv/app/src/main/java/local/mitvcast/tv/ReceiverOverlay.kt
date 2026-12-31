@@ -135,12 +135,12 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         if (failed) {
             c.label(error, 80f, 382f, 23f, accent, 620f)
             val target = if (canBrowse) "共享目录" else "等待界面"
-            c.label("按返回键回到" + target + "，或从 Mac 重新投屏。", 80f, 427f, 23f, secondary)
+            c.label("按返回键回到" + target + "，或从电脑重新投屏。", 80f, 427f, 23f, secondary)
         } else if (offline) {
             c.label("请检查电视的网络连接。", 80f, 382f, 25f, secondary)
             c.label("连接后重新打开 MiTVCast。", 80f, 427f, 25f, secondary)
         } else {
-            c.label("在同一局域网的 Mac 上打开 MiTVCast。", 80f, 382f, 25f, secondary)
+            c.label("在同一局域网的电脑上打开 MiTVCast。", 80f, 382f, 25f, secondary)
             c.label("选择这台电视，点击「共享目录」或「开始投屏」。", 80f, 427f, 25f, secondary)
             if (canBrowse) {
                 brush.color = mint
@@ -217,7 +217,7 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         }
         val center = if (state == "PAUSED_PLAYBACK") "确定  继续播放" else "确定  暂停"
         c.label(center, 76f, 635f, 21f, white)
-        val arrows = if (seekable) "左右键  快退 / 快进 10 秒" else "可在 Mac 上调整进度"
+        val arrows = if (seekable) "左右键  快退 / 快进 10 秒" else "可在电脑上调整进度"
         c.label(arrows, 325f, 635f, 21f, secondary)
         c.label("返回  结束投屏", 1204f, 635f, 21f, secondary, right = true)
     }

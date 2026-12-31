@@ -45,8 +45,8 @@ internal class LibraryView(
         private set
 
     private val timeout = Runnable {
-        fail(if (request == Request.PLAY) "Mac 暂未开始播放，请检查 Mac 后重试"
-            else "目录读取超时，请检查 Mac 的连接后刷新")
+        fail(if (request == Request.PLAY) "电脑暂未开始播放，请检查电脑后重试"
+            else "目录读取超时，请检查电脑的连接后刷新")
     }
 
     fun reset() {
@@ -69,7 +69,7 @@ internal class LibraryView(
             }
             "page" -> receivePage(message)
             "libraryError" -> if (request != null) {
-                fail(message.optString("error").ifBlank { "Mac 暂时无法响应，请重试" })
+                fail(message.optString("error").ifBlank { "电脑暂时无法响应，请重试" })
             }
         }
     }
@@ -264,7 +264,7 @@ internal class LibraryView(
         canvas.drawRect(76f, 616f, 1204f, 617f, text)
         when {
             error.isNotEmpty() -> canvas.label(error, 76f, 662f, 23f, 0xffffb783.toInt(), 1100f)
-            request == Request.PLAY -> canvas.label("正在等待 Mac 准备视频…", 76f, 662f, 23f, mint)
+            request == Request.PLAY -> canvas.label("正在等待电脑准备视频…", 76f, 662f, 23f, mint)
             else -> {
                 canvas.label("上下  选择      左右  翻页      菜单  刷新", 76f, 662f, 21f, secondary)
                 canvas.label(if (path.size > 1) "返回  上一级" else "返回  等待投屏",

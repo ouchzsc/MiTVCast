@@ -1,0 +1,127 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Media.Imaging;
+
+namespace MiTVCast;
+
+internal sealed class Preview
+{
+    public int Duration { get; set; }
+    public string Codec { get; set; } = "";
+    public bool Compatible { get; set; }
+    public bool Recommended => Compatible && Codec is "AC-3" or "E-AC-3";
+    public BitmapImage? Image { get; set; }
+}
+
+internal static class MediaTools
+{
+    private static readonly string Tool = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
+    public static bool Available => File.Exists(Tool);
+
+    // Force a container demuxer. Playlists and external track references must never resolve other files or URLs.
+    private static string Demuxer(string extension) => extension.ToLowerInvariant() switch
+    {
+        ".mp4" or ".mov" or ".m4v" or ".3gp" => "mov -enable_drefs 0 -use_absolute_path 0",
+        ".mkv" or ".webm" => "matroska",
+        ".ts" or ".mts" or ".m2ts" => "mpegts",
+        ".avi" => "avi", ".wmv" => "asf", ".flv" => "flv", ".ogv" => "ogg", ".rmvb" => "rm",
+        _ => "mpeg"
+    };
+
+    private static Process Start(string args)
+    {
+        return Process.Start(new ProcessStartInfo(Tool, "-hide_banner -nostdin -protocol_whitelist file " + args)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
+        }) ?? throw new IOException("无法启动 FFmpeg。");
+    }
+
+    private static void Kill(Process process)
+    {
+        try { if (!process.HasExited) process.Kill(); }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
+    }
+
+    public static Preview Inspect(string path, CancellationToken token)
+    {
+        var preview = new Preview();
+        if (!Available || token.IsCancellationRequested) return preview;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(10000);
+        try
+        {
+            using var pinned = VideoServer.Open(path);
+            string extension = Path.GetExtension(path).ToLowerInvariant();
+            using var proc = Start($"-f {Demuxer(extension)} -i \"{path}\" -map 0:V:0 -frames:v 1 -an -sn " +
+                "-vf \"thumbnail=8,scale=960:600:force_original_aspect_ratio=decrease\" -c:v mjpeg -f image2pipe pipe:1");
+            using var registration = timeout.Token.Register(() => Kill(proc));
+            var log = new StringBuilder();
+            proc.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data != null && log.Length < 65536) log.AppendLine(e.Data);
+            };
+            proc.BeginErrorReadLine();
+            using var buffer = new MemoryStream();
+            proc.StandardOutput.BaseStream.CopyTo(buffer);
+            proc.WaitForExit();
+            var info = log.ToString().Split(new[] { "Stream mapping:" }, StringSplitOptions.None)[0];
+            var duration = Regex.Match(info, @"Duration: (\d+:\d+:\d+)(\.\d+)?");
+            if (Transport.Seconds(duration.Groups[1].Value) is int seconds)
+                preview.Duration = seconds + (duration.Groups[2].Value.Any(c => c >= '1' && c <= '9') ? 1 : 0);
+            string video = Regex.Match(info, @"Stream #0:\d+.*?Video: (\w+)").Groups[1].Value;
+            string audio = Regex.Match(info, @"Stream #0:\d+.*?Audio: (\w+)").Groups[1].Value;
+            preview.Compatible = extension is ".mp4" or ".mov" or ".m4v" &&
+                video is "h264" or "hevc" && audio.Length != 0;
+            preview.Codec = audio switch
+            {
+                "ac3" => "AC-3", "eac3" => "E-AC-3", _ => audio.ToUpperInvariant()
+            };
+            if (buffer.Length > 0 && proc.ExitCode == 0)
+            {
+                buffer.Position = 0;
+                var image = new BitmapImage();
+                image.BeginInit();
+                image.CacheOption = BitmapCacheOption.OnLoad;
+                image.StreamSource = buffer;
+                image.EndInit();
+                image.Freeze();
+                preview.Image = image;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or Win32Exception or InvalidOperationException or
+            NotSupportedException or ArgumentException or UnauthorizedAccessException or FormatException)
+        {
+            // Unsupported local decoding should never prevent direct play.
+        }
+        return preview;
+    }
+
+    public static bool Transcode(string path, int offset, Action<byte[], int> send, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return false;
+        string seek = offset > 0 ? $"-ss {offset} -noaccurate_seek " : "";
+        try
+        {
+            using var proc = Start("-loglevel error -readrate 1 -readrate_initial_burst 12 " +
+                $"-f {Demuxer(".mp4")} {seek}-i \"{path}\" -map 0:V:0 -map 0:a:0 " +
+                "-c:v copy -c:a aac -profile:a aac_low -ar 48000 -ac 2 -b:a 192k -muxdelay 0 -f mpegts pipe:1");
+            using var registration = token.Register(() => Kill(proc));
+            try
+            {
+                proc.BeginErrorReadLine();
+                var stream = proc.StandardOutput.BaseStream;
+                byte[] buffer = new byte[65536];
+                int count;
+                while ((count = stream.Read(buffer, 0, buffer.Length)) != 0) send(buffer, count);
+                proc.WaitForExit();
+                return proc.ExitCode == 0;
+            }
+            finally { Kill(proc); }
+        }
+        catch (Win32Exception) { return false; }
+    }
+}

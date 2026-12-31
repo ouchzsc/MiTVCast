@@ -3,6 +3,9 @@
 .cache/
 .DS_Store
 dist/
+Windows/**/bin/
+Windows/**/obj/
+Windows/.vs/
 *.xcuserstate
 tv/.gradle/
 tv/.kotlin/

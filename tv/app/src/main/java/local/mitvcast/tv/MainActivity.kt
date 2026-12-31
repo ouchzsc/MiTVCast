@@ -136,7 +136,7 @@ class MainActivity : Activity(), Player.Listener {
         library.playbackStarted()
         releasePlayer()
         url = rawUrl
-        title = json.optString("title").ifBlank { "来自 Mac 的视频" }
+        title = json.optString("title").ifBlank { "来自电脑的视频" }
         live = json.optBoolean("live")
         offset = json.optInt("offset", 0).coerceAtLeast(0)
         duration = json.optInt("duration", 0).coerceAtLeast(0)
@@ -198,11 +198,11 @@ class MainActivity : Activity(), Player.Listener {
 
     private fun describeError(failure: PlaybackException): String {
         val reason = when (failure.errorCode / 1000) {
-            2 -> "无法读取视频，请检查 Mac 的连接并重新投屏"
+            2 -> "无法读取视频，请检查电脑的连接并重新投屏"
             3 -> "无法识别视频格式，请换一个视频试试"
             4 -> "电视无法解码此视频，请检查视频格式"
             5 -> "音频输出失败，请尝试音频兼容模式"
-            else -> "播放失败，请在 Mac 上重新投屏"
+            else -> "播放失败，请在电脑上重新投屏"
         }
         return reason + "（" + failure.errorCode + "）"
     }
