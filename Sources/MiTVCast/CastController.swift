@@ -22,6 +22,11 @@ final class CastController {
     var note: String?
     var warning: String?
     var received: Int64 = 0
+    var audio: AudioCompatibility?
+    var checkingAudio = false
+    var compatibleAudio = false
+    var estimatedTime = false
+    let canEncode = AACStream.executable != nil
 
     @ObservationIgnored private let server = VideoServer()
     @ObservationIgnored private var previewTask: Task<Void, Never>?
@@ -31,9 +36,11 @@ final class CastController {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var originalDuration = 0
     @ObservationIgnored private var preferred: Renderer?
+    @ObservationIgnored private var liveSource: AACStream?
+    @ObservationIgnored private var clock = StreamClock()
 
     var television: Television? { televisions.first { $0.id == selected?.ip } }
-    var canCast: Bool { selected != nil && movie != nil && !active && !busy }
+    var canCast: Bool { selected != nil && movie != nil && !active && !busy && !checkingAudio }
     var summary: String {
         if !active { return note ?? (movie == nil ? "本地视频" : "已选择视频") }
         if !playing { return received > 0 ? "正在缓冲" : "正在连接电视" }
@@ -114,21 +121,27 @@ final class CastController {
         clearMovie()
         movie = url
         fileSize = Int64(size)
+        checkingAudio = true
         previewTask = Task { [weak self] in
             let asset = AVURLAsset(url: url)
+            let info = await AudioCompatibility.inspect(url)
+            guard !Task.isCancelled, let self else { return }
+            self.audio = info
+            self.compatibleAudio = self.canEncode && info?.recommended == true
+            self.checkingAudio = false
             let seconds = (try? await asset.load(.duration))?.seconds ?? 0
             guard !Task.isCancelled else { return }
             if seconds.isFinite, seconds > 0, seconds < 1e8 {
                 let total = Int(seconds.rounded(.up))
-                self?.originalDuration = total
-                if self?.active == false { self?.duration = total }
+                self.originalDuration = total
+                if !self.active || self.duration == 0 { self.duration = total }
             }
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: 1240, height: 800)
             let time = CMTime(seconds: seconds.isFinite && seconds > 1 ? min(seconds * 0.15, 8) : 0, preferredTimescale: 600)
             if let frame = try? await generator.image(at: time), !Task.isCancelled {
-                self?.poster = NSImage(cgImage: frame.image, size: .zero)
+                self.poster = NSImage(cgImage: frame.image, size: .zero)
             }
         }
     }
@@ -136,6 +149,9 @@ final class CastController {
     func clearMovie() {
         guard !active else { return }
         previewTask?.cancel()
+        checkingAudio = false
+        compatibleAudio = false
+        audio = nil
         movie = nil
         fileSize = 0
         poster = nil
@@ -148,20 +164,40 @@ final class CastController {
 
     func cast() async {
         guard canCast, let file = movie, let tv = selected else { return }
+        await begin(file, on: tv, at: 0)
+    }
+
+    private func begin(_ file: URL, on tv: Renderer, at offset: Int) async {
+        pollTask?.cancel()
+        revision += 1
         active = true
+        playing = false
+        paused = false
         busy = true
         note = nil
         warning = nil
-        elapsed = 0
+        elapsed = offset
+        estimatedTime = false
+        clock = StreamClock(offset: offset)
         received = 0
         duration = originalDuration
         let remote = Transport(tv)
         do {
-            let url = try await server.start(file: file, localIP: tv.localIP, tvIP: tv.ip)
-            try await remote.cast(url: url, title: file.deletingPathExtension().lastPathComponent,
-                                  mime: VideoServer.mimeType(for: file), size: fileSize)
-            activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
-                                                             reason: "向电视传输本地视频")
+            let url: URL
+            let title = file.deletingPathExtension().lastPathComponent
+            if compatibleAudio {
+                let stream = try AACStream(file: file, offset: offset)
+                liveSource = stream
+                url = try await server.startStream(file: file, localIP: tv.localIP, tvIP: tv.ip, source: stream)
+                try await remote.castStream(url: url, title: title, duration: max(0, duration - offset))
+            } else {
+                url = try await server.start(file: file, localIP: tv.localIP, tvIP: tv.ip)
+                try await remote.cast(url: url, title: title, mime: VideoServer.mimeType(for: file), size: fileSize)
+            }
+            if activity == nil {
+                activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
+                                                                 reason: "向电视传输本地视频")
+            }
             monitor = PlaybackMonitor(mediaURL: url)
             busy = false
             let start = ProcessInfo.processInfo.systemUptime
@@ -185,6 +221,11 @@ final class CastController {
         let pos = try? await remote.position()
         guard !Task.isCancelled, token == revision else { return }
         received = server.bytesSent
+        if liveSource?.hasFailed == true {
+            finish()
+            warning = "实时音频转换失败，请关闭「音频兼容」后尝试原片直传。"
+            return
+        }
         let uptime = ProcessInfo.processInfo.systemUptime - start
         let event = monitor?.observe(state: state, uri: pos?.uri, uptime: uptime, bytes: received)
         switch event {
@@ -196,7 +237,12 @@ final class CastController {
         case .paused: playing = true; paused = true
         default: break
         }
-        if let pos {
+        if compatibleAudio {
+            let position = clock.update(uptime: uptime, playing: playing && !paused && state != "TRANSITIONING",
+                                        reported: pos?.elapsed)
+            elapsed = duration > 0 ? min(duration, position) : position
+            estimatedTime = clock.estimated
+        } else if let pos {
             if pos.duration > 0 { duration = pos.duration }
             elapsed = pos.elapsed
         }
@@ -217,6 +263,11 @@ final class CastController {
                 if paused { try await remote.play() } else { try await remote.pause() }
                 paused.toggle()
             case .seek(let second):
+                // A live TS has no byte range index. Give the TV a new URL for the requested time.
+                if compatibleAudio, let movie {
+                    await begin(movie, on: tv, at: min(second, max(0, duration - 1)))
+                    return
+                }
                 try await remote.seek(to: second)
                 elapsed = second
             case .stop:
@@ -237,6 +288,7 @@ final class CastController {
         pollTask?.cancel()
         pollTask = nil
         server.stop()
+        liveSource = nil
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
         monitor = nil

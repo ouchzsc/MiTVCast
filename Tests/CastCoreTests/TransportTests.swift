@@ -72,6 +72,25 @@ struct TransportTests {
         #expect(try element("Speed", in: last).stringValue == "1")
     }
 
+    @Test(arguments: [3723, 0, -1])
+    func streamSendsDurationOnlyWhenKnownAndNeverSize(duration: Int) async throws {
+        let fixtures = SOAPFixtures([ok("SetAVTransportURI"), ok("Play")])
+        let stream = URL(string: "http://192.0.2.2:54321/random.ts")!
+        try await client(fixtures).castStream(url: stream, title: "音频 & 视频", duration: duration)
+        let requests = await fixtures.requests
+        let actions = requests.compactMap { $0.value(forHTTPHeaderField: "SOAPAction") }
+        #expect(actions == ["\"\(service)#SetAVTransportURI\"", "\"\(service)#Play\""])
+        let body = try #require(requests.first?.httpBody)
+        let meta = try element("CurrentURIMetaData", in: body)
+        let didl = try #require(meta.stringValue?.data(using: .utf8))
+        let resource = try element("res", in: didl)
+        #expect(resource.stringValue == stream.absoluteString)
+        #expect(resource.attribute(forName: "protocolInfo")?.stringValue == "http-get:*:video/mp2t:\(VideoServer.streamFeatures)")
+        #expect(resource.attribute(forName: "size") == nil)
+        let expectedDuration = duration > 0 ? "01:02:03.000" : nil
+        #expect(resource.attribute(forName: "duration")?.stringValue == expectedDuration)
+    }
+
     @Test func metadataFallbackAndAutoPlay() async throws {
         let fixtures = SOAPFixtures([fault(714), ok("SetAVTransportURI"), fault(701),
                                      ok("GetTransportInfo", "<CurrentTransportState>PLAYING</CurrentTransportState>")])

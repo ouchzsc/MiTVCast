@@ -129,7 +129,7 @@ private struct MovieView: View {
 }
 
 private struct TelevisionList: View {
-    let model: CastController
+    @Bindable var model: CastController
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -168,10 +168,22 @@ private struct TelevisionList: View {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .frame(minHeight: 73)
                 if let hint = model.searchHint {
                     Text(hint).font(.caption).lineLimit(2).foregroundStyle(.orange)
                 }
                 if let tv = model.television, let selected = model.selected {
+                    if let audio = model.audio {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Toggle("音频兼容", isOn: $model.compatibleAudio)
+                                .toggleStyle(.switch).controlSize(.small)
+                                .font(.system(size: 13, weight: .medium))
+                                .disabled(model.active || !model.canEncode)
+                            Text(model.compatibleAudio ? "\(audio.codec) → AAC 双声道 · 实时" : "\(audio.codec) · 原片直传")
+                                .font(.system(size: 12)).foregroundStyle(Color.soft)
+                        }
+                        .help(model.canEncode ? "实时转换第一条音轨，保留画面，不生成整片副本" : "需安装 FFmpeg 7 或更高版本才能开启音频兼容")
+                    }
                     VStack(alignment: .leading, spacing: 9) {
                         Text("接收服务").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.soft)
                         Menu {
@@ -253,7 +265,7 @@ private struct PlayerBar: View {
                     HStack {
                         Text(model.movie?.lastPathComponent ?? "视频").font(.headline).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text("\(CastController.clock(Int(dragging ?? Double(model.elapsed)))) / \(model.duration > 0 ? CastController.clock(model.duration) : "--:--")")
+                        Text("\(model.estimatedTime && dragging == nil ? "约 " : "")\(CastController.clock(Int(dragging ?? Double(model.elapsed)))) / \(model.duration > 0 ? CastController.clock(model.duration) : "--:--")")
                             .font(.system(size: 12).monospacedDigit()).foregroundStyle(Color.soft)
                     }
                     Slider(value: Binding(get: { dragging ?? Double(min(model.elapsed, model.duration)) },
@@ -296,7 +308,8 @@ private struct HelpView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("投屏帮助").font(.headline)
             tip("找不到电视", "保持电视开机并开启 DLNA 投屏，让 Mac 和电视接入同一局域网。请在系统设置的「隐私与安全性 → 本地网络」中允许 MiTVCast 访问，然后按 ⌘R。")
-            tip("无法播放", "如果防火墙询问，请允许 MiTVCast 接收入站连接。也可以切换接收服务。视频按原格式传输，兼容性取决于电视，建议使用 H.264 视频和 AAC 音频的 MP4。")
+            tip("无法播放", "如果防火墙询问，请允许 MiTVCast 接收入站连接。也可以切换接收服务，或关闭音频兼容后重试。")
+            tip("声音断续", "开启「音频兼容」可实时将第一条音轨转为 AAC 双声道。画面不重新编码，独立字幕和其他音轨不会随流发送。拖动进度会从附近的关键帧重新播放。")
             tip("播放中", "保持应用运行和 Mac 联网。空格键暂停或继续，部分接收服务不支持跳转。停止投屏会关闭本地视频服务。")
         }.padding(20).frame(width: 326)
     }

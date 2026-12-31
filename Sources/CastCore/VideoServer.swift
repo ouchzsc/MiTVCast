@@ -1,12 +1,20 @@
 import Darwin
 import Foundation
 
+/// A source produces one raw transport stream per GET, on the caller's worker.
+/// Return once write reports false. stop() must cancel current and future streams.
+public protocol LiveStreamSource: Sendable {
+    func stream(write: @escaping @Sendable (Data) -> Bool) throws
+    func stop()
+}
+
 /// A single cast exposes one open file to one renderer. Each start rotates the URL.
 public final class VideoServer: @unchecked Sendable {
     private let lock = NSLock()
     private var session: Session?
 
     static let contentFeatures = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+    static let streamFeatures = "DLNA.ORG_OP=00;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000"
     private static let mimeTypes = [
         "mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/quicktime",
         "mkv": "video/x-matroska", "webm": "video/webm", "avi": "video/x-msvideo",
@@ -29,20 +37,28 @@ public final class VideoServer: @unchecked Sendable {
 
     public func start(file: URL, localIP: String, tvIP: String) async throws -> URL {
         try Task.checkCancellation()
-        return try lock.withLock {
-            let next = try Session(file: file, localIP: localIP, tvIP: tvIP)
-            session?.stop()
-            session = next
-            return next.url
-        }
+        let next = try Session(file: file, localIP: localIP, tvIP: tvIP)
+        replace(with: next)
+        return next.url
     }
 
-    public func stop() {
-        lock.withLock {
-            session?.stop()
-            session = nil
-        }
+    public func startStream(file: URL, localIP: String, tvIP: String, source: LiveStreamSource) async throws -> URL {
+        try Task.checkCancellation()
+        let next = try Session(file: file, localIP: localIP, tvIP: tvIP, source: source)
+        replace(with: next)
+        return next.url
     }
+
+    private func replace(with next: Session?) {
+        let previous = lock.withLock {
+            defer { session = next }
+            return session
+        }
+        // Stopping an encoder may itself access the server or wait for a worker.
+        previous?.stop()
+    }
+
+    public func stop() { replace(with: nil) }
 
     deinit { stop() }
 }
@@ -70,7 +86,7 @@ private final class Session: @unchecked Sendable {
     private var total: Int64 = 0
     var bytesSent: Int64 { queue.sync { total } }
 
-    init(file: URL, localIP: String, tvIP: String) throws {
+    init(file: URL, localIP: String, tvIP: String, source: LiveStreamSource? = nil) throws {
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -81,7 +97,7 @@ private final class Session: @unchecked Sendable {
             throw ServerError.invalidAddress
         }
         tv = renderer.s_addr
-        movie = try Movie(file: file)
+        movie = try Movie(file: file, source: source)
 
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw ServerError.listen }
@@ -92,7 +108,7 @@ private final class Session: @unchecked Sendable {
                     getsockname(fd, $0, &length) == 0
             }
         }
-        guard bound, fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
+        guard bound, fcntl(fd, F_SETFL, O_NONBLOCK) == 0, fcntl(fd, F_SETFD, FD_CLOEXEC) == 0,
               let mediaURL = URL(string: "http://\(localIP):\(UInt16(bigEndian: address.sin_port))\(movie.path)") else {
             close(fd)
             throw ServerError.listen
@@ -110,6 +126,7 @@ private final class Session: @unchecked Sendable {
             // Interrupt blocked reads/writes. Only the worker's completion closes its descriptor.
             for client in clients { shutdown(client, SHUT_RDWR) }
         }
+        movie.source?.stop()
     }
 
     private func acceptClient(_ fd: Int32) {
@@ -123,7 +140,7 @@ private final class Session: @unchecked Sendable {
         var yes: Int32 = 1
         var timeout = timeval(tv_sec: 10, tv_usec: 0)
         guard peer.sin_addr.s_addr == tv, clients.count < 8,
-              fcntl(client, F_SETFL, 0) == 0,
+              fcntl(client, F_SETFL, 0) == 0, fcntl(client, F_SETFD, FD_CLOEXEC) == 0,
               setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout.size(ofValue: yes))) == 0,
               setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0 else {
             close(client)
@@ -131,7 +148,7 @@ private final class Session: @unchecked Sendable {
         }
         clients.insert(client)
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            movie.serve(client) { count in queue.sync { total += Int64(count) } }
+            movie.serve(client) { [self] count in queue.sync { total += Int64(count) } }
             queue.async { [self] in
                 clients.remove(client)
                 close(client)
@@ -140,14 +157,32 @@ private final class Session: @unchecked Sendable {
     }
 }
 
-private struct Movie {
+/// Serialize writes and invalidate an escaped callback before its socket can be reused.
+private final class StreamWriter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sink: ((Data) -> Bool)?
+
+    init(_ sink: @escaping (Data) -> Bool) { self.sink = sink }
+
+    func write(_ data: Data) -> Bool {
+        lock.withLock { sink?(data) ?? false }
+    }
+
+    func invalidate() { lock.withLock { sink = nil } }
+}
+
+private struct Movie: Sendable {
+    let file: URL
+    let source: LiveStreamSource?
     let path: String
     let mimeType: String
     let size: Int64
     let handle: FileHandle
 
-    init(file: URL) throws {
+    init(file: URL, source: LiveStreamSource?) throws {
         guard file.isFileURL else { throw ServerError.unreadable }
+        self.file = file
+        self.source = source
         let fd = open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw ServerError.unreadable }
         handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -155,12 +190,12 @@ private struct Movie {
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw ServerError.unreadable }
         guard info.st_size > 0 else { throw ServerError.empty }
         size = info.st_size
-        mimeType = VideoServer.mimeType(for: file)
-        let ext = mimeType == "application/octet-stream" ? "bin" : file.pathExtension.lowercased()
+        mimeType = source == nil ? VideoServer.mimeType(for: file) : "video/mp2t"
+        let ext = source != nil ? "ts" : (mimeType == "application/octet-stream" ? "bin" : file.pathExtension.lowercased())
         path = "/\(UUID().uuidString)/video.\(ext)"
     }
 
-    func serve(_ client: Int32, record: (Int) -> Void) {
+    func serve(_ client: Int32, record: @escaping @Sendable (Int) -> Void) {
         func reject(_ status: String, extra: String = "") {
             _ = sendText(client, "HTTP/1.1 \(status)\r\n\(extra)Content-Length: 0\r\nConnection: close\r\n\r\n")
         }
@@ -171,6 +206,27 @@ private struct Movie {
         guard start[1] == path else { return reject("404 Not Found") }
         guard start[0] == "GET" || start[0] == "HEAD" else {
             return reject("405 Method Not Allowed", extra: "Allow: GET, HEAD\r\n")
+        }
+        if let source {
+            // A transcoder may reopen the path for each GET. Reject a replaced file.
+            var pinned = stat(), current = stat()
+            guard fstat(handle.fileDescriptor, &pinned) == 0,
+                  fstatat(AT_FDCWD, file.path, &current, 0) == 0,
+                  pinned.st_dev == current.st_dev, pinned.st_ino == current.st_ino else {
+                return reject("410 Gone")
+            }
+            // Live TS has no known length or byte offsets. Ignore Range probes and delimit by EOF.
+            let headers = "HTTP/1.1 200 OK\r\nContent-Type: \(mimeType)\r\n" +
+                "Accept-Ranges: none\r\ntransferMode.dlna.org: Streaming\r\n" +
+                "contentFeatures.dlna.org: \(VideoServer.streamFeatures)\r\nConnection: close\r\n\r\n"
+            guard sendText(client, headers), start[0] == "GET" else { return }
+            let writer = StreamWriter { data in
+                data.withUnsafeBytes { sendAll(client, $0[...], record: record) }
+            }
+            defer { writer.invalidate() }
+            // After the headers, an encoder error can only terminate the response.
+            try? source.stream { writer.write($0) }
+            return
         }
         let ranges = lines.dropFirst().filter { $0.lowercased().hasPrefix("range:") }
         var range = 0..<size

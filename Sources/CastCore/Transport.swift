@@ -16,7 +16,21 @@ public struct Transport: Sendable {
     }
 
     public func cast(url: URL, title: String, mime: String, size: Int64) async throws {
+        try await startPlayback(url: url, title: title, mime: mime,
+                                features: VideoServer.contentFeatures, size: size)
+    }
+
+    /// A live conversion has no known byte length even when its duration is available.
+    public func castStream(url: URL, title: String, duration: Int) async throws {
+        try await startPlayback(url: url, title: title, mime: "video/mp2t",
+                                features: VideoServer.streamFeatures, duration: duration)
+    }
+
+    private func startPlayback(url: URL, title: String, mime: String, features: String,
+                               size: Int64? = nil, duration: Int = 0) async throws {
         let uri = url.absoluteString
+        let sizeAttribute = size.map { " size=\"\($0)\"" } ?? ""
+        let durationAttribute = duration > 0 ? " duration=\"\(clock(duration)).000\"" : ""
         // Metadata is itself an XML document nested as text in the SOAP envelope.
         let metadata = """
         <DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" \
@@ -24,8 +38,7 @@ public struct Transport: Sendable {
         <item id="1" parentID="0" restricted="1">
         <dc:title>\(escape(title))</dc:title>
         <upnp:class>object.item.videoItem</upnp:class>
-        <res protocolInfo="http-get:*:\(escape(mime)):\(VideoServer.contentFeatures)" \
-        size="\(size)">\(escape(uri))</res>
+        <res protocolInfo="http-get:*:\(escape(mime)):\(features)"\(sizeAttribute)\(durationAttribute)>\(escape(uri))</res>
         </item></DIDL-Lite>
         """
         func setURI(_ info: String) async throws {
@@ -50,9 +63,12 @@ public struct Transport: Sendable {
     public func stop() async throws { try await call("Stop") }
 
     public func seek(to seconds: Int) async throws {
+        try await call("Seek", [("Unit", "REL_TIME"), ("Target", clock(seconds))])
+    }
+
+    private func clock(_ seconds: Int) -> String {
         let s = max(0, seconds)
-        let time = String(format: "%02lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60)
-        try await call("Seek", [("Unit", "REL_TIME"), ("Target", time)])
+        return String(format: "%02lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60)
     }
 
     public func state() async throws -> String {

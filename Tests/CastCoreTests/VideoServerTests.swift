@@ -170,4 +170,113 @@ import Testing
             Issue.record("Empty file should be rejected")
         } catch {}
     }
+
+    @Test func testLiveStreamIgnoresRangeAndOnlyEncodesForGET() async throws {
+        let source = StubStream()
+        let url = try await server.startStream(file: file, localIP: loopback, tvIP: loopback, source: source)
+        #expect(url.lastPathComponent == "video.ts")
+        let (body, head) = try await request(url, "HEAD", range: "bytes=0-")
+        #expect(body.isEmpty)
+        #expect(head.statusCode == 200)
+        #expect(head.value(forHTTPHeaderField: "Content-Type") == "video/mp2t")
+        #expect(head.value(forHTTPHeaderField: "Accept-Ranges") == "none")
+        #expect(head.value(forHTTPHeaderField: "contentFeatures.dlna.org") == VideoServer.streamFeatures)
+        #expect(head.value(forHTTPHeaderField: "Content-Length") == nil)
+        let wrong = try await request(url.appendingPathComponent("other.ts"))
+        let post = try await request(url, "POST")
+        #expect(wrong.1.statusCode == 404)
+        #expect(post.1.statusCode == 405)
+        #expect(source.starts == 0)
+        #expect(server.bytesSent == 0)
+        for range in ["bytes=30-99", nil] {
+            let (data, response) = try await request(url, range: range)
+            #expect(response.statusCode == 200)
+            #expect(response.value(forHTTPHeaderField: "Content-Length") == nil)
+            #expect(response.value(forHTTPHeaderField: "Content-Range") == nil)
+            #expect(response.value(forHTTPHeaderField: "Transfer-Encoding") == nil)
+            #expect(response.value(forHTTPHeaderField: "Connection") == "close")
+            #expect(data == StubStream.payload)
+            #expect(!source.writeAfterReturn())
+        }
+        #expect(source.starts == 2)
+        #expect(server.bytesSent == Int64(StubStream.payload.count * 2))
+    }
+
+    @Test func testLiveStreamRejectsOtherClientsAndReplacedFiles() async throws {
+        let rejected = StubStream()
+        let other = try await server.startStream(file: file, localIP: loopback, tvIP: "127.0.0.2", source: rejected)
+        await checkUnreachable(other)
+        #expect(rejected.starts == 0)
+        let source = StubStream()
+        let url = try await server.startStream(file: file, localIP: loopback, tvIP: loopback, source: source)
+        #expect(rejected.stops == 1)
+        #expect(other.path != url.path)
+        try movie.write(to: file, options: .atomic)
+        let response = try await request(url)
+        #expect(response.1.statusCode == 410)
+        #expect(source.starts == 0)
+        _ = try await start()
+        #expect(source.stops == 1)
+    }
+
+    @Test func testStopCancelsBlockedLiveProducer() async throws {
+        // Check the producer can call back into VideoServer while being stopped.
+        let source = StubStream(block: true, onStop: { [weak server] in _ = server?.bytesSent })
+        let url = try await server.startStream(file: file, localIP: loopback, tvIP: loopback, source: source)
+        async let read = try? request(url)
+        for _ in 0..<150 {
+            if server.bytesSent > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(server.bytesSent > 0)
+        server.stop()
+        server.stop()
+        _ = await read
+        #expect(source.stops == 1)
+        await checkUnreachable(url)
+    }
+
+    @Test func testLiveServerDeinitStopsSource() async throws {
+        let source = StubStream()
+        var ephemeral: VideoServer? = VideoServer()
+        _ = try await ephemeral?.startStream(file: file, localIP: loopback, tvIP: loopback, source: source)
+        ephemeral = nil
+        #expect(source.stops == 1)
+        #expect(source.starts == 0)
+    }
+}
+
+private final class StubStream: LiveStreamSource, @unchecked Sendable {
+    static let payload = Data(repeating: 0x47, count: 188) + Data(repeating: 0x12, count: 188)
+    private let lock = NSLock()
+    private var started = 0, stopped = 0
+    private var callback: (@Sendable (Data) -> Bool)?
+    private let gate = DispatchSemaphore(value: 0)
+    private let block: Bool
+    private let onStop: () -> Void
+    var starts: Int { lock.withLock { started } }
+    var stops: Int { lock.withLock { stopped } }
+
+    init(block: Bool = false, onStop: @escaping () -> Void = {}) {
+        self.block = block
+        self.onStop = onStop
+    }
+
+    func stream(write: @escaping @Sendable (Data) -> Bool) throws {
+        lock.withLock { started += 1; callback = write }
+        guard stops == 0, write(Self.payload.prefix(188)) else { return }
+        if block { _ = gate.wait(timeout: .now() + 3) }
+        if stops == 0 { _ = write(Self.payload.suffix(188)) }
+    }
+
+    func writeAfterReturn() -> Bool {
+        let write = lock.withLock { callback }
+        return write?(Self.payload) ?? false
+    }
+
+    func stop() {
+        lock.withLock { stopped += 1 }
+        onStop()
+        gate.signal()
+    }
 }
