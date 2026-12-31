@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
-    <Version>1.8.2</Version>
+    <Version>1.9.0</Version>
     <ApplicationIcon>MiTVCast.ico</ApplicationIcon>
     <Description>MiTVCast 局域网视频投屏</Description>
   </PropertyGroup>
@@ -11,7 +11,6 @@
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Security" />
-    <Reference Include="System.ServiceProcess" />
     <Reference Include="System.IO.Compression" />
     <InternalsVisibleTo Include="MiTVCast.Tests" />
   </ItemGroup>

@@ -1,5 +1,4 @@
 using Microsoft.Win32;
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Media;
@@ -12,7 +11,8 @@ public partial class MainWindow
     private PeerHost? peers;
     private PeerWindow? peerWindow;
     private Forms.NotifyIcon? tray;
-    private bool peerUpdating, quitting, trayExplained, waitingForSetup;
+    private bool peerUpdating, quitting, trayExplained;
+    private DesktopShare? desktopShare;
     private string updateReport = "";
     private DateTime checkAfter, updateAfter;
     private Task<string?>? lastCheck;
@@ -25,25 +25,14 @@ public partial class MainWindow
             "MiTVCast", "peers.bin"), HandlePeerAsync);
         var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
         ContentRendered += FirstRender;
-        async void FirstRender(object? sender, EventArgs argsIgnored)
+        void FirstRender(object? sender, EventArgs argsIgnored)
         {
             ContentRendered -= FirstRender;
             try
             {
                 peers.Restore();
                 RenderTray();
-                if (args.Length == 2 && args[0] == "--setup-desktop" && int.TryParse(args[1], out int setupId) && setupId > 0)
-                {
-                    // Only Setup can run the optional installer. This flag only opens the
-                    // local settings window once the interactive installer has finished.
-                    waitingForSetup = true;
-                    try { await Task.Run(() => WaitForSetup(setupId)); }
-                    finally { waitingForSetup = false; }
-                    if (lifetime.IsCancellationRequested || !IsVisible) return;
-                    ShowPeers(this, new RoutedEventArgs());
-                    peerWindow?.ShowDesktop();
-                }
-                else if (args.Contains("--setup-peers")) ShowPeers(this, new RoutedEventArgs());
+                if (args.Contains("--setup-peers")) ShowPeers(this, new RoutedEventArgs());
                 else if (args.Contains("--background") && tray != null) Hide();
                 if (args.Contains("--updated") && peers.Enabled && PeerLogin.Enabled) PeerLogin.Set(true);
             }
@@ -64,17 +53,34 @@ public partial class MainWindow
         };
     }
 
-    private static void WaitForSetup(int id)
+    internal void StopDesktop() => desktopShare?.Stop();
+
+    private async Task<string> ShareDesktopAsync(string sender)
     {
+        if (peers == null || peerUpdating || desktopShare != null || tray == null)
+            throw new IOException("Windows 正在处理其他操作或已有桌面连接。");
+        if (!MediaTools.Available) throw new IOException("请在 Windows 安装含 FFmpeg 的完整版。");
+        var device = peers.Devices.FirstOrDefault(d => d.Id == sender);
+        if (device?.Address == null || device.Platform != "Mac" || !peers.CanShareWith(sender, device.Address))
+            throw new IOException("请在 Mac 刷新电脑列表后重试。");
+        var share = new DesktopShare(peers, device, () =>
+        {
+            desktopShare = null;
+            if (tray != null) tray.Text = "MiTVCast · 电脑互控已开启";
+        });
+        desktopShare = share;
         try
         {
-            using var self = Process.GetCurrentProcess();
-            using var setup = Process.GetProcessById(id);
-            if (setup.Id != self.Id && setup.SessionId == self.SessionId) setup.WaitForExit();
+            var offer = await share.OpenAsync();
+            if (tray != null) tray.Text = "MiTVCast · 远程桌面会话";
+            return offer;
         }
-        catch (ArgumentException) { } // Setup already exited.
-        catch (InvalidOperationException) { }
-        catch (System.ComponentModel.Win32Exception) { }
+        catch (Exception ex)
+        {
+            share.Stop();
+            if (ex is IOException) throw;
+            throw new IOException("无法建立桌面会话，请检查 Windows 端的网络及共享状态。", ex);
+        }
     }
 
     private void ShowPeers(object sender, RoutedEventArgs e)
@@ -108,6 +114,7 @@ public partial class MainWindow
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("打开 MiTVCast", null, (_, _) => Reveal());
         menu.Items.Add("电脑互控", null, (_, _) => { Reveal(); ShowPeers(this, new RoutedEventArgs()); });
+        menu.Items.Add("断开远程桌面", null, (_, _) => StopDesktop());
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("完全退出", null, (_, _) => { quitting = true; Close(); });
         tray = new Forms.NotifyIcon
@@ -132,6 +139,7 @@ public partial class MainWindow
 
     private void DisposePeers()
     {
+        StopDesktop();
         peers?.Dispose();
         RemoveTray();
     }
@@ -141,6 +149,7 @@ public partial class MainWindow
         if (peers?.Enabled != true || lifetime.IsCancellationRequested) throw new IOException("互控已关闭。");
         switch (op)
         {
+            case "desk1": return await ShareDesktopAsync(sender);
             case "status":
                 var version = typeof(MainWindow).Assembly.GetName().Version.ToString(3);
                 string state = playback == null ? "未投屏" : playback.State == PlaybackState.Paused ? "已暂停" :
@@ -166,7 +175,7 @@ public partial class MainWindow
                 catch { throw new IOException("未能检查更新，请确认对方可以连接 GitHub。"); }
             case "update":
                 if (peerUpdating) return updateReport;
-                if (!CanRestart(sender)) throw new IOException("请等投屏或当前操作结束后再更新。");
+                if (!CanRestart(sender)) throw new IOException("请等投屏、远程桌面或当前操作结束后再更新。");
                 if (DateTime.UtcNow < updateAfter) return updateReport + " · 2 分钟内不重复检查";
                 updateAfter = DateTime.UtcNow.AddMinutes(2);
                 peerUpdating = true;
@@ -202,7 +211,7 @@ public partial class MainWindow
     }
 
     private bool CanRestart(string sender) => !lifetime.IsCancellationRequested && peers?.AllowsUpdate(sender) == true &&
-        playback == null && inspecting == null && !busy && !dragging && !waitingForSetup;
+        playback == null && inspecting == null && !busy && !dragging && desktopShare == null;
 
     private async Task UpgradeAsync(string sender)
     {

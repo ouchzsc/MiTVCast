@@ -149,7 +149,7 @@ internal sealed class PeerPacket
             !Decode(f[7], 480, out string value)) return null;
         bool valid = f[5] switch
         {
-            "find" or "status" or "show" or "play" or "pause" or "resume" or "stop" or "check" or "update" => value == "",
+            "find" or "status" or "show" or "play" or "pause" or "resume" or "stop" or "check" or "update" or "desk1" => value == "",
             "here" => value is "Mac,0" or "Mac,1" or "Mac,2" or "Windows,0" or "Windows,1" or "Windows,2",
             "ok" or "err" => true,
             _ => false

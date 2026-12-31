@@ -54,6 +54,16 @@ internal static class PeerHostTests
             check(!calls.Any(), "signed command without prior challenge response does not execute");
             a.Discover();
             var sender = a.Devices.Single();
+            two.Send(one.Address, Signed("desk1"));
+            check(!calls.Any() && !a.CanShareWith(sender.Id, two.Address),
+                "a Windows peer cannot start a Mac desktop session");
+            sender.Platform = "Mac";
+            check(a.CanShareWith(sender.Id, two.Address) && !a.CanShareWith(sender.Id, one.Address),
+                "desktop requests are bound to the discovered Mac address");
+            a.Grant(sender, PeerAccess.None);
+            check(!a.CanShareWith(sender.Id, two.Address), "revocation stops desktop access");
+            a.Grant(sender, PeerAccess.Update);
+            sender.Platform = "Windows";
             check(target.RemoteAccess == PeerAccess.Update && sender.RemoteAccess == PeerAccess.Update &&
                 target.Online && sender.Online, "mutual control and update enabled after signed discovery");
             var initialIp = two.Address;

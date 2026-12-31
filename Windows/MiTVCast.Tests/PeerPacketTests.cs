@@ -23,7 +23,7 @@ internal static class PeerPacketTests
         check(PeerPacket.Parse(data, status.From, time) == null && PeerPacket.Parse(data, nonce, time) == null &&
             PeerPacket.Parse(data, b, time - 121) == null && PeerPacket.Parse(data, b, time + 121) == null &&
             PeerPacket.Parse(data, b, time + 120) != null, "receiver and timestamp binding");
-        foreach (string op in new[] { "status", "play", "pause", "resume", "show", "stop", "check", "update" })
+        foreach (string op in new[] { "status", "play", "pause", "resume", "show", "stop", "check", "update", "desk1" })
         {
             check(PeerPacket.Parse(Encode(op), b, time)?.From == a.Id &&
                 PeerPacket.Parse(Encode(op, "http://other.invalid"), b, time) == null,
@@ -41,7 +41,7 @@ internal static class PeerPacketTests
             PeerPacket.Parse(Encode("ok", "已暂停"), b, time)?.Value == "已暂停" &&
             PeerPacket.Parse(Encode("err", "未获授权"), b, time)?.Value == "未获授权" &&
             PeerPacket.Parse(new byte[1201], b, time) == null, "bounded signed replies and command allowlist");
-        foreach (var op in new[] { "desktop", "install", "sunshine", "pin" })
+        foreach (var op in new[] { "desktop", "install", "key", "mouse", "pin" })
             check(PeerPacket.Parse(Encode(op), b, time) == null, "remote messages cannot request " + op);
         foreach (string invalid in new[] { swift + "\n", swift.Replace("55S16ISR", "AA=="),
             swift.Replace("55S16ISR", "!"), swift.Replace("55S16ISR", "/w=="), swift + "|x", swift.Replace(nonce, "00"),

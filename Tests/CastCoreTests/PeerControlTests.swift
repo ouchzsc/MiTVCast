@@ -1,6 +1,5 @@
 import Foundation
 import Testing
-import DesktopKit
 @testable import CastCore
 
 @MainActor @Suite struct PeerControlTests {
@@ -42,19 +41,14 @@ import DesktopKit
         for name in ["desktop", "mouse", "key", "install", "pin", "stream"] {
             #expect(PeerCommand(rawValue: name) == nil)
         }
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        #expect(mt_create("127.0.0.1", root.path, nil, nil, nil) == nil)
-        let created = mt_create("192.168.1.18", root.path, nil, { _, _, _ in false }, { _, _, _ in })
-        let transport = try #require(created)
-        defer { mt_close(transport) }
-        #expect(mt_start(transport, 1920, 1080, 60) == -1)
-        #expect(mt_pair(transport, "1234") == -1)
-        #expect(mt_rtt() == -1)
-        #expect(mt_frame_count(transport) == 0)
-        mt_interrupt(transport)
-        #expect(mt_prepare(transport) == -1)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+        let sender = PeerIdentity()
+        let peer = PeerIdentity()
+        let nonce = PeerMessage.randomID()
+        let wire = PeerMessage.encode(from: sender, to: peer.id, at: 42, nonce: nonce, op: "desk1", name: "Mac")
+        #expect(PeerMessage(wire, now: 42)?.op == "desk1")
+        #expect(PeerCommand(rawValue: "desk1") == nil)
+        #expect(PeerMessage.encode(from: sender, to: peer.id, at: 42, nonce: nonce,
+                                   op: "desk1", name: "Mac", value: "key").isEmpty)
     }
 
     @Test func autoDiscoveryImmediatelyEnablesMutualControlAndUpdates() async throws {

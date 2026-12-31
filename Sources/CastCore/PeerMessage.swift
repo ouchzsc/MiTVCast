@@ -72,6 +72,7 @@ struct PeerMessage {
         guard isID(to) else { return false }
         switch op {
         case "here": return ["Mac,0", "Mac,1", "Mac,2", "Windows,0", "Windows,1", "Windows,2"].contains(value)
+        case "desk1": return value.isEmpty
         case "ok", "err": return true
         default: return PeerCommand(rawValue: op) != nil && value.isEmpty
         }
@@ -129,5 +130,36 @@ struct PeerMessage {
         op = parts[5]
         self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         self.value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Created only for a matching, fresh signed desktop offer. The peer key
+/// never leaves CastCore. A handshake signs a dedicated domain, never MC2.
+public struct DesktopInvitation: Sendable {
+    let address: String
+    let fingerprint: String
+    private let identity: PeerIdentity
+
+    init?(address: String, offer: String, identity: PeerIdentity) {
+        let hash = String(offer.dropFirst(5))
+        guard offer.hasPrefix("MCD1:"), hash.utf8.count == 64,
+              hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        self.address = address
+        fingerprint = hash
+        self.identity = identity
+    }
+
+    func answer(_ challenge: Data, mode: UInt8) throws -> Data {
+        guard let nonce = String(data: challenge, encoding: .ascii), PeerMessage.isID(nonce), mode <= 2
+        else { throw PeerFailure("远程桌面握手无效。") }
+        let header = "MCD1|\(fingerprint)|\(nonce)|\(mode)"
+        let signature = try identity.key.signature(for: Data(header.utf8))
+        let proof = identity.key.publicKey.x963Representation.base64EncodedString()
+            + "." + signature.rawRepresentation.base64EncodedString()
+        return Data([mode]) + Data(proof.utf8)
+    }
+
+    func matches(_ certificate: Data) -> Bool {
+        fingerprint == PeerMessage.hex(SHA256.hash(data: certificate))
     }
 }

@@ -1,14 +1,12 @@
 import AVFoundation
 
-/// One renderer per stream. Moonlight drives video and audio on independent
-/// threads. Only the view hierarchy and the user's controls need the main actor.
+/// One display per session. Frame delivery and parsing run off the main actor.
 final class DesktopMedia: @unchecked Sendable {
     @MainActor let layer: AVSampleBufferDisplayLayer
     private let renderer: AVSampleBufferVideoRenderer
     private let videoLock = NSLock()
     private var format: CMVideoFormatDescription?
     private var ended = false
-    private let audio = DesktopAudio()
 
     @MainActor init() {
         let layer = AVSampleBufferDisplayLayer()
@@ -18,8 +16,8 @@ final class DesktopMedia: @unchecked Sendable {
         self.renderer = layer.sampleBufferRenderer
     }
 
-    /// Missing any reference frame invalidates the subsequent P frames. Ask
-    /// Moonlight for an IDR rather than displaying broken frames or building lag.
+    /// After dropping a reference frame, skip dependent frames until the
+    /// encoder supplies an IDR with a fresh set of SPS/PPS headers.
     func submitVideo(_ data: Data) -> Bool {
         videoLock.withLock {
             guard !ended else { return false }
@@ -39,16 +37,12 @@ final class DesktopMedia: @unchecked Sendable {
         }
     }
 
-    func submitAudio(_ data: Data) { audio.submit(data) }
-    @MainActor func setMuted(_ muted: Bool) { audio.mute(muted) }
-
     @MainActor func stop() {
         videoLock.withLock {
             ended = true
             format = nil
             renderer.flush(removingDisplayedImage: true)
         }
-        audio.stop()
     }
 }
 
@@ -133,88 +127,5 @@ private struct DesktopFrame {
         sample.sampleAttachments[0][.displayImmediately] = true
         sample.sampleAttachments[0][.notSync] = !idr
         return sample
-    }
-}
-
-private final class DesktopAudio: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "MiTVCast.Desktop.audio", qos: .userInteractive)
-    // Limit work before it reaches the serial queue as well as inside the player.
-    private let slots = DispatchSemaphore(value: 8)
-    private var player: AVAudioPlayerNode?
-    private var engine: AVAudioEngine?
-    private var muted = false
-    private var stopped = false
-    private var retryAt = ContinuousClock.now
-
-    func submit(_ data: Data) {
-        guard (4...3840).contains(data.count), data.count.isMultiple(of: 4),
-              slots.wait(timeout: .now()) == .success else { return }
-        queue.async { [self] in
-            guard !stopped, !muted, let buffer = Self.pcm(data), let node = output(format: buffer.format) else {
-                slots.signal()
-                return
-            }
-            // Bluetooth output latency must not consume all the queue slots.
-            node.scheduleBuffer(buffer, completionCallbackType: .dataRendered) { [slots] _ in slots.signal() }
-            if !node.isPlaying { node.play() }
-        }
-    }
-
-    func mute(_ value: Bool) {
-        queue.async { [self] in
-            muted = value
-            if value { reset() }
-        }
-    }
-
-    func stop() {
-        queue.async { [self] in
-            stopped = true
-            reset()
-        }
-    }
-
-    private func reset() {
-        player?.stop()
-        engine?.stop()
-        player = nil
-        engine = nil
-    }
-
-    private func output(format: AVAudioFormat) -> AVAudioPlayerNode? {
-        if let player, engine?.isRunning == true { return player }
-        guard ContinuousClock.now >= retryAt else { return nil }
-        reset()
-        let audio = AVAudioEngine()
-        let device = audio.outputNode.outputFormat(forBus: 0)
-        guard device.channelCount > 0, device.sampleRate > 0 else {
-            retryAt = .now + .seconds(1)
-            return nil
-        }
-        let node = AVAudioPlayerNode()
-        audio.attach(node)
-        audio.connect(node, to: audio.mainMixerNode, format: format)
-        do { try audio.start() }
-        catch { retryAt = .now + .seconds(1); return nil }
-        engine = audio
-        player = node
-        return node
-    }
-
-    private static let stereo = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)
-
-    private static func pcm(_ data: Data) -> AVAudioPCMBuffer? {
-        let frames = AVAudioFrameCount(data.count / 4)
-        guard let format = stereo,
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
-              let channels = buffer.floatChannelData else { return nil }
-        buffer.frameLength = frames
-        data.withUnsafeBytes { (samples: UnsafeRawBufferPointer) in
-            for frame in 0..<Int(frames) {
-                channels[0][frame] = Float(samples.loadUnaligned(fromByteOffset: frame * 4, as: Int16.self)) / 32768
-                channels[1][frame] = Float(samples.loadUnaligned(fromByteOffset: frame * 4 + 2, as: Int16.self)) / 32768
-            }
-        }
-        return buffer
     }
 }

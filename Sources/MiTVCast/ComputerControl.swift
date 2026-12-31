@@ -18,13 +18,16 @@ final class ComputerControl {
     @ObservationIgnored var revealWindow: (() -> Void)?
     @ObservationIgnored private var desktop: DesktopWindow?
 
-    func showDesktop(_ device: PeerComputer) {
+    func showDesktop(_ target: PeerComputer) {
         guard !updating else { return }
         if let desktop {
-            desktop.show()
-            return
+            if desktop.matches(target) || desktop.isBusy {
+                desktop.show()
+                return
+            }
+            desktop.close()
         }
-        let window = DesktopWindow(device: device, link: link) { [weak self] in self?.desktop = nil }
+        let window = DesktopWindow(device: target, link: link) { [weak self] in self?.desktop = nil }
         desktop = window
         window.show()
     }

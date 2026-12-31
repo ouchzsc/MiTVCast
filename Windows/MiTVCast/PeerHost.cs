@@ -96,6 +96,7 @@ internal sealed class PeerHost : IDisposable
     private PeerSettings settings = new();
     private PeerIdentity? identity;
     private readonly HashSet<string> replies = new();
+    private readonly HashSet<IPAddress> desktopProbes = new();
     private string? search;
     private long searchTime;
     private int generation;
@@ -158,6 +159,9 @@ internal sealed class PeerHost : IDisposable
     private bool Active(string id, IPAddress? ip = null) => Enabled && devices.TryGetValue(id, out var d) &&
         d.Address != null && (ip == null || d.Address.Equals(ip)) && PeerPacket.Now - d.LastSeen is >= 0 and <= 15;
 
+    internal bool CanShareWith(string id, IPAddress address) =>
+        Active(id, address) && devices[id].Platform == "Mac" && Granted(id) != PeerAccess.None;
+
     public bool AllowsUpdate(string id) => Active(id) && Granted(id) == PeerAccess.Update;
 
     public void Grant(PeerDevice device, PeerAccess access)
@@ -193,9 +197,16 @@ internal sealed class PeerHost : IDisposable
         try
         {
             replies.Clear();
+            desktopProbes.Clear();
             searchTime = now;
             search = PeerPacket.RandomHex();
-            link.Discover(PeerPacket.Create(identity!, "*", search, "find", Name, "", now));
+            var probe = PeerPacket.Create(identity!, "*", search, "find", Name, "", now);
+            link.Discover(probe);
+            // Some access points filter broadcasts in only one direction.
+            // Renew a recently seen Mac's challenge while the route is live.
+            foreach (var ip in devices.Values.Where(d => d.Platform == "Mac" && Active(d.Id))
+                         .Select(d => d.Address!).Distinct().Take(16).ToArray())
+                link.Send(ip, probe);
             Failure = null;
         }
         catch (Exception e) { Failure = "互控连接未就绪，正在重试。" + e.Message; }
@@ -248,7 +259,16 @@ internal sealed class PeerHost : IDisposable
                 sent.Result.TrySetResult(p);
             return;
         }
-        if (!Active(p.From, ip)) return;
+        if (!Active(p.From, ip))
+        {
+            // Never run a command on first contact. Ask the Mac to answer
+            // our discovery challenge and wait for a signed request retry.
+            if (p.Op == "desk1" && search != null && PeerPacket.Now - searchTime is >= 0 and <= 4 &&
+                desktopProbes.Count < 12 && desktopProbes.Add(ip))
+                link.Send(ip, PeerPacket.Create(identity!, "*", search, "find", Name, "", PeerPacket.Now));
+            return;
+        }
+        if (p.Op == "desk1" && devices[p.From].Platform != "Mac") return;
         var access = Granted(p.From);
         if (access == PeerAccess.None || p.Op == "update" && access != PeerAccess.Update)
         {

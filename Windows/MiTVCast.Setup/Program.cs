@@ -1,4 +1,3 @@
-using Microsoft.Win32;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -42,7 +41,7 @@ internal static class Program
             var old = InstalledVersion(current);
             if (old != null && old >= version)
                 throw new IOException($"已安装 MiTVCast {old.ToString(3)}，无需重复安装或降级。\n\n{current}");
-            if (InstallOptions.Ask(title, current, old, version) is not bool desktop) return;
+            if (!InstallOptions.Ask(title, current, old, version, out var desktop)) return;
 
             CheckFolder(Directory.CreateDirectory(programs).FullName);
             CheckFolder(Directory.CreateDirectory(root).FullName);
@@ -58,8 +57,24 @@ internal static class Program
                 CheckFolder(root);
                 if (InstalledVersion(current) != old) throw new IOException("安装目录已变化，请重新运行安装程序。");
                 string backup = Path.Combine(root, "Previous-" + Guid.NewGuid().ToString("N"));
-                Replace(stage, current, old == null ? null : backup, directory => Launch(directory, desktop));
-                PrepareDesktop(assembly, desktop, title);
+                string? warning = null;
+                Replace(stage, current, old == null ? null : backup, directory =>
+                {
+                    bool granted = false;
+                    if (desktop != null)
+                    {
+                        try { desktop.Allow(); granted = true; }
+                        catch (Exception ex) { warning = "本次未增加桌面授权。" + ex.Message; }
+                    }
+                    try { Launch(directory); }
+                    catch
+                    {
+                        if (granted) DesktopNetwork.Disable();
+                        throw;
+                    }
+                });
+                if (warning != null) MessageBox.Show("MiTVCast 已安装。" + warning + "\n请在「电脑互控 → 远程桌面」中重新核对网络。",
+                    title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             finally
             {
@@ -78,45 +93,6 @@ internal static class Program
             }
         }
         catch (Exception ex) { MessageBox.Show(ex.Message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
-    }
-
-    // Optional work happens after the application transaction has committed. The MSI
-    // owns its own visible wizard, elevation, cancellation and rollback.
-    private static void PrepareDesktop(Assembly assembly, bool install, string title)
-    {
-        try
-        {
-            using var msi = assembly.GetManifestResourceStream(SunshinePackage.FileName)
-                ?? throw new IOException("缺少 Sunshine 安装包。");
-            SunshinePackage.Cache(msi);
-            if (!install || HostPresent()) return;
-            using var package = SunshinePackage.OpenVerified() ?? throw new IOException("找不到桌面组件。");
-            using var installer = SunshinePackage.StartInstaller(package);
-            installer.WaitForExit();
-            switch (installer.ExitCode)
-            {
-                case 0:
-                case 1602: return; // The user cancelled the optional wizard.
-                case 3010: MessageBox.Show("请重启 Windows 完成 Sunshine 安装。", title); return;
-                default: throw new IOException("Windows 安装程序返回 " + installer.ExitCode + "。");
-            }
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show("MiTVCast 已安装。桌面组件未完成，可在「电脑互控 → 远程桌面」中重试。\n\n" + ex.Message,
-                title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-    }
-
-    private static bool HostPresent()
-    {
-        foreach (string service in new[] { SunshinePackage.ServiceName, "SunshineSvc" })
-        {
-            using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + service);
-            if (key != null) return true;
-        }
-        var programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        return programs.Length > 0 && File.Exists(Path.Combine(programs, "Sunshine", "sunshine.exe"));
     }
 
     private static void RequireClosed()
@@ -209,11 +185,9 @@ internal static class Program
         }
     }
 
-    private static void Launch(string directory, bool desktop)
+    private static void Launch(string directory)
     {
-        using var self = Process.GetCurrentProcess();
-        string args = desktop ? "--setup-desktop " + self.Id : "--setup-peers";
-        using var app = Process.Start(new ProcessStartInfo(Path.Combine(directory, Exe), args)
+        using var app = Process.Start(new ProcessStartInfo(Path.Combine(directory, Exe), "--setup-peers")
             { WorkingDirectory = directory, UseShellExecute = false }) ?? throw new IOException("未能启动 MiTVCast。");
         if (app.WaitForExit(2000) && app.ExitCode != 0) throw new IOException("MiTVCast 未能正常启动。");
     }

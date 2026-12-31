@@ -83,6 +83,8 @@ public final class PeerControl {
     @ObservationIgnored private var readReceipts = [String: Int64]()
     @ObservationIgnored private var challenges = [String: Int64]()
     @ObservationIgnored private var nextDiscovery: Int64 = 0
+    @ObservationIgnored private var desktopRequest: (nonce: String, id: String, address: String)?
+    @ObservationIgnored private var desktopReply: PeerMessage?
     @ObservationIgnored private var loadFailed = false
     private let identity: PeerIdentity
     private var state: State
@@ -160,6 +162,8 @@ public final class PeerControl {
     }
 
     public func stop() {
+        desktopRequest = nil
+        desktopReply = nil
         enabled = false
         generation += 1
         timer?.cancel()
@@ -208,6 +212,43 @@ public final class PeerControl {
     /// discovery silently change the destination while a sheet is open.
     public func desktopDestination(for selection: PeerComputer) -> DesktopDestination? {
         desktopDestination(for: selection, on: .current())
+    }
+
+    /// Only an explicit local selection can open a session. A signed reply
+    /// pins one TLS certificate and can never redirect the client to another IP.
+    public func openDesktop(_ selection: PeerComputer) async throws -> DesktopInvitation {
+        try await openDesktop(selection, networks: { .current() })
+    }
+
+    func openDesktop(_ selection: PeerComputer, networks: () -> PeerDatagram.LAN) async throws -> DesktopInvitation {
+        guard desktopRequest == nil, let target = desktopDestination(for: selection, on: networks()) else {
+            throw PeerFailure("电脑离线、权限已关闭或有其他桌面正在连接。")
+        }
+        let nonce = PeerMessage.randomID()
+        let wire = PeerMessage.encode(from: identity, to: selection.id, at: now(), nonce: nonce, op: "desk1", name: name)
+        desktopRequest = (nonce, selection.id, target.address)
+        defer {
+            if desktopRequest?.nonce == nonce { desktopRequest = nil; desktopReply = nil }
+        }
+        for index in 0..<80 {
+            try Task.checkCancellation()
+            guard desktopRequest?.nonce == nonce else { throw CancellationError() }
+            if [0, 10, 30, 60].contains(index) {
+                guard desktopDestination(for: selection, on: networks()) == target else {
+                    throw PeerFailure("电脑地址或权限已变化，请重新选择。")
+                }
+                send(wire, target.address)
+            }
+            if let reply = desktopReply {
+                guard reply.op == "ok" else { throw PeerFailure(reply.value) }
+                guard desktopDestination(for: selection, on: networks()) == target,
+                      let ticket = DesktopInvitation(address: target.address, offer: reply.value, identity: identity)
+                else { throw PeerFailure("桌面邀请无效，或设备已离线。") }
+                return ticket
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw PeerFailure("Windows 未响应桌面请求。请确认对方为 1.9.0 或更高版本，且已开启桌面共享。")
     }
 
     func desktopDestination(for selection: PeerComputer, on lan: PeerDatagram.LAN) -> DesktopDestination? {
@@ -307,6 +348,10 @@ public final class PeerControl {
             return
         }
         if msg.op == "ok" || msg.op == "err" {
+            if let request = desktopRequest, request.nonce == msg.nonce, request.id == id, request.address == ip {
+                if desktopReply == nil { desktopReply = msg }
+                return
+            }
             guard let req = pending[msg.nonce], req.target == id, req.address == ip,
                   time >= req.created, time - req.created < req.timeout else { return }
             pending[msg.nonce] = nil

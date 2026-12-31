@@ -9,6 +9,8 @@ internal partial class PeerWindow : Window
     private readonly PeerHost host;
     private readonly Action updateTray;
     private bool rendering, waiting;
+    internal bool ControlEnabled => host.Enabled;
+    internal void StopDesktop() => ((MainWindow)Owner).StopDesktop();
     private string? selected;
     private PeerDevice? Device => Computers.SelectedItem as PeerDevice;
 
@@ -97,6 +99,7 @@ internal partial class PeerWindow : Window
     private void PowerClicked(object sender, RoutedEventArgs e) => Change(() =>
     {
         bool enabled = Power.IsChecked == true;
+        if (!enabled) StopDesktop();
         if (!enabled && PeerLogin.Enabled) PeerLogin.Set(false);
         host.Enable(enabled);
         updateTray();
@@ -134,6 +137,7 @@ internal partial class PeerWindow : Window
             if (allow && MessageBox.Show(this,
                 $"允许「{d.Name}」唤起本机窗口、控制投屏和检查更新？\n\n请核对对方互控窗口上显示的设备 ID 为 {d.ShortId}。安装更新需单独授权。",
                 "允许控制本机", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!allow) StopDesktop();
             host.Grant(d, allow ? PeerAccess.Control : PeerAccess.None);
             Feedback(allow ? "已允许「" + d.Name + "」控制本机。对方刷新后即可使用。" : "已撤销「" + d.Name + "」的控制和更新权限。");
         });

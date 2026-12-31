@@ -81,19 +81,7 @@ try {
     Write-Host "App: $stage\MiTVCast.exe"
     Write-Host "ZIP: $package"
     if ($WithAudio) {
-        # Keep the official, optional desktop host separate from the 1.8.1-compatible update ZIP.
-        $desktop = Join-Path $root '.build\desktop-win'
-        New-Item -ItemType Directory -Force -Path $desktop | Out-Null
-        $msi = Join-Path $desktop 'Sunshine-Windows-AMD64-installer.msi'
-        $sunshineUrl = 'https://github.com/SunshineStream/Sunshine/releases/download/v2026.914.233613/Sunshine-Windows-AMD64-installer.msi'
-        $sunshineHash = '1d7fed8beecd5889dc7ff14cf9f42d6d38f37c3066c13c6c2a5f4e91847e0ccf'
-        if (!(Test-Path -LiteralPath $msi) -or (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash -ne $sunshineHash) {
-            Invoke-WebRequest -UseBasicParsing -Uri $sunshineUrl -OutFile $msi
-        }
-        if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash -ne $sunshineHash) {
-            throw 'Sunshine package verification failed.'
-        }
-        dotnet build Windows\MiTVCast.Setup -c Release -p:UseSharedCompilation=false "-p:PackageZip=$package" "-p:SunshineMsi=$msi"
+        dotnet build Windows\MiTVCast.Setup -c Release -p:UseSharedCompilation=false "-p:PackageZip=$package"
         if ($LASTEXITCODE -ne 0) { throw 'Windows setup build failed.' }
         $setup = Join-Path $root 'dist\MiTVCast-Setup.exe'
         Copy-Item -LiteralPath 'Windows\MiTVCast.Setup\bin\Release\net48\MiTVCast.Setup.exe' -Destination $setup -Force

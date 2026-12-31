@@ -32,7 +32,7 @@ struct ComputerPanel: View {
                     Text(link.name).lineLimit(1)
                     Text("·  " + link.localID.prefix(8).uppercased()).monospaced().foregroundStyle(Color.soft)
                     Spacer()
-                    Text("同网设备默认可控制和更新本机").foregroundStyle(Color.soft)
+                    Text("同网设备默认可控制和更新 MiTVCast").foregroundStyle(Color.soft)
                 }.font(.callout)
                 HStack(alignment: .top, spacing: 12) {
                     sidebar.frame(width: 226)
@@ -67,7 +67,9 @@ struct ComputerPanel: View {
             if selectedID == nil { selectedID = link.computers.first(where: { $0.address != nil })?.id }
             if let selectedID, !ids.contains(selectedID) { self.selectedID = nil }
         }
-        .onChange(of: link.enabled) { _, enabled in if !enabled { selectedID = nil } }
+        .onChange(of: link.enabled) { _, enabled in
+            if !enabled { selectedID = nil }
+        }
         .alert("更新对方的 MiTVCast？",
                isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
                presenting: confirmation) { device in
@@ -153,7 +155,7 @@ struct ComputerPanel: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(model.updating)
-                            .help("在 MiTVCast 中连接 Windows 桌面，首次需要单独授权")
+                            .help("需在 Windows 版 MiTVCast 1.9.0 或更高版本中单独开启桌面共享")
                         }
                     }
                     HStack {
@@ -183,7 +185,7 @@ struct ComputerPanel: View {
             Divider()
             Text("此设备在本机的权限").font(.callout.bold())
             HStack(spacing: 18) {
-                Toggle("允许控制本机", isOn: Binding(get: { device.allowsControl },
+                Toggle("允许控制本机投屏", isOn: Binding(get: { device.allowsControl },
                         set: { link.setControl($0, for: device.id) }))
                     .disabled(device.address == nil && !device.allowsControl)
                 Toggle("允许更新本机 MiTVCast", isOn: Binding(get: { device.allowsUpdates },

@@ -1,20 +1,21 @@
 import AppKit
 import Carbon.HIToolbox
-import DesktopKit
 
 /// A local responder, never a system-wide keyboard or pointer monitor.
 @MainActor final class DesktopCanvas: NSView {
+    private let client: DesktopClient
     private let media: DesktopMedia
-    private let size: CGSize
+    let videoSize: CGSize
     private var tracking: NSTrackingArea?
     private var buttons = Set<Int32>()
     private var keys = Set<Int>()
     private var modifiers: UInt8 = 0
     private var clickedToControl = false
 
-    init(media: DesktopMedia, size: CGSize) {
+    init(client: DesktopClient, media: DesktopMedia, size: CGSize) {
+        self.client = client
         self.media = media
-        self.size = size
+        self.videoSize = size
         super.init(frame: .zero)
         wantsLayer = true
     }
@@ -70,7 +71,7 @@ import DesktopKit
     }
 
     private func releaseHeldInputs() {
-        for button in buttons { mt_mouse_button(button, false) }
+        for button in buttons { client.button(button, false) }
         buttons.removeAll()
         for key in keys { send(key, down: false) }
         keys.removeAll()
@@ -101,27 +102,27 @@ import DesktopKit
     @discardableResult private func move(_ event: NSEvent, clicked: Bool = false) -> Bool {
         guard event.window === window, !event.modifierFlags.contains(.command),
               let (x, y) = Self.position(convert(event.locationInWindow, from: nil), in: bounds,
-                                        video: size, dragging: !buttons.isEmpty) else { return false }
+                                        video: videoSize, dragging: !buttons.isEmpty) else { return false }
         if clicked {
             window?.makeFirstResponder(self)
             clickedToControl = focused
         }
         guard clickedToControl, focused else { return false }
-        mt_mouse_move(x, y, Int16(size.width), Int16(size.height))
+        client.move(x, y)
         return true
     }
 
     private func press(_ event: NSEvent, _ button: Int32) {
         guard move(event, clicked: true), buttons.insert(button).inserted else { return }
         adjustModifiers(event.modifierFlags)
-        mt_mouse_button(button, true)
+        client.button(button, true)
     }
 
     private func release(_ event: NSEvent, _ button: Int32) {
         guard buttons.contains(button) else { return }
         move(event)
         buttons.remove(button)
-        mt_mouse_button(button, false)
+        client.button(button, false)
     }
 
     override func mouseMoved(with event: NSEvent) { move(event) }
@@ -141,11 +142,11 @@ import DesktopKit
         func convert(_ delta: CGFloat) -> Int16 {
             Int16(min(32767, max(-32767, (delta * units).rounded())))
         }
-        mt_mouse_scroll(convert(event.scrollingDeltaY), convert(-event.scrollingDeltaX))
+        client.scroll(convert(event.scrollingDeltaY), convert(-event.scrollingDeltaX))
     }
 
-    // Keep macOS Command shortcuts and app switching local. Windows handles
-    // key repeat and the active keyboard layout using the physical key codes.
+    // Keep Command shortcuts and app switching local. Only repeat keys
+    // originally pressed while this canvas had focus.
     override func flagsChanged(with event: NSEvent) {
         guard clickedToControl, focused, !event.modifierFlags.contains(.command) else { releaseHeldInputs(); return }
         adjustModifiers(event.modifierFlags)
@@ -156,7 +157,7 @@ import DesktopKit
             let down = flags.contains(flag)
             if down == (modifiers & bit != 0) { return }
             modifiers ^= bit
-            mt_key(key, down, modifiers)
+            client.key(key, down, modifiers)
         }
         adjust(.shift, 1, 0xa0)
         adjust(.control, 2, 0xa2)
@@ -164,9 +165,12 @@ import DesktopKit
     }
 
     override func keyDown(with event: NSEvent) {
-        guard clickedToControl, focused, !event.modifierFlags.contains(.command), !event.isARepeat else { return }
+        guard clickedToControl, focused, !event.modifierFlags.contains(.command) else { return }
         let code = Int(event.keyCode)
-        guard Self.virtualKey[code] != nil, keys.insert(code).inserted else { return }
+        guard Self.virtualKey[code] != nil else { return }
+        if event.isARepeat {
+            guard keys.contains(code) else { return }
+        } else if !keys.insert(code).inserted { return }
         adjustModifiers(event.modifierFlags)
         send(code, down: true)
     }
@@ -178,7 +182,7 @@ import DesktopKit
 
     private func send(_ code: Int, down: Bool) {
         guard let vk = Self.virtualKey[code] else { return }
-        mt_key(vk, down, Self.extended.contains(code) ? modifiers | 16 : modifiers)
+        client.key(vk, down, Self.extended.contains(code) ? modifiers | 16 : modifiers)
     }
 
     private static let extended: Set<Int> = [

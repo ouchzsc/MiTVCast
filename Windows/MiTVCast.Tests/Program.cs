@@ -77,7 +77,9 @@ internal static class Program
     {
         ReceiverBrowserTests.Run(Check);
         PeerPacketTests.Run(Check);
-        SunshinePackageTests.Run(Check);
+        DesktopVideoTests.Run(Check);
+        DesktopNetworkTests.Run(Check);
+        DesktopWireTests.Run(Check);
         await PeerHostTests.RunAsync(folder, Check);
         PeerReleaseTests.Run();
         VideoLibraryTests.Run(folder, Check);
