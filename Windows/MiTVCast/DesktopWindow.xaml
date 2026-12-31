@@ -1,0 +1,78 @@
+<Window x:Class="MiTVCast.DesktopWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="远程桌面 · MiTVCast" Width="630" SizeToContent="Height" MaxHeight="630"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False"
+        Background="#11151B" Foreground="#F3F6FA" FontFamily="Segoe UI, Microsoft YaHei UI"
+        FontSize="14" UseLayoutRounding="True">
+    <Window.Resources>
+        <SolidColorBrush x:Key="Mint" Color="#62EDCF"/>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#B4C0CF"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="20"/>
+            <Setter Property="FontSize" Value="13"/>
+        </Style>
+        <Style x:Key="Step" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+        </Style>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="#1A2027"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="16,12"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+        </Style>
+    </Window.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="22,18">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="刷新" Padding="10,5" Click="RefreshClicked"/>
+                <TextBlock x:Name="ServiceState" DockPanel.Dock="Right" Margin="8,0,12,0"
+                           Foreground="{StaticResource Mint}" VerticalAlignment="Center"/>
+                <TextBlock FontSize="20" LineHeight="28" FontWeight="SemiBold" Foreground="White"
+                           Text="从 Mac 连接这台 Windows"/>
+            </DockPanel>
+            <TextBlock Margin="0,10,0,14" Text="桌面共享需要单独配对。配对后的 Mac 可查看整个屏幕并使用键鼠，请只允许你信任的设备。"/>
+            <Border Style="{StaticResource Card}">
+                <DockPanel>
+                    <Button x:Name="Install" DockPanel.Dock="Right" VerticalAlignment="Center" MinWidth="134"
+                            Margin="14,0,0,0" Click="InstallClicked" Content="安装 Sunshine" Foreground="{StaticResource Mint}"/>
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Step}" Text="1  安装桌面共享服务"/>
+                        <TextBlock Text="在官方安装向导中确认管理员授权。需要重启后自动运行时，请在向导中选择服务自动启动。"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+            <Border Style="{StaticResource Card}">
+                <DockPanel>
+                    <Button x:Name="Settings" DockPanel.Dock="Right" VerticalAlignment="Center" MinWidth="134"
+                            Margin="14,0,0,0" Click="WebClicked" Content="打开本机后台"/>
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Step}" Text="2  创建本机管理账户"/>
+                        <TextBlock Text="核对自签名证书页面的本机地址 https://localhost:47990，设置独立密码。建议在网络配置中将管理页限于本机，并强制加密局域网串流。"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+            <Border Style="{StaticResource Card}">
+                <DockPanel>
+                    <Button x:Name="Pair" DockPanel.Dock="Right" VerticalAlignment="Center" MinWidth="134"
+                            Margin="14,0,0,0" Click="WebClicked" Content="输入配对 PIN"/>
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Step}" Text="3  授权你的 Mac"/>
+                        <TextBlock Text="在 Mac 的「电脑互控」中选中本机并打开远程桌面。在本机核对 Mac 地址，输入 Mac 显示的四位 PIN 和设备名。"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+            <TextBlock Margin="0,3,0,6" Text="退出 MiTVCast 不会停止共享。要收回权限，请在「已配对设备」中移除设备。要停止整个服务，请在「管理服务」中停止 Sunshine Service。"/>
+            <TextBlock x:Name="Report" Margin="0,0,0,12" Foreground="{StaticResource Mint}"
+                       AutomationProperties.LiveSetting="Polite"/>
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="完成" IsCancel="True" Padding="22,9"/>
+                <Button x:Name="Clients" DockPanel.Dock="Left" Content="已配对设备" Click="WebClicked" Margin="0,0,8,0"/>
+                <Button Content="管理服务" HorizontalAlignment="Left" Click="ServicesClicked"/>
+            </DockPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Window>

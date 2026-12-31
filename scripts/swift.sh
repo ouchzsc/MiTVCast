@@ -18,6 +18,7 @@ if [[ "$command" == test && "${DEVELOPER_DIR:-}" == /Library/Developer/CommandLi
 fi
 case "$command" in
     build|test)
+        scripts/build-desktop.sh
         exec /usr/bin/swift "$command" --disable-sandbox --cache-path .build/cache \
            --config-path .build/config --security-path .build/security "$@"
         ;;

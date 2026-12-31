@@ -38,10 +38,13 @@ final class CastController {
     var estimatedTime = false
     let canEncode = AACStream.executable != nil
     let sharing: FolderShare
+    let computers: ComputerControl
 
     init(defaults: UserDefaults = .standard) {
         sharing = FolderShare(defaults: defaults)
+        computers = ComputerControl(defaults: defaults)
         sharing.owner = self
+        computers.owner = self
     }
 
     @ObservationIgnored private let server = VideoServer()
@@ -210,6 +213,31 @@ final class CastController {
         elapsed = 0
         note = nil
         warning = nil
+    }
+
+    func controlPlayback(_ op: PeerCommand) async throws -> String {
+        guard !busy else { throw PeerFailure("对方正在操作，请稍后再试。") }
+        switch op {
+        case .play:
+            guard !active, canCast, librarySelection == nil else {
+                throw PeerFailure(active ? "正在投屏，暂停后请点「继续」。" : "请先在对方电脑上选好本地视频和电视。")
+            }
+            await cast()
+            guard active else { throw PeerFailure("未能启动投屏，请检查电视连接。") }
+            return "已开始投屏"
+        case .pause, .resume:
+            guard active && playing else { throw PeerFailure("对方暂无可控制的投屏。") }
+            let shouldPause = op == .pause
+            if paused != shouldPause { await perform(.toggle) }
+            guard active && paused == shouldPause else { throw PeerFailure("电视未确认播放状态。") }
+            return paused ? "已暂停" : "正在播放"
+        case .stop:
+            if !active { return "对方未投屏" }
+            await perform(.stop)
+            guard warning == nil else { throw PeerFailure("已停止传送，电视未确认停止。") }
+            return "已停止投屏"
+        default: throw PeerFailure("不支持的操作。")
+        }
     }
 
     func cast() async {

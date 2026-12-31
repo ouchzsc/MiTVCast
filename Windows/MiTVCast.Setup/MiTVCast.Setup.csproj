@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <Version>1.8.2</Version>
+    <ApplicationIcon>../MiTVCast/MiTVCast.ico</ApplicationIcon>
+    <Description>MiTVCast 当前用户安装程序</Description>
+    <PackageZip Condition="'$(PackageZip)' == ''">$(MSBuildThisFileDirectory)../../dist/MiTVCast-win-x64.zip</PackageZip>
+    <SunshineMsi Condition="'$(SunshineMsi)' == ''">$(MSBuildThisFileDirectory)../../.build/desktop-win/Sunshine-Windows-AMD64-installer.msi</SunshineMsi>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
+    <EmbeddedResource Include="$(PackageZip)" LogicalName="MiTVCast.zip" />
+    <EmbeddedResource Include="$(SunshineMsi)" LogicalName="Sunshine-Windows-AMD64-installer.msi" />
+    <Compile Include="../MiTVCast/SunshinePackage.cs" Link="SunshinePackage.cs" />
+  </ItemGroup>
+</Project>

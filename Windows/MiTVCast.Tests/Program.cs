@@ -76,6 +76,10 @@ internal static class Program
     private static async Task RunAsync(string folder, bool audio)
     {
         ReceiverBrowserTests.Run(Check);
+        PeerPacketTests.Run(Check);
+        SunshinePackageTests.Run(Check);
+        await PeerHostTests.RunAsync(folder, Check);
+        PeerReleaseTests.Run();
         VideoLibraryTests.Run(folder, Check);
         using var receiver = new Receiver();
         var loopback = IPAddress.Loopback;

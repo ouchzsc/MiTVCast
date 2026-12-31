@@ -22,6 +22,11 @@ if [[ "${1:-}" == "--with-audio" ]]; then
     "$app/Contents/Helpers/ffmpeg" -version > /dev/null 2>&1
     "$app/Contents/Helpers/ffmpeg" -L > "$app/Contents/Resources/FFmpeg-license.txt" 2>&1
     test -s "$app/Contents/Resources/FFmpeg-license.txt"
+    # Keep the existing resource path for 1.8.1's strict updater file list.
+    printf '\n\nMiTVCast Desktop · Moonlight, ENet, NanoRS, OpenSSL, curl, Opus\n\n' >> "$app/Contents/Resources/FFmpeg-license.txt"
+    cat .build/desktop-mac/licenses.txt >> "$app/Contents/Resources/FFmpeg-license.txt"
+else
+    cp .build/desktop-mac/licenses.txt "$app/Contents/Resources/Desktop-licenses.txt"
 fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"

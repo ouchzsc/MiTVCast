@@ -8,8 +8,8 @@
   <key>CFBundleExecutable</key><string>MiTVCast</string>
   <key>CFBundleIconFile</key><string>MiTVCast</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>8</string>
-  <key>CFBundleShortVersionString</key><string>1.7</string>
+  <key>CFBundleVersion</key><string>11</string>
+  <key>CFBundleShortVersionString</key><string>1.8.2</string>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
@@ -17,7 +17,7 @@
   <key>NSBonjourServices</key>
   <array><string>_mitvcast._tcp</string></array>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>MiTVCast 需要在局域网发现电视，并让选中的电视读取你要投放的视频。</string>
+  <string>MiTVCast 在局域网发现电视并传输视频。同网设备默认能发现、控制本机 MiTVCast 并请求更新。可在「电脑互控」中关闭。</string>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>CFBundleDocumentTypes</key>

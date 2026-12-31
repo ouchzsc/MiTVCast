@@ -1,8 +1,10 @@
 # MiTVCast
 
-把电脑上的本地视频投到同一局域网的小米电视。支持 Windows 10 / 11 x64 和 macOS 14 及以上。电视可以使用 MiTVCast 接收端（Android 6.0 及以上），也可以使用自带的 DLNA。
+把电脑上的本地视频投到同一局域网的小米电视。支持 Windows 10 / 11 x64 和 Apple 芯片 Mac（macOS 14 及以上）。电视可以使用 MiTVCast 接收端（Android 6.0 及以上），也可以使用自带的 DLNA。
 
 ## Windows
+
+首次安装或从旧版升级，建议退出托盘中的旧版，运行 `MiTVCast-Setup-1.8.2.exe`。安装程序将文件放在当前用户的 `%LOCALAPPDATA%\Programs\MiTVCast\Current`，保留目录共享设置和旧版备份。投屏和互控功能使用普通用户权限。需要从 Mac 操作 Windows 桌面时，在安装器里勾选「同时安装并设置远程桌面（Sunshine）」。仅该组件需要本机管理员确认。
 
 解压 `dist\MiTVCast-win-x64.zip` 后双击 `MiTVCast.exe`。在构建电脑上也可以直接打开 `dist\MiTVCast-win-x64\MiTVCast.exe`。保留同目录下的配置文件和 `ffmpeg.exe`。运行需要 .NET Framework 4.8 或更高版本，无需安装开发用的 SDK。
 
@@ -18,7 +20,7 @@
 在 Windows 安装 .NET SDK 6.0 或更高版本，在项目根目录打开 PowerShell。首次构建可能需要通过 NuGet 还原 .NET Framework 4.8 引用程序集。Windows 代码在 `Windows/`，使用 C# 和 WPF。
 
 ```powershell
-# 完整便携包，含预览、音频兼容、静音样片
+# 完整便携包和 dist\MiTVCast-Setup.exe，含预览、音频兼容、静音样片
 .\scripts\build-windows.ps1 -WithAudio
 
 # 在本机验证窗口、WebSocket、目录共享、DLNA、文件传输与实时转码
@@ -35,7 +37,7 @@
 
 ## macOS
 
-从 GitHub 克隆后，在项目根目录运行 `scripts/build.sh --with-audio` 生成带实时音频兼容功能的 `dist/MiTVCast.app`。应用使用 SwiftUI 编写，构建需要 Swift 6 工具链和 macOS SDK，详见[macOS 开发](#macos-开发)。
+从 GitHub 克隆后，在项目根目录运行 `scripts/build.sh --with-audio` 生成带实时音频兼容功能的 `dist/MiTVCast.app`。应用使用 SwiftUI 编写，构建需要 Swift 6 工具链、macOS SDK 和 CMake，详见[macOS 开发](#macos-开发)。
 
 ### 使用
 
@@ -45,6 +47,32 @@
 4. 点「开始投屏」或按回车。投屏期间保持 Mac 联网、应用运行。用空格暂停或继续，拖动进度条跳转，点「停止投屏」结束。接收服务需要支持相应控制操作。
 
 只选择文件不会发起投屏。应用不会自动播放下一个视频。如需 5 秒静音样片，运行 `scripts/swift.sh scripts/Sample.swift` 即可生成，脚本会输出样片的完整路径。
+
+## 电脑互控
+
+Mac 和 Windows 都运行 MiTVCast 1.8.1 或更高版本后，打开「电脑互控」，同一局域网的电脑会自动出现在列表中。默认允许控制和请求更新，无需输入配对码、填写 IP 或逐台确认。1.8 的电脑互控协议与新版不兼容，需要先手动升级两台电脑。电视端不参与电脑互控。
+
+**仅在可信家庭网络使用。** 同网其他人也可以操作本机 MiTVCast，包括唤起窗口、控制已选视频的投屏和请求安装正式版。使用公共网络时请关闭「电脑互控」内的总开关，停止发现和远程操作。可以对列表中的单台电脑关闭控制或更新，但限制只针对该设备标识，重新生成身份后会按新设备处理。
+
+- **初次安装**　Windows 先通过托盘菜单完全退出旧版，运行安装程序，保留共享设置。Mac 退出旧版后打开新版。若防火墙询问，只允许专用网络访问。以前已手动关闭互控的用户可在该面板重新开启。
+- **后台运行**　关掉窗口后，互控开启的应用仍在 Windows 托盘或 Mac 菜单栏运行。可选「登录后自动运行」。完全退出、关机、睡眠或重启后无人登录时，无法接收请求。
+- **操作范围**　支持查询状态、唤起窗口、开始投屏、暂停、继续、停止、检查更新和请求更新。投屏只使用对方已选的视频和电视。投屏控制权限不包含桌面访问、远程文件路径或命令行。
+- **网络**　使用私有 IPv4 同一子网的 UDP 18768，约每 4 秒发现一次。两端各自生成 P-256 身份密钥，发现和控制消息均签名，未加密。命令来源必须与最近 15 秒发现的设备标识和 IP 匹配。签名用于核对设备身份和消息，不保证对方受你信任。请确保两台电脑时间相差不超过 2 分钟。访客隔离和防火墙可能阻止发现。
+
+### 从 Mac 操作 Windows 桌面
+
+1. 使用 1.8.2 完整安装程序。Windows 端勾选桌面组件后，在随附的 Sunshine 官方向导中确认安装和系统权限。已装 MiTVCast 1.8.2 的用户也可在「电脑互控 → 远程桌面」中完成安装。完整安装器内含经 SHA-256 校验的 [Sunshine Windows AMD64](https://github.com/SunshineStream/Sunshine/releases/tag/v2026.914.233613)。通过更新 ZIP 升级的用户，首次在本机点击安装时才会按需下载该组件。
+2. 在 Windows「远程桌面」里打开本机管理界面，核对地址为 `https://localhost:47990` 后设置单独的管理账户和密码。保留默认端口、默认 Desktop 项目和可用的显示器。仅在可信专用网络使用。建议在 Sunshine 网络设置里将管理界面限制到本机并将局域网串流加密设为强制，不要打开公网端口转发或 UPnP。
+3. 在 Mac 点击「电脑互控 → Windows 电脑 → 远程桌面 → 连接桌面」。首次在 Windows 点击「输入配对 PIN」，输入 Mac 显示的四位数字和设备名。只批准本人的 Mac。授权通过后自动连接，此后同一台 Mac 可以直接重连。Mac 客户端内置 [Moonlight 核心库](https://github.com/moonlight-stream/moonlight-common-c/tree/44e770af3c04c440bca21856785bde3e936bf163)，无需另装 Moonlight 或 Windows App。
+4. 点击画面后使用键鼠。Control 对应 Windows 的 Ctrl，Option 对应 Alt，⌘ 组合键保留给 Mac。最小化或切换到其他窗口时释放按键。底栏可以静音、切换全屏、断开连接。连接前可选 720p60、1080p30 或默认 1080p60。显示的 FPS 是送入解码器的帧率，往返时间是网络数据，均不代表完整的显示延迟。
+5. 桌面共享和投屏控制各自授权。每次连接都会核对当前选择的设备、局域网地址以及已保存的服务证书公钥。设备离线或地址变化时连接终止，重新发现后可再次连接。Mac 的「忘记授权」会移除该电脑在本机的桌面证书记录。要撤销 Windows 端授权，请在「远程桌面 → 已配对设备」中移除该 Mac。
+6. Windows 的 Sunshine 是独立服务。关闭 MiTVCast 不会停止该服务，也不会撤销已经配对的客户端。要完全停止共享，请在 Windows「远程桌面 → 管理服务」中停止 Sunshine，或在系统设置中卸载它。更新 MiTVCast 不会自动替换、安装或启动此服务。
+
+### 从 Mac 更新 Windows
+
+1. 在两端版本号中设置更高版本并构建。将完整 Windows ZIP 和 Mac ZIP 上传到 [项目的 GitHub Releases](https://github.com/ouchzsc/MiTVCast/releases)，发布为最新正式版。例如标签 `v1.8.2` 对应 `MiTVCast-Mac-1.8.2.zip`、`MiTVCast-Windows-1.8.2-FFmpeg.zip` 和可选的 `MiTVCast-Windows-1.8.2.zip`。另可附首次使用的 `MiTVCast-Setup-1.8.2.exe`。只有代码提交、预发布或草稿时不会分发更新。
+2. 在 Mac 的「电脑互控」里选中 Windows，点「检查对方更新」或「更新对方」。对方自行从 GitHub 下载对应平台的 ZIP，核对版本、大小、GitHub 提供的 SHA-256 和安装包内容，安装更高版本后重启应用。没有后台自动安装，投屏时拒绝更新。用「查询状态」检查结果。
+3. Windows 将旧版保存在安装目录旁的 `Previous-…` 文件夹。Mac 需要个人可写的应用目录，更新后旧版备份位于应用旁。Windows 程序未做代码签名，Mac 使用本地临时签名。更新信任本项目的 GitHub 发布权限。
 
 ## 电视接收端
 
@@ -141,7 +169,11 @@ Windows 只支持共享本地目录，会跳过目录联接、重解析点和离
 
 ## macOS 开发
 
-原片直传只需要系统框架。脚本优先使用独立 Command Line Tools，也可以显式设置 `DEVELOPER_DIR`。带 `--with-audio` 的本地构建使用 Python 3 和 pip 将 imageio-ffmpeg 0.6.0 安装在项目的 `.build/audio-tools` 下，随应用打包独立的 FFmpeg 可执行文件。直接运行 `scripts/build.sh` 可省去下载，应用会尝试使用 Homebrew 路径中的 FFmpeg 7 或更高版本。第三方工具及其许可信息保存在构建产物中，不提交到 Git。
+使用 Apple 芯片 Mac 构建。首次执行 `scripts/swift.sh build` 或 `scripts/swift.sh test` 会调用 `scripts/build-desktop.sh`，需要联网、Git、CMake、Perl 和命令行开发工具。它在 `.build/desktop-mac` 中构建并静态链接固定版本的 Moonlight、ENet、NanoRS、OpenSSL、curl 与 Opus。构建产物不依赖 Homebrew 运行库。直接用 SwiftPM 或 Xcode 前，先运行一次 `scripts/build-desktop.sh`。可用 `python3 Native/StreamControl/Tests/run.py` 运行仅使用本机回环地址的授权、证书和会话测试，需要 Python 的 cryptography 和 OpenSSL 命令行工具。
+
+桌面组件的源代码及许可见 [第三方组件说明](Native/README.md)。分发含桌面组件的二进制时，应一同提供适用的许可证、对应源代码和构建脚本。
+
+脚本优先使用独立 Command Line Tools，也可以显式设置 `DEVELOPER_DIR`。带 `--with-audio` 的本地构建使用 Python 3 和 pip 将 imageio-ffmpeg 0.6.0 安装在项目的 `.build/audio-tools` 下，随应用打包独立的 FFmpeg 可执行文件。直接运行 `scripts/build.sh` 可省去 FFmpeg 下载，应用会尝试使用 Homebrew 路径中的 FFmpeg 7 或更高版本。第三方工具及其许可信息保存在构建产物中，不提交到 Git。
 
 ```sh
 # 本地构建、生成图标并进行临时签名

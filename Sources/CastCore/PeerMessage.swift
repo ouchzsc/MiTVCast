@@ -1,0 +1,133 @@
+import Foundation
+import CryptoKit
+
+public enum PeerCommand: String, CaseIterable, Sendable {
+    case status, show, play, pause, resume, stop, check, update
+}
+
+/// The identity belongs to the installation, independent of host name or DHCP lease.
+struct PeerIdentity {
+    fileprivate let key: P256.Signing.PrivateKey
+    let id: String
+    var raw: Data { key.rawRepresentation }
+
+    init() { self.init(key: P256.Signing.PrivateKey()) }
+
+    init(raw: Data) throws {
+        self.init(key: try P256.Signing.PrivateKey(rawRepresentation: raw))
+    }
+
+    private init(key: P256.Signing.PrivateKey) {
+        self.key = key
+        id = Self.fingerprint(key.publicKey.x963Representation)
+    }
+
+    fileprivate static func fingerprint(_ publicKey: Data) -> String {
+        PeerMessage.hex(SHA256.hash(data: publicKey).prefix(16))
+    }
+}
+
+// MC2 signs all messages, including discovery. A valid signature identifies a
+// sender, but only the local PeerControl policy can authorize a command.
+struct PeerMessage {
+    let sender: String
+    let recipient: String
+    let time: Int64
+    let nonce: String
+    let op: String
+    let name: String
+    let value: String
+
+    static func randomID() -> String {
+        SymmetricKey(size: .bits128).withUnsafeBytes { hex($0) }
+    }
+
+    fileprivate static func hex<S: Sequence>(_ bytes: S) -> String where S.Element == UInt8 {
+        let digits = Array("0123456789abcdef".utf8)
+        return String(decoding: bytes.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }, as: UTF8.self)
+    }
+
+    static func isID(_ value: String) -> Bool {
+        value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private static func isControl(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator: return true
+        default: return false
+        }
+    }
+
+    static func clean(_ text: String, limit: Int) -> String {
+        var value = ""
+        for scalar in text.unicodeScalars {
+            if value.utf8.count + scalar.utf8.count > limit { break }
+            value.unicodeScalars.append(isControl(scalar) ? " " : scalar)
+        }
+        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func valid(_ op: String, to: String, value: String) -> Bool {
+        if op == "find" { return to == "*" && value.isEmpty }
+        guard isID(to) else { return false }
+        switch op {
+        case "here": return ["Mac,0", "Mac,1", "Mac,2", "Windows,0", "Windows,1", "Windows,2"].contains(value)
+        case "ok", "err": return true
+        default: return PeerCommand(rawValue: op) != nil && value.isEmpty
+        }
+    }
+
+    static func encode(from: PeerIdentity, to: String, at time: Int64, nonce: String, op: String,
+                       name: String, value: String = "") -> Data {
+        let label = clean(name, limit: 96)
+        guard time >= 0, !label.isEmpty, from.id != to, isID(nonce), valid(op, to: to, value: value) else { return Data() }
+        let fields = ["MC2", from.id, to, String(time), nonce, op, Data(label.utf8).base64EncodedString(),
+                      Data(clean(value, limit: 480).utf8).base64EncodedString()]
+        let prefix = fields.joined(separator: "|")
+        guard let signature = try? from.key.signature(for: Data(prefix.utf8)) else { return Data() }
+        let publicKey = from.key.publicKey.x963Representation.base64EncodedString()
+        // CryptoKit's raw signature is exactly the 64-byte IEEE P1363 representation used on Windows.
+        let proof = publicKey + "." + signature.rawRepresentation.base64EncodedString()
+        let packet = Data((prefix + "|" + proof).utf8)
+        return packet.count <= 1200 ? packet : Data()
+    }
+
+    private static func decode(_ field: String) -> Data? {
+        guard let bytes = Data(base64Encoded: field), bytes.base64EncodedString() == field else { return nil }
+        return bytes
+    }
+
+    private static func text(_ field: String, limit: Int) -> String? {
+        guard let bytes = decode(field), bytes.count <= limit, let text = String(data: bytes, encoding: .utf8),
+              !text.unicodeScalars.contains(where: isControl) else { return nil }
+        return text
+    }
+
+    init?(_ data: Data, now: Int64) {
+        guard data.count <= 1200, data.allSatisfy({ $0 >= 33 && $0 <= 126 }),
+              let line = String(data: data, encoding: .ascii) else { return nil }
+        let parts = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 9, parts[0] == "MC2", Self.isID(parts[1]), Self.isID(parts[4]),
+              let time = Int64(parts[3]), time >= 0, String(time) == parts[3], parts[1] != parts[2] else { return nil }
+        let (age, overflow) = now.subtractingReportingOverflow(time)
+        guard !overflow, (-120...120).contains(age),
+              let name = Self.text(parts[6], limit: 96), !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let value = Self.text(parts[7], limit: 480),
+              Self.valid(parts[5], to: parts[2], value: value) else { return nil }
+        let proof = parts[8].split(separator: ".", omittingEmptySubsequences: false)
+        guard proof.count == 2,
+              let rawKey = Self.decode(String(proof[0])), rawKey.count == 65, rawKey.first == 0x04,
+              PeerIdentity.fingerprint(rawKey) == parts[1],
+              let rawSignature = Self.decode(String(proof[1])), rawSignature.count == 64,
+              let key = try? P256.Signing.PublicKey(x963Representation: rawKey),
+              let signature = try? P256.Signing.ECDSASignature(rawRepresentation: rawSignature),
+              key.isValidSignature(signature, for: Data(parts.prefix(8).joined(separator: "|").utf8)) else { return nil }
+        self.time = time
+        sender = parts[1]
+        recipient = parts[2]
+        nonce = parts[4]
+        op = parts[5]
+        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

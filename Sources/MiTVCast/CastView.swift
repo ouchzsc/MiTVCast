@@ -4,6 +4,7 @@ import CastCore
 struct CastView: View {
     let model: CastController
     @State private var showHelp = false
+    @State private var showComputers = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -12,6 +13,14 @@ struct CastView: View {
                     .resizable().frame(width: 46, height: 46).padding(.leading, -5)
                 Text("MiTVCast").font(.system(size: 23, weight: .bold, design: .rounded))
                 Spacer()
+                Button { showComputers = true } label: {
+                    Label("电脑互控", systemImage: "desktopcomputer.and.macbook")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(model.computers.link.enabled ? Color.sea : .soft)
+                }
+                .buttonStyle(.plain)
+                .sheet(isPresented: $showComputers) { ComputerPanel(model: model.computers) }
+                Divider().frame(height: 16).padding(.horizontal, 5)
                 FolderShareButton(model: model)
                 Divider().frame(height: 16).padding(.horizontal, 5)
                 Button { showHelp.toggle() } label: {

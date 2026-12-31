@@ -38,7 +38,10 @@ public partial class MainWindow : Window
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
     public MainWindow() : this(Discovery.SearchAllAsync, Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MiTVCast", "share.json")) { }
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MiTVCast", "share.json"))
+    {
+        ConfigurePeers();
+    }
 
     internal MainWindow(Func<CancellationToken, Task<Renderer[]>> discover, string settings)
     {
@@ -70,6 +73,7 @@ public partial class MainWindow : Window
     private void WindowClosed(object? sender, EventArgs e)
     {
         lifetime.Cancel();
+        DisposePeers();
         Sharing.Dispose();
         inspecting?.Cancel();
         refreshTimer.Stop();
