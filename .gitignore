@@ -4,3 +4,9 @@
 .DS_Store
 dist/
 *.xcuserstate
+tv/.gradle/
+tv/.kotlin/
+tv/**/build/
+tv/local.properties
+*.keystore
+*.jks

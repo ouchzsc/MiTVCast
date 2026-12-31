@@ -32,6 +32,7 @@ public enum Discovery {
 
     static func preferredOrder(_ results: [Renderer]) -> [Renderer] {
         func rank(_ renderer: Renderer) -> Int {
+            if renderer.isReceiver { return -1 }
             let text = "\(renderer.name) \(renderer.model)".lowercased()
             if text.contains("hyperdlna") { return 0 }
             if ["qqlivetv", "极光tv", "央视频", "mitv-mftp", "投屏助手"].contains(where: text.contains) { return 3 }

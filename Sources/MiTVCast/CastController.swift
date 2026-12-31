@@ -4,6 +4,16 @@ import CastCore
 import Observation
 import UniformTypeIdentifiers
 
+@MainActor private protocol PlaybackControls {
+    func play() async throws
+    func pause() async throws
+    func seek(to seconds: Int) async throws
+    func stop() async throws
+}
+
+extension Transport: PlaybackControls {}
+extension ReceiverClient: PlaybackControls {}
+
 @MainActor @Observable
 final class CastController {
     var televisions: [Television] = []
@@ -27,6 +37,12 @@ final class CastController {
     var compatibleAudio = false
     var estimatedTime = false
     let canEncode = AACStream.executable != nil
+    let sharing: FolderShare
+
+    init(defaults: UserDefaults = .standard) {
+        sharing = FolderShare(defaults: defaults)
+        sharing.owner = self
+    }
 
     @ObservationIgnored private let server = VideoServer()
     @ObservationIgnored private var previewTask: Task<Void, Never>?
@@ -36,6 +52,13 @@ final class CastController {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var originalDuration = 0
     @ObservationIgnored private var preferred: Renderer?
+    @ObservationIgnored private var pinnedService = false
+    @ObservationIgnored private var dlna: [Renderer] = []
+    @ObservationIgnored private var receivers: [Renderer] = []
+    @ObservationIgnored private var manualReceiver: Renderer?
+    @ObservationIgnored private let browser = ReceiverBrowser()
+    @ObservationIgnored private var client: ReceiverClient?
+    @ObservationIgnored private var librarySelection: LibraryVideo?
     @ObservationIgnored private var liveSource: AACStream?
     @ObservationIgnored private var clock = StreamClock()
 
@@ -53,6 +76,13 @@ final class CastController {
     }
 
     func discoverContinuously() async {
+        sharing.restore()
+        browser.start { [weak self] results in
+            self?.receivers = results
+            self?.sharing.update(results)
+            self?.updateDevices()
+        }
+        defer { browser.stop() }
         while !Task.isCancelled {
             await refresh(silent: !televisions.isEmpty)
             do { try await Task.sleep(for: .seconds(televisions.isEmpty ? 10 : 45)) }
@@ -66,26 +96,45 @@ final class CastController {
         if !silent { searchHint = nil }
         defer { searching = false }
         do {
-            let groups = Television.group(try await Discovery.search())
+            let results = try await Discovery.search()
             try Task.checkCancellation()
-            guard !active else { return }
-            televisions = groups
-            selected = Television.preferred(in: groups, previous: preferred)
-            if let selected { preferred = selected }
-            searchHint = selected == nil && !groups.isEmpty ? "请选择要投屏的电视。" : nil
+            dlna = results
+            updateDevices()
         } catch is CancellationError { return }
         catch {
-            guard !active else { return }
-            searchHint = error.localizedDescription
-            televisions = []
-            selected = nil
+            dlna = []
+            updateDevices()
+            if !active && televisions.isEmpty { searchHint = error.localizedDescription }
         }
     }
 
-    func select(_ renderer: Renderer) {
+    private func updateDevices() {
+        guard !active else { return }
+        var devices = receivers + dlna
+        if let manualReceiver, !receivers.contains(where: { $0.id == manualReceiver.id }),
+           let refreshed = try? ReceiverBrowser.manual(ip: manualReceiver.ip) {
+            devices.append(refreshed)
+        }
+        televisions = Television.group(devices)
+        selected = Television.preferred(in: televisions, previous: preferred, pinned: pinnedService)
+        if let selected { preferred = selected }
+        searchHint = selected == nil && !televisions.isEmpty ? "请选择要投屏的电视。" : nil
+    }
+
+    func addReceiver(_ address: String) throws {
+        guard !active else { return }
+        let ip = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let device = try ReceiverBrowser.manual(ip: ip.hasSuffix(":18765") ? String(ip.dropLast(6)) : ip)
+        manualReceiver = device
+        select(device, pin: true)
+        updateDevices()
+    }
+
+    func select(_ renderer: Renderer, pin: Bool = false) {
         guard !active else { return }
         selected = renderer
         preferred = renderer
+        pinnedService = pin
         searchHint = nil
         warning = nil
         note = nil
@@ -152,6 +201,7 @@ final class CastController {
         checkingAudio = false
         compatibleAudio = false
         audio = nil
+        librarySelection = nil
         movie = nil
         fileSize = 0
         poster = nil
@@ -164,7 +214,37 @@ final class CastController {
 
     func cast() async {
         guard canCast, let file = movie, let tv = selected else { return }
+        librarySelection = nil
         await begin(file, on: tv, at: 0)
+    }
+
+    func playFromLibrary(_ video: LibraryVideo, on tv: Renderer) async throws {
+        // The remote may return to the list and select again before the next poll.
+        if active, !busy, let client, (try? client.snapshot().state) == "STOPPED" { finish() }
+        guard !active, !busy else { throw LibraryError.busy }
+        select(tv)
+        load(video.url)
+        guard movie == video.url, warning == nil else { throw LibraryError.changed }
+        librarySelection = video
+        // Use the same audio detection as a file dropped onto the Mac.
+        while checkingAudio {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try Task.checkCancellation()
+        guard !active, !busy, movie == video.url, librarySelection != nil, selected?.ip == tv.ip else {
+            throw LibraryError.busy
+        }
+        selected = tv
+        await begin(video.url, on: tv, at: 0)
+        if !active { throw LibraryError.playback }
+    }
+
+    func stopSharing() async {
+        sharing.stop()
+        if librarySelection != nil {
+            if active { await perform(.stop) }
+            clearMovie()
+        }
     }
 
     private func begin(_ file: URL, on tv: Renderer, at offset: Int) async {
@@ -186,12 +266,22 @@ final class CastController {
             let url: URL
             let title = file.deletingPathExtension().lastPathComponent
             if compatibleAudio {
-                let stream = try AACStream(file: file, offset: offset)
+                let stream = try AACStream(file: file, offset: offset, selection: librarySelection)
                 liveSource = stream
-                url = try await server.startStream(file: file, localIP: tv.localIP, tvIP: tv.ip, source: stream)
-                try await remote.castStream(url: url, title: title, duration: max(0, duration - offset))
+                url = try await server.startStream(file: file, localIP: tv.localIP, tvIP: tv.ip,
+                                                   source: stream, selection: librarySelection)
             } else {
-                url = try await server.start(file: file, localIP: tv.localIP, tvIP: tv.ip)
+                url = try await server.start(file: file, localIP: tv.localIP, tvIP: tv.ip, selection: librarySelection)
+            }
+            let remaining = max(0, duration - offset)
+            if tv.isReceiver {
+                let receiver = client ?? ReceiverClient(tv)
+                client = receiver
+                try await receiver.cast(url: url, title: title, duration: remaining,
+                                        live: compatibleAudio, offset: offset)
+            } else if compatibleAudio {
+                try await remote.castStream(url: url, title: title, duration: remaining)
+            } else {
                 try await remote.cast(url: url, title: title, mime: VideoServer.mimeType(for: file), size: fileSize)
             }
             if activity == nil {
@@ -214,11 +304,26 @@ final class CastController {
     }
 
     private func poll(_ remote: Transport, start: TimeInterval) async {
-        guard !busy else { return }
+        guard !busy, !Task.isCancelled else { return }
         let token = revision
-        let state = try? await remote.state()
-        guard !Task.isCancelled, token == revision else { return }
-        let pos = try? await remote.position()
+        let state: String?
+        let pos: (elapsed: Int, duration: Int, uri: String)?
+        if let client {
+            do {
+                let report = try client.snapshot()
+                state = report.state
+                pos = (report.elapsed, report.duration, report.uri)
+                if state == "STOPPED" { finish("投屏已结束"); return }
+            } catch {
+                finish()
+                warning = error.localizedDescription
+                return
+            }
+        } else {
+            state = try? await remote.state()
+            guard !Task.isCancelled, token == revision else { return }
+            pos = try? await remote.position()
+        }
         guard !Task.isCancelled, token == revision else { return }
         received = server.bytesSent
         if liveSource?.hasFailed == true {
@@ -256,7 +361,7 @@ final class CastController {
         busy = true
         warning = nil
         defer { busy = false }
-        let remote = Transport(tv)
+        let remote: any PlaybackControls = client ?? Transport(tv)
         do {
             switch action {
             case .toggle:
@@ -287,6 +392,8 @@ final class CastController {
     private func finish(_ message: String? = nil) {
         pollTask?.cancel()
         pollTask = nil
+        client?.disconnect()
+        client = nil
         server.stop()
         liveSource = nil
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
@@ -298,6 +405,7 @@ final class CastController {
         paused = false
         busy = false
         revision += 1
+        updateDevices()
     }
 
     static func clock(_ seconds: Int) -> String {

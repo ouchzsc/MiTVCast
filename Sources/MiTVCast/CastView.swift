@@ -12,6 +12,8 @@ struct CastView: View {
                     .resizable().frame(width: 46, height: 46).padding(.leading, -5)
                 Text("MiTVCast").font(.system(size: 23, weight: .bold, design: .rounded))
                 Spacer()
+                FolderShareButton(model: model)
+                Divider().frame(height: 16).padding(.horizontal, 5)
                 Button { showHelp.toggle() } label: {
                     Label("投屏帮助", systemImage: "questionmark.circle")
                         .font(.system(size: 13, weight: .medium))
@@ -48,6 +50,84 @@ struct CastView: View {
         .background(Color.base.ignoresSafeArea())
         .foregroundStyle(.white)
         .tint(Color.sea)
+    }
+}
+
+private struct FolderShareButton: View {
+    let model: CastController
+    @State private var showDetails = false
+
+    private var share: FolderShare { model.sharing }
+    private var target: Renderer? { model.television?.services.first(where: \.isReceiver) }
+
+    var body: some View {
+        Button {
+            if share.root == nil, let target, !model.active {
+                share.choose(for: target)
+            } else {
+                showDetails = true
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: share.root == nil ? "folder.badge.plus" : "folder.fill")
+                if let root = share.root {
+                    Text(root.lastPathComponent).lineLimit(1).truncationMode(.middle).frame(maxWidth: 150)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Circle().fill(share.online ? Color.sea : .orange).frame(width: 7, height: 7)
+                } else {
+                    Text("共享目录")
+                }
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(share.root == nil ? Color.soft : Color.sea)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(share.root == nil ? "共享目录" : "管理共享目录")
+        .help(share.root == nil ? "让电视用遥控器浏览这个 Mac 上的视频" : "管理共享目录 · " + share.status)
+        .popover(isPresented: $showDetails, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 13) {
+                Text("共享目录").font(.headline)
+                if let root = share.root {
+                    Label(root.lastPathComponent, systemImage: "folder.fill")
+                        .lineLimit(1).truncationMode(.middle).foregroundStyle(Color.sea)
+                    Text(root.path).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                    HStack(spacing: 7) {
+                        Circle().fill(share.online ? Color.sea : .orange).frame(width: 7, height: 7)
+                        Text(share.status).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Text(share.ip).monospacedDigit().foregroundStyle(.secondary)
+                    }.font(.callout)
+                    Divider()
+                }
+                Text(instructions).font(.callout).foregroundStyle(.secondary)
+                    .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    if share.root != nil {
+                        Button("停止共享", role: .destructive) {
+                            showDetails = false
+                            Task { await model.stopSharing() }
+                        }.disabled(model.busy)
+                    }
+                    Spacer()
+                    Button(share.root == nil ? "选择目录…" : "重新选择…") {
+                        guard let target else { return }
+                        showDetails = false
+                        DispatchQueue.main.async { share.choose(for: target) }
+                    }.disabled(target == nil || model.active)
+                }
+            }.frame(width: 302).padding(18)
+        }
+    }
+
+    private var instructions: String {
+        if model.active { return "投屏结束后可以更换目录。停止共享也会结束从目录发起的播放。" }
+        if target == nil { return "请在电视上打开新版 MiTVCast，并在右侧选中这台电视。也可以点「＋」输入接收地址。" }
+        if let target, share.root != nil && target.ip != share.ip {
+            return "重新选择目录后，共享将切换到当前选中的电视（\(target.ip)）。"
+        }
+        return "保持 Mac 唤醒并运行 MiTVCast。在电视上用方向键选片，按确认键播放。下次打开时会自动恢复共享。"
     }
 }
 
@@ -130,12 +210,19 @@ private struct MovieView: View {
 
 private struct TelevisionList: View {
     @Bindable var model: CastController
+    @State private var showAddress = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 Text("附近的电视").font(.system(size: 16, weight: .semibold))
                 Spacer()
+                Button { showAddress = true } label: { InlineIcon(symbol: "plus") }
+                .buttonStyle(.plain).disabled(model.active)
+                .help("通过 IP 添加 MiTVCast 电视端").accessibilityLabel("添加电视端")
+                .popover(isPresented: $showAddress, arrowEdge: .bottom) {
+                    ReceiverAddressForm(model: model)
+                }
                 if model.searching {
                     ProgressView().controlSize(.small).frame(width: 28, height: 28)
                 } else {
@@ -188,7 +275,7 @@ private struct TelevisionList: View {
                         Text("接收服务").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.soft)
                         Menu {
                             ForEach(tv.services) { service in
-                                Button { model.select(service) } label: {
+                                Button { model.select(service, pin: true) } label: {
                                     if selected == service {
                                         Label(displayName(service), systemImage: "checkmark")
                                     } else {
@@ -215,11 +302,13 @@ private struct TelevisionList: View {
     }
 
     private func displayName(_ renderer: Renderer) -> String {
-        renderer.model.lowercased() == "hyperdlna" ? "小米原生 DLNA" : renderer.name
+        if renderer.isReceiver { return "MiTVCast 电视端" }
+        return renderer.model.lowercased() == "hyperdlna" ? "小米原生 DLNA" : renderer.name
     }
 
     private func row(_ tv: Television) -> some View {
         let checked = model.selected?.ip == tv.id
+        let name = tv.services.first { $0.model.lowercased() == "hyperdlna" }?.name ?? tv.primary.name
         return Button {
             if !checked { model.select(tv.primary) }
         } label: {
@@ -228,7 +317,7 @@ private struct TelevisionList: View {
                     .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(checked ? Color.sea : Color.soft)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(tv.primary.name).font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    Text(name).font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(.middle)
                     Text(tv.id).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.soft)
                 }
                 Spacer(minLength: 0)
@@ -241,7 +330,46 @@ private struct TelevisionList: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).disabled(model.active)
-        .help(tv.primary.name + " · " + tv.id)
+        .help(name + " · " + tv.id)
+    }
+}
+
+private struct ReceiverAddressForm: View {
+    let model: CastController
+    @Environment(\.dismiss) private var dismiss
+    @State private var address: String
+    @State private var addressError: String?
+
+    init(model: CastController) {
+        self.model = model
+        _address = State(initialValue: model.selected?.ip ?? "")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("添加 MiTVCast 电视端").font(.headline)
+            Text("打开电视上的 MiTVCast，输入等待界面下方的接收地址。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("电视 IP 或接收地址", text: $address)
+                .textFieldStyle(.roundedBorder).onSubmit(addReceiver)
+            if let addressError {
+                Text(addressError).font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                Button("添加", action: addReceiver).buttonStyle(.borderedProminent)
+                    .disabled(address.isEmpty)
+            }
+        }.frame(width: 265).padding(18)
+    }
+
+    private func addReceiver() {
+        do {
+            try model.addReceiver(address)
+            dismiss()
+        } catch { addressError = error.localizedDescription }
     }
 }
 
@@ -307,7 +435,9 @@ private struct HelpView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("投屏帮助").font(.headline)
-            tip("找不到电视", "保持电视开机并开启 DLNA 投屏，让 Mac 和电视接入同一局域网。请在系统设置的「隐私与安全性 → 本地网络」中允许 MiTVCast 访问，然后按 ⌘R。")
+            tip("用电视选片", "在 Mac 顶部点「共享目录」选一个文件夹。电视上按上下键选择、左右键翻页、确认键打开或播放。点 Mac 顶部的文件夹名称可停止共享。")
+            tip("MiTVCast 电视端", "在电视上打开 MiTVCast，Mac 会自动发现它。也可以点「＋」输入电视显示的接收地址。接收端打开期间，同一子网的设备无需配对即可控制播放器。")
+            tip("找不到电视", "确认两台设备在同一局域网。请在系统设置的「隐私与安全性 → 本地网络」中允许 MiTVCast 访问。使用电视自带 DLNA 时，开启投屏后按 ⌘R。")
             tip("无法播放", "如果防火墙询问，请允许 MiTVCast 接收入站连接。也可以切换接收服务，或关闭音频兼容后重试。")
             tip("声音断续", "开启「音频兼容」可实时将第一条音轨转为 AAC 双声道。画面不重新编码，独立字幕和其他音轨不会随流发送。拖动进度会从附近的关键帧重新播放。")
             tip("播放中", "保持应用运行和 Mac 联网。空格键暂停或继续，部分接收服务不支持跳转。停止投屏会关闭本地视频服务。")

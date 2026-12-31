@@ -24,6 +24,22 @@ struct TelevisionTests {
         #expect(Set(tv.services) == [native, tencent, cctv])
     }
 
+    @Test func receiverTakesPriorityOnlyOnSameTVUnlessServicePinned() throws {
+        let dlna = service("hyperDLNA")
+        let receiver = Renderer(name: "MiTVCast TV", manufacturer: "MiTVCast", model: "MiTVCast TV",
+                                ip: dlna.ip, localIP: dlna.localIP,
+                                controlURL: URL(string: "ws://\(dlna.ip):18765/player")!, serviceType: "MiTVCast/1")
+        let both = Television.group([dlna, receiver, receiver])
+        #expect(both.count == 1)
+        #expect(both.first?.services == [receiver, dlna])
+        #expect(Television.preferred(in: both, previous: nil) == receiver)
+        #expect(Television.preferred(in: both, previous: dlna) == receiver)
+        #expect(Television.preferred(in: both, previous: dlna, pinned: true) == dlna)
+        #expect(Television.preferred(in: Television.group([dlna]), previous: receiver) == dlna)
+        #expect(Television.preferred(in: Television.group([dlna]), previous: receiver, pinned: true) == nil)
+        #expect(Television.preferred(in: both, previous: service("MiTV", ip: "192.0.2.9")) == nil)
+    }
+
     @Test func prioritizesXiaomiIndependentOfDiscoveryOrder() {
         let xiaomi = service("MiTV")
         let other = service("AndroidTV", ip: "192.0.2.3", maker: "Other")

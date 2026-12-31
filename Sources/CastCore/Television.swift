@@ -18,12 +18,15 @@ public struct Television: Identifiable, Equatable {
     }
 
     /// Never silently switch to a different television when a discovery response is missed.
-    public static func preferred(in groups: [Television], previous: Renderer?) -> Renderer? {
+    public static func preferred(in groups: [Television], previous: Renderer?, pinned: Bool = false) -> Renderer? {
         guard let previous else {
-            return groups.first { $0.primary.isXiaomi }?.primary
+            return groups.first { $0.primary.isReceiver || $0.primary.isXiaomi }?.primary
         }
-        return groups.first { $0.id == previous.ip }?.services.first {
-            $0.name == previous.name && $0.model == previous.model && $0.manufacturer == previous.manufacturer
+        guard let tv = groups.first(where: { $0.id == previous.ip }) else { return nil }
+        if !pinned && (tv.primary.isReceiver || previous.isReceiver) { return tv.primary }
+        return tv.services.first {
+            $0.id == previous.id || ($0.name == previous.name && $0.model == previous.model &&
+                $0.manufacturer == previous.manufacturer && $0.isReceiver == previous.isReceiver)
         }
     }
 }

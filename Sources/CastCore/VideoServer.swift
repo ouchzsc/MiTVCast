@@ -35,16 +35,17 @@ public final class VideoServer: @unchecked Sendable {
         mimeTypes[file.pathExtension.lowercased()] ?? "application/octet-stream"
     }
 
-    public func start(file: URL, localIP: String, tvIP: String) async throws -> URL {
+    public func start(file: URL, localIP: String, tvIP: String, selection: LibraryVideo? = nil) async throws -> URL {
         try Task.checkCancellation()
-        let next = try Session(file: file, localIP: localIP, tvIP: tvIP)
+        let next = try Session(file: file, localIP: localIP, tvIP: tvIP, selection: selection)
         replace(with: next)
         return next.url
     }
 
-    public func startStream(file: URL, localIP: String, tvIP: String, source: LiveStreamSource) async throws -> URL {
+    public func startStream(file: URL, localIP: String, tvIP: String, source: LiveStreamSource,
+                            selection: LibraryVideo? = nil) async throws -> URL {
         try Task.checkCancellation()
-        let next = try Session(file: file, localIP: localIP, tvIP: tvIP, source: source)
+        let next = try Session(file: file, localIP: localIP, tvIP: tvIP, source: source, selection: selection)
         replace(with: next)
         return next.url
     }
@@ -86,7 +87,7 @@ private final class Session: @unchecked Sendable {
     private var total: Int64 = 0
     var bytesSent: Int64 { queue.sync { total } }
 
-    init(file: URL, localIP: String, tvIP: String, source: LiveStreamSource? = nil) throws {
+    init(file: URL, localIP: String, tvIP: String, source: LiveStreamSource? = nil, selection: LibraryVideo?) throws {
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -97,7 +98,7 @@ private final class Session: @unchecked Sendable {
             throw ServerError.invalidAddress
         }
         tv = renderer.s_addr
-        movie = try Movie(file: file, source: source)
+        movie = try Movie(file: file, source: source, selection: selection)
 
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw ServerError.listen }
@@ -179,15 +180,16 @@ private struct Movie: Sendable {
     let size: Int64
     let handle: FileHandle
 
-    init(file: URL, source: LiveStreamSource?) throws {
+    init(file: URL, source: LiveStreamSource?, selection: LibraryVideo?) throws {
         guard file.isFileURL else { throw ServerError.unreadable }
         self.file = file
         self.source = source
-        let fd = open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        let fd = open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (selection == nil ? 0 : O_NOFOLLOW_ANY))
         guard fd >= 0 else { throw ServerError.unreadable }
         handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw ServerError.unreadable }
+        if let selection, !selection.matches(file, info) { throw LibraryError.changed }
         guard info.st_size > 0 else { throw ServerError.empty }
         size = info.st_size
         mimeType = source == nil ? VideoServer.mimeType(for: file) : "video/mp2t"

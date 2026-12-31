@@ -1,0 +1,315 @@
+import Darwin
+import Foundation
+
+private struct ReceiverError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+/// The TV advertises while its player is visible. Keep browsing so opening and
+/// closing the app on the TV updates the Mac without another SSDP search.
+@MainActor public final class ReceiverBrowser: NSObject, @preconcurrency NetServiceBrowserDelegate,
+                                              @preconcurrency NetServiceDelegate {
+    private var browser: NetServiceBrowser?
+    private var services = [String: NetService]()
+    private var devices = [String: Renderer]()
+    private var onChange: (([Renderer]) -> Void)?
+
+    public override init() { super.init() }
+
+    public func start(_ onChange: @escaping ([Renderer]) -> Void) {
+        stop()
+        self.onChange = onChange
+        let browser = NetServiceBrowser()
+        self.browser = browser
+        browser.delegate = self
+        browser.searchForServices(ofType: "_mitvcast._tcp.", inDomain: "local.")
+    }
+
+    public func stop() {
+        onChange = nil
+        browser?.delegate = nil
+        browser?.stop()
+        browser = nil
+        for service in services.values {
+            service.delegate = nil
+            service.stop()
+        }
+        services.removeAll()
+        devices.removeAll()
+    }
+
+    public func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService,
+                                  moreComing: Bool) {
+        guard browser === self.browser, services[service.name] == nil else { return }
+        services[service.name] = service
+        service.delegate = self
+        service.resolve(withTimeout: 5)
+    }
+
+    public func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService,
+                                  moreComing: Bool) {
+        guard browser === self.browser else { return }
+        let removed = services.removeValue(forKey: service.name)
+        removed?.delegate = nil
+        removed?.stop()
+        devices.removeValue(forKey: service.name)
+        publish()
+    }
+
+    public func netServiceDidResolveAddress(_ service: NetService) {
+        guard services[service.name] === service else { return }
+        let receiverID = service.txtRecordData().flatMap { NetService.dictionary(fromTXTRecord: $0)["receiverID"] }
+            .flatMap { String(data: $0, encoding: .utf8) }
+        for data in service.addresses ?? [] where data.count >= MemoryLayout<sockaddr_in>.size {
+            let address = data.withUnsafeBytes { $0.loadUnaligned(as: sockaddr_in.self) }
+            guard address.sin_family == AF_INET,
+                  let device = try? Self.renderer(ip: Self.string(address.sin_addr), port: service.port,
+                                                  name: service.name, receiverID: receiverID) else { continue }
+            devices[service.name] = device
+            publish()
+            return
+        }
+    }
+
+    public func netService(_ service: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        // A failed resolution doesn't trigger another didFind while the TV stays visible.
+        Task { [weak self, weak service] in
+            try await Task.sleep(for: .seconds(5))
+            guard let service, self?.services[service.name] === service else { return }
+            service.resolve(withTimeout: 5)
+        }
+    }
+
+    private func publish() {
+        var seen = Set<String>()
+        let sorted = devices.values.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+        onChange?(sorted.filter { seen.insert($0.id).inserted })
+    }
+
+    public static func manual(ip: String, port: Int = 18765) throws -> Renderer {
+        try renderer(ip: ip.trimmingCharacters(in: .whitespacesAndNewlines), port: port, name: "MiTVCast TV")
+    }
+
+    private static func renderer(ip: String, port: Int, name: String, receiverID: String? = nil) throws -> Renderer {
+        var address = in_addr()
+        guard (1...65535).contains(port), inet_pton(AF_INET, ip, &address) == 1, string(address) == ip,
+              let localIP = localAddress(for: address),
+              let url = URL(string: "ws://\(ip):\(port)/player") else {
+            throw ReceiverError("请输入与 Mac 同一局域网内的电视 IPv4 地址，并检查端口。")
+        }
+        return Renderer(name: name, manufacturer: "MiTVCast", model: "MiTVCast TV",
+                        ip: ip, localIP: localIP, controlURL: url, serviceType: "MiTVCast/1", receiverID: receiverID)
+    }
+
+    // The video server must listen on the interface the TV can reach. Exclude
+    // VPNs, public addresses and non-host addresses even for mDNS results.
+    static func isLANHost(_ ip: UInt32, local: UInt32, mask: UInt32) -> Bool {
+        let isPrivate = ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8
+        return isPrivate && ip != local && mask != 0 && ip & mask == local & mask
+            && ip & ~mask != 0 && ip & ~mask != ~mask
+    }
+
+    private static func localAddress(for address: in_addr) -> String? {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0 else { return nil }
+        defer { freeifaddrs(head) }
+        var cursor = head
+        while let interface = cursor?.pointee {
+            cursor = interface.ifa_next
+            let flags = Int32(bitPattern: interface.ifa_flags)
+            let name = String(cString: interface.ifa_name)
+            guard flags & (IFF_UP | IFF_RUNNING) == (IFF_UP | IFF_RUNNING),
+                  flags & (IFF_LOOPBACK | IFF_POINTOPOINT) == 0,
+                  ["en", "bridge", "bond", "vlan"].contains(where: name.hasPrefix),
+                  let addr = interface.ifa_addr, addr.pointee.sa_family == AF_INET,
+                  let mask = interface.ifa_netmask else { continue }
+            let local = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            let netmask = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            if isLANHost(address.s_addr.bigEndian, local: local.s_addr.bigEndian, mask: netmask.s_addr.bigEndian) {
+                return string(local)
+            }
+        }
+        return nil
+    }
+
+    private static func string(_ address: in_addr) -> String {
+        var address = address
+        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        inet_ntop(AF_INET, &address, &buffer, socklen_t(INET_ADDRSTRLEN))
+        return String(cString: buffer)
+    }
+}
+
+/// One WebSocket remains open across stream restarts. The TV sends a state
+/// immediately after changes and once a second, so polling doesn't need an RPC.
+@MainActor public final class ReceiverClient {
+    public typealias Snapshot = (state: String, elapsed: Int, duration: Int, uri: String)
+    private let renderer: Renderer
+    private let session: URLSession
+    private var socket: URLSessionWebSocketTask?
+    private var reader: Task<Void, Never>?
+    private var playback: Playback?
+    private var failure: ReceiverError?
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
+    public init(_ renderer: Renderer) {
+        self.renderer = renderer
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = ["HTTPEnable": false, "HTTPSEnable": false, "SOCKSEnable": false,
+                                            "ProxyAutoConfigEnable": false, "ProxyAutoDiscoveryEnable": false]
+        config.urlCredentialStorage = nil
+        config.httpShouldSetCookies = false
+        session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+    }
+
+    deinit {
+        reader?.cancel()
+        session.invalidateAndCancel()
+    }
+
+    public func disconnect() {
+        reader?.cancel()
+        reader = nil
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        playback = nil
+        failure = nil
+    }
+
+    public func cast(url: URL, title: String, duration: Int, live: Bool, offset: Int) async throws {
+        try Task.checkCancellation()
+        if socket == nil || reader == nil { try await connect() }
+        playback = Playback(uri: url.absoluteString, duration: duration)
+        let clean = title.components(separatedBy: .controlCharacters).joined(separator: " ")
+        let displayTitle = String(decoding: clean.utf16.prefix(512), as: UTF16.self)
+        try await send(["op": "load", "url": url.absoluteString, "title": displayTitle,
+                        "duration": max(0, duration), "live": live, "offset": max(0, offset)])
+    }
+
+    public func play() async throws { try await send(["op": "play"]) }
+    public func pause() async throws { try await send(["op": "pause"]) }
+    public func stop() async throws { try await send(["op": "stop"]) }
+    public func seek(to seconds: Int) async throws {
+        try await send(["op": "seek", "seconds": max(0, seconds)])
+    }
+
+    public func snapshot() throws -> Snapshot {
+        if let failure { throw failure }
+        guard let playback else { throw ReceiverError("电视端未连接，请在电视上打开 MiTVCast。") }
+        return try playback.snapshot()
+    }
+
+    private func connect() async throws {
+        disconnect()
+        let task = session.webSocketTask(with: renderer.controlURL)
+        task.maximumMessageSize = 16 * 1024
+        socket = task
+        task.resume()
+        let deadline = ContinuousClock.now + .seconds(6)
+        let timeout = Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            task.cancel()
+        }
+        defer { timeout.cancel() }
+        do {
+            let hello = try await withTaskCancellationHandler {
+                try await Self.receive(task)
+            } onCancel: { task.cancel() }
+            guard socket === task else { throw CancellationError() }
+            guard hello.op == "hello", hello.version == 1 else {
+                throw ReceiverError("电视端协议不兼容，请更新 MiTVCast TV。")
+            }
+        } catch {
+            guard socket === task else { throw CancellationError() }
+            disconnect()
+            try Task.checkCancellation()
+            if let error = error as? ReceiverError { throw error }
+            let reason = ContinuousClock.now >= deadline ? "连接超时" : "连接失败"
+            throw ReceiverError("电视端\(reason)，请确认电视已打开 MiTVCast 并与 Mac 在同一局域网。")
+        }
+        reader = Task { [weak self] in
+            do {
+                while !Task.isCancelled {
+                    let message = try await Self.receive(task)
+                    guard self?.socket === task else { return }
+                    try self?.playback?.update(message)
+                }
+            } catch {
+                guard self?.socket === task else { return }
+                self?.disconnect()
+                self?.failure = error as? ReceiverError ?? ReceiverError("电视端已断开，请重新投屏。")
+            }
+        }
+    }
+
+    private func send(_ command: [String: Any]) async throws {
+        try Task.checkCancellation()
+        guard let socket, reader != nil else { throw failure ?? ReceiverError("电视端未连接，请重新投屏。") }
+        let data = try JSONSerialization.data(withJSONObject: command, options: .withoutEscapingSlashes)
+        do {
+            try await socket.send(.string(String(decoding: data, as: UTF8.self)))
+        } catch {
+            guard self.socket === socket else { throw failure ?? CancellationError() }
+            disconnect()
+            throw ReceiverError("发送播放指令失败，请检查电视端连接。")
+        }
+        guard self.socket === socket else { throw failure ?? CancellationError() }
+    }
+
+    private static func receive(_ socket: URLSessionWebSocketTask) async throws -> Message {
+        guard case .string(let text) = try await socket.receive(),
+              let message = try? JSONDecoder().decode(Message.self, from: Data(text.utf8)) else {
+            throw ReceiverError("未能识别电视端的回复。")
+        }
+        return message
+    }
+
+    struct Message: Decodable {
+        let op: String
+        let version: Int?
+        let state, url, error: String?
+        let elapsed, duration: Int?
+    }
+
+    struct Playback {
+        private var current: Snapshot
+        private var pending = true
+        private var updated = ContinuousClock.now
+
+        init(uri: String, duration: Int) {
+            current = ("TRANSITIONING", 0, max(0, duration), uri)
+        }
+
+        mutating func update(_ message: Message) throws {
+            guard message.op == "state", let state = message.state, let uri = message.url,
+                  let elapsed = message.elapsed, let duration = message.duration,
+                  (0...Int(Int32.max)).contains(elapsed), (0...Int(Int32.max)).contains(duration),
+                  ["PLAYING", "PAUSED_PLAYBACK", "STOPPED", "TRANSITIONING", "ERROR"].contains(state) else {
+                throw ReceiverError("电视端返回了无效的播放状态。")
+            }
+            // An idle or old stream heartbeat can already be queued when load is sent.
+            if pending && uri != current.uri && !(state == "ERROR" && uri.isEmpty) { return }
+            if state == "ERROR" {
+                let reason = message.error.flatMap { $0.isEmpty ? nil : $0 } ?? "请检查视频格式和网络连接"
+                throw ReceiverError("电视端播放失败：\(reason)")
+            }
+            pending = false
+            current = (state, elapsed, duration, uri)
+            updated = .now
+        }
+
+        func snapshot(at now: ContinuousClock.Instant = .now) throws -> Snapshot {
+            guard now - updated < .seconds(6) else {
+                throw ReceiverError("电视端播放状态超时，请检查连接或重新投屏。")
+            }
+            return current
+        }
+    }
+}

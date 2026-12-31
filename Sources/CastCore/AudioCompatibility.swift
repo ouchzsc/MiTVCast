@@ -39,17 +39,21 @@ public final class AACStream: LiveStreamSource, @unchecked Sendable {
     private let tool: URL
     private let offset: Int
     private let identity: stat
+    private let fromLibrary: Bool
     private let lock = NSLock()
     private var jobs: [UUID: Process] = [:]
     private var stopped = false
     private var failed = false
     public var hasFailed: Bool { lock.withLock { failed && jobs.isEmpty && !stopped } }
 
-    public init(file: URL, offset: Int = 0, executable: URL? = AACStream.executable) throws {
+    public init(file: URL, offset: Int = 0, executable: URL? = AACStream.executable, selection: LibraryVideo? = nil) throws {
         guard let executable else { throw Failure.missingTool }
         var info = stat()
-        guard file.isFileURL, stat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+        fromLibrary = selection != nil
+        guard file.isFileURL, fstatat(AT_FDCWD, file.path, &info, fromLibrary ? AT_SYMLINK_NOFOLLOW_ANY : 0) == 0,
+              info.st_mode & S_IFMT == S_IFREG,
               info.st_size > 0 else { throw Failure.invalidFile }
+        if let selection, !selection.matches(file, info) { throw LibraryError.changed }
         self.file = file
         self.offset = max(0, offset)
         self.tool = executable
@@ -66,7 +70,7 @@ public final class AACStream: LiveStreamSource, @unchecked Sendable {
     }
 
     private func produce(_ write: (Data) -> Bool) throws {
-        let fd = open(file.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+        let fd = open(file.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | (fromLibrary ? O_NOFOLLOW_ANY : 0))
         guard fd >= 0 else { throw Failure.invalidFile }
         let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? input.close() }
