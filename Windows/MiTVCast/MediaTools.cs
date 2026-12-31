@@ -31,12 +31,13 @@ internal static class MediaTools
         _ => "mpeg"
     };
 
-    private static Process Start(string args)
+    private static Process Start(string args, bool pipeInput = false)
     {
-        return Process.Start(new ProcessStartInfo(Tool, "-hide_banner -nostdin -protocol_whitelist file " + args)
+        string protocol = pipeInput ? "pipe" : "file";
+        return Process.Start(new ProcessStartInfo(Tool, $"-hide_banner -nostdin -protocol_whitelist {protocol} " + args)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-            RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
+            RedirectStandardInput = pipeInput, RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
         }) ?? throw new IOException("无法启动 FFmpeg。");
     }
 
@@ -44,6 +45,56 @@ internal static class MediaTools
     {
         try { if (!process.HasExited) process.Kill(); }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
+    }
+
+    // For automatic TV previews the child receives only a bounded prefix of the verified file.
+    // Pipe-only input and a fixed demuxer exclude playlists, file references and network protocols.
+    internal static MemoryStream? Thumbnail(Stream file, string extension, CancellationToken token)
+    {
+        if (!Available || token.IsCancellationRequested || !VideoServer.Formats.ContainsKey(extension)) return null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(2500);
+        using var proc = Start($"-v quiet -f {Demuxer(extension)} -threads 1 -max_pixels 33554432 " +
+            "-probesize 2097152 -analyzeduration 1000000 -i pipe:0 -map 0:V:0 -frames:v 1 -an -sn " +
+            "-map_metadata -1 -filter_threads 1 -vf scale=384:216:force_original_aspect_ratio=decrease " +
+            "-threads 1 -c:v mjpeg -q:v 3 -f image2pipe pipe:1", pipeInput: true);
+        using var kill = timeout.Token.Register(() => Kill(proc));
+        proc.BeginErrorReadLine();
+        var pump = Task.Run(() =>
+        {
+            try
+            {
+                using var input = proc.StandardInput.BaseStream;
+                byte[] block = new byte[65536];
+                for (int left = 16 * 1024 * 1024; left > 0 && !timeout.IsCancellationRequested;)
+                {
+                    int n = file.Read(block, 0, Math.Min(left, block.Length));
+                    if (n == 0) break;
+                    input.Write(block, 0, n);
+                    left -= n;
+                }
+            }
+            catch (IOException) { /* The decoder stops reading after one frame. */ }
+        });
+        try
+        {
+            using var output = new MemoryStream();
+            var buffer = new byte[32768];
+            int count;
+            while ((count = proc.StandardOutput.BaseStream.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                if (output.Length + count > 512 * 1024) return null;
+                output.Write(buffer, 0, count);
+            }
+            proc.WaitForExit();
+            return proc.ExitCode == 0 && !timeout.IsCancellationRequested && output.Length > 0
+                ? new MemoryStream(output.ToArray(), writable: false) : null;
+        }
+        finally
+        {
+            Kill(proc);
+            pump.GetAwaiter().GetResult();
+        }
     }
 
     public static Preview Inspect(string path, CancellationToken token)

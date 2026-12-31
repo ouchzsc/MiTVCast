@@ -147,6 +147,9 @@ private struct ReceiverError: LocalizedError {
 @MainActor public final class ReceiverClient {
     public typealias Snapshot = (state: String, elapsed: Int, duration: Int, uri: String)
     private let renderer: Renderer
+    private let mediaID: String?
+    private var supportsResume = false
+    private var supportsLibraries = false
     private let session: URLSession
     private var socket: URLSessionWebSocketTask?
     private var reader: Task<Void, Never>?
@@ -159,8 +162,9 @@ private struct ReceiverError: LocalizedError {
                         newRequest request: URLRequest) async -> URLRequest? { nil }
     }
 
-    public init(_ renderer: Renderer) {
+    public init(_ renderer: Renderer, mediaID: String? = nil) {
         self.renderer = renderer
+        self.mediaID = mediaID
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = ["HTTPEnable": false, "HTTPSEnable": false, "SOCKSEnable": false,
                                             "ProxyAutoConfigEnable": false, "ProxyAutoDiscoveryEnable": false]
@@ -179,18 +183,33 @@ private struct ReceiverError: LocalizedError {
         reader = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        supportsResume = false
+        supportsLibraries = false
         playback = nil
         failure = nil
     }
 
-    public func cast(url: URL, title: String, duration: Int, live: Bool, offset: Int) async throws {
+    /// A live TS must start at the desired time. Only its first load asks the
+    /// TV for a saved position. An explicit seek, including zero, takes priority.
+    public func liveOffset(seek: Int? = nil) async throws -> Int {
+        if let seek { return max(0, seek) }
+        guard socket == nil else { return 0 }
+        return try await connect(resuming: true)
+    }
+
+    public func cast(url: URL, title: String, duration: Int, live: Bool, offset: Int,
+                     requestID: String? = nil) async throws {
         try Task.checkCancellation()
-        if socket == nil || reader == nil { try await connect() }
-        playback = Playback(uri: url.absoluteString, duration: duration)
+        if let failure { throw failure }
+        if socket == nil || reader == nil { _ = try await connect() }
         let clean = title.components(separatedBy: .controlCharacters).joined(separator: " ")
         let displayTitle = String(decoding: clean.utf16.prefix(512), as: UTF16.self)
-        try await send(["op": "load", "url": url.absoluteString, "title": displayTitle,
-                        "duration": max(0, duration), "live": live, "offset": max(0, offset)])
+        var command: [String: Any] = ["op": "load", "url": url.absoluteString, "title": displayTitle,
+                                      "duration": max(0, duration), "live": live, "offset": max(0, offset)]
+        if supportsResume, let mediaID { command["mediaId"] = mediaID }
+        if supportsLibraries, playback == nil, let requestID { command["requestId"] = requestID }
+        playback = Playback(uri: url.absoluteString, duration: duration)
+        try await send(command)
     }
 
     public func play() async throws { try await send(["op": "play"]) }
@@ -206,7 +225,7 @@ private struct ReceiverError: LocalizedError {
         return try playback.snapshot()
     }
 
-    private func connect() async throws {
+    private func connect(resuming: Bool = false) async throws -> Int {
         disconnect()
         let task = session.webSocketTask(with: renderer.controlURL)
         task.maximumMessageSize = 16 * 1024
@@ -218,14 +237,33 @@ private struct ReceiverError: LocalizedError {
             task.cancel()
         }
         defer { timeout.cancel() }
+        let offset: Int
         do {
-            let hello = try await withTaskCancellationHandler {
-                try await Self.receive(task)
+            // Complete the optional exchange under the same deadline as the
+            // greeting, before starting the asynchronous state reader.
+            offset = try await withTaskCancellationHandler {
+                let hello = try await Self.receive(task)
+                guard socket === task else { throw CancellationError() }
+                guard hello.op == "hello", hello.version == 1 else {
+                    throw ReceiverError("电视端协议不兼容，请更新 MiTVCast TV。")
+                }
+                supportsResume = hello.resume == 1
+                supportsLibraries = hello.libraries == 1
+                guard resuming, supportsResume, let mediaID else { return 0 }
+                try await task.send(Self.encode(["op": "resume", "mediaId": mediaID]))
+                while true {
+                    try Task.checkCancellation()
+                    let reply = try await Self.receive(task)
+                    guard socket === task else { throw CancellationError() }
+                    if reply.op == "state" { continue }
+                    guard reply.op == "resume", reply.mediaId == mediaID, let seconds = reply.seconds,
+                          (0...604800).contains(seconds) else {
+                        throw ReceiverError("电视端返回了无效的播放进度。")
+                    }
+                    return seconds
+                }
             } onCancel: { task.cancel() }
-            guard socket === task else { throw CancellationError() }
-            guard hello.op == "hello", hello.version == 1 else {
-                throw ReceiverError("电视端协议不兼容，请更新 MiTVCast TV。")
-            }
+            try Task.checkCancellation()
         } catch {
             guard socket === task else { throw CancellationError() }
             disconnect()
@@ -247,14 +285,19 @@ private struct ReceiverError: LocalizedError {
                 self?.failure = error as? ReceiverError ?? ReceiverError("电视端已断开，请重新投屏。")
             }
         }
+        return offset
+    }
+
+    private static func encode(_ command: [String: Any]) throws -> URLSessionWebSocketTask.Message {
+        let data = try JSONSerialization.data(withJSONObject: command, options: .withoutEscapingSlashes)
+        return .string(String(decoding: data, as: UTF8.self))
     }
 
     private func send(_ command: [String: Any]) async throws {
         try Task.checkCancellation()
         guard let socket, reader != nil else { throw failure ?? ReceiverError("电视端未连接，请重新投屏。") }
-        let data = try JSONSerialization.data(withJSONObject: command, options: .withoutEscapingSlashes)
         do {
-            try await socket.send(.string(String(decoding: data, as: UTF8.self)))
+            try await socket.send(Self.encode(command))
         } catch {
             guard self.socket === socket else { throw failure ?? CancellationError() }
             disconnect()
@@ -276,6 +319,8 @@ private struct ReceiverError: LocalizedError {
         let version: Int?
         let state, url, error: String?
         let elapsed, duration: Int?
+        var resume, seconds, libraries: Int?
+        var mediaId: String?
     }
 
     struct Playback {

@@ -16,30 +16,59 @@ internal interface IPlaybackControls
 internal sealed class ReceiverClient : IPlaybackControls, IDisposable
 {
     private readonly Renderer target;
+    private readonly string? requestId;
     private readonly ReceiverSocket socket = new(false);
     private readonly Stopwatch heartbeat = new();
     private (string state, int elapsed, int duration, string uri) current;
     private bool pending;
     private IOException? failure;
     private Task? reader;
+    private string? mediaId;
 
-    public ReceiverClient(Renderer target) => this.target = target;
+    public ReceiverClient(Renderer target, string? requestId = null)
+    {
+        this.target = target;
+        this.requestId = requestId;
+    }
 
     public async Task CastAsync(VideoServer movie, int remaining, CancellationToken token)
     {
         if (movie.Offset > 604800) throw new IOException("电视端不支持跳转到超过 7 天的位置。");
-        if (reader == null) await socket.ConnectAsync(target, token);
+        if (reader == null)
+        {
+            await socket.ConnectAsync(target, token);
+            if (socket.SupportsResume) mediaId = movie.MediaId;
+        }
         if (failure != null) throw failure;
+        if (movie.Live)
+        {
+            int offset = movie.Offset;
+            // A seek, even back to zero, uses the existing reader and socket.
+            if (reader == null && mediaId != null && offset == 0)
+            {
+                int saved = await socket.ResumeAsync(mediaId, token);
+                if (remaining <= 0 || saved < remaining)
+                {
+                    offset = saved;
+                    remaining -= saved;
+                }
+            }
+            movie.StartLive(offset);
+        }
         int duration = Math.Min(604800, Math.Max(0, remaining));
         current = ("TRANSITIONING", 0, duration, movie.Url.AbsoluteUri);
         pending = true;
         heartbeat.Restart();
-        reader ??= ListenAsync(token);
-        await socket.SendAsync(new
+        var load = new Dictionary<string, object>
         {
-            op = "load", url = movie.Url.AbsoluteUri, title = TVMessage.Clean(movie.Title), duration,
-            live = movie.Live, offset = movie.Offset
-        }, token);
+            ["op"] = "load", ["url"] = movie.Url.AbsoluteUri, ["title"] = TVMessage.Clean(movie.Title),
+            ["duration"] = duration, ["live"] = movie.Live, ["offset"] = movie.Offset
+        };
+        if (mediaId != null) load["mediaId"] = mediaId;
+        // This token belongs only to the originating selection, never a live seek.
+        if (reader == null && socket.SupportsMultipleLibraries && requestId != null) load["requestId"] = requestId;
+        reader ??= ListenAsync(token);
+        await socket.SendAsync(load, token);
     }
 
     public Task PlayAsync(CancellationToken token) => socket.SendAsync(new { op = "play" }, token);
@@ -55,6 +84,7 @@ internal sealed class ReceiverClient : IPlaybackControls, IDisposable
             while (!token.IsCancellationRequested)
             {
                 var reply = await socket.ReadAsync(token);
+                if (reply.Operation == "heartbeat") continue;
                 string? state = reply.Text("state"), url = reply.Text("url");
                 if (reply.Operation != "state" || url == null || reply.Number("elapsed") is not int elapsed ||
                     reply.Number("duration") is not int duration ||

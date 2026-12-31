@@ -105,6 +105,7 @@ internal static class Program
         else File.WriteAllBytes(path, Enumerable.Range(0, 100000).Select(i => (byte)i).ToArray());
         var data = File.ReadAllBytes(path);
         await PlayerTests.RunAsync(path, Check);
+        await ThumbnailTests.RunAsync(folder, audio, Check);
         await SharingTests.RunAsync(folder, path, tv, audio, Check);
         await TestServerAsync(path, data, tv);
         var monitor = new PlaybackMonitor(receiver.Description);

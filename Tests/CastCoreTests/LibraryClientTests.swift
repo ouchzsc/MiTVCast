@@ -14,7 +14,8 @@ import Testing
         let task = Task {
             try await LibraryClient().run(tv: renderer, name: "家庭\n视频", onConnected: {
                 confirmed = $0
-            }, browse: { id, offset in
+            }, browse: { id, offset, includeTorrents in
+                #expect(!includeTorrents)
                 if id.isEmpty {
                     #expect(offset == 0)
                     let item = LibraryItem(id: folder, name: "旅行", folder: true, size: 0)
@@ -29,6 +30,7 @@ import Testing
         defer { task.cancel(); tv.close() }
         try await tv.wait { tv.messages.count == 1 }
         #expect(confirmed == tv.id)
+        #expect(tv.messages[0].count == 2)
         #expect(tv.messages[0]["op"] as? String == "library")
         #expect(tv.messages[0]["name"] as? String == "家庭 视频")
         tv.send(#"{"op":"state","state":"PLAYING"}"#)
@@ -46,13 +48,213 @@ import Testing
         await #expect(throws: CancellationError.self) { try await task.value }
     }
 
+    @Test func announcesStableInstallationAndForwardsOnlyValidSelectionRequests() async throws {
+        let suite = "MiTVCast.Test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var previous: String?
+        for folder in ["视频", "旅行"] {
+            let tv = try LibraryTV()
+            let hello = #"{"op":"hello","version":1,"receiverID":"\#(tv.id)","library":1,"libraries":1,"torrent":1}"#
+            let renderer = try await tv.start(greeting: hello)
+            let file = UUID().uuidString
+            let request = UUID().uuidString.lowercased()
+            let display = "客厅 Mac" + String(repeating: "🖥", count: 44) + "A"
+            let computer = "客厅\nMac" + String(repeating: "🖥", count: 44) + "A🖥"
+            let client = LibraryClient(defaults: defaults, deviceName: computer)
+            var selections = [String?]()
+            let task = Task {
+                try await client.run(tv: renderer, name: folder, onConnected: { _ in },
+                    browse: { id, offset, torrents in
+                        #expect(id.isEmpty && offset == 0 && torrents)
+                        let item = LibraryItem(id: file, name: "video.mp4", folder: false, size: 18)
+                        return LibraryPage(id: "", offset: 0, total: 1, items: [item])
+                    }, select: { id, requestID in
+                        #expect(id == file)
+                        selections.append(requestID)
+                    })
+            }
+            defer { task.cancel(); tv.close() }
+            try await tv.wait { !tv.messages.isEmpty }
+            let announcement = try #require(tv.messages.first as? [String: String])
+            let id = try #require(announcement["deviceId"])
+            #expect(UUID(uuidString: id) != nil)
+            if let previous { #expect(previous == id) }
+            previous = id
+            #expect(announcement == ["op": "library", "deviceId": id, "device": display,
+                                     "name": folder, "platform": "macOS"])
+            tv.send(#"{"op":"browse","id":"","offset":0}"#)
+            tv.send(#"{"op":"select","id":"\#(file)"}"#)
+            tv.send(#"{"op":"select","id":"\#(file)","requestId":"bad"}"#)
+            tv.send(#"{"op":"select","id":"\#(file)","requestId":"\#(request)"}"#)
+            try await tv.wait { tv.messages.count >= 4 && !selections.isEmpty }
+            #expect(tv.messages.compactMap { $0["op"] as? String } == ["library", "page", "libraryError", "libraryError"])
+            #expect(tv.messages.allSatisfy { $0["requestId"] == nil })
+            #expect(selections == [request])
+            task.cancel()
+            await #expect(throws: CancellationError.self) { try await task.value }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func correlatesPagesTorrentChunksAndErrorsOnlyWhenNegotiated(libraries: Bool) async throws {
+        let suite = "MiTVCast.Test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tv = try LibraryTV()
+        let capability = libraries ? #","libraries":1"# : ""
+        let hello = #"{"op":"hello","version":1,"receiverID":"\#(tv.id)","library":1,"torrent":1\#(capability)}"#
+        let renderer = try await tv.start(greeting: hello)
+        let id = UUID().uuidString
+        let file = UUID().uuidString
+        let tokens = (0..<6).map { _ in UUID().uuidString.lowercased() }
+        let bytes = Data(repeating: 0xff, count: 24 * 1024 + 2)
+        let client = LibraryClient(defaults: defaults, deviceName: "Mac")
+        let task = Task {
+            try await client.run(tv: renderer, name: "视频", onConnected: { _ in },
+                browse: { folder, _, _ in
+                    guard folder.isEmpty else { throw LibraryError.changed }
+                    let item = LibraryItem(id: id, name: "demo.torrent", folder: false, size: Int64(bytes.count))
+                    return LibraryPage(id: "", offset: 0, total: 1, items: [item])
+                }, torrent: { _ in bytes }, select: { _, _ in throw LibraryError.busy })
+        }
+        defer { task.cancel(); tv.close() }
+        try await tv.wait { !tv.messages.isEmpty }
+        tv.send(#"{"op":"browse","id":"","offset":0,"requestId":"\#(tokens[0])"}"#)
+        for token in tokens[1...2] {
+            tv.send(#"{"op":"torrent","id":"\#(id)","requestId":"\#(token)"}"#)
+        }
+        tv.send(#"{"op":"browse","id":"\#(file)","offset":0,"requestId":"\#(tokens[3])"}"#)
+        tv.send(#"{"op":"torrent","id":"\#(file)","requestId":"\#(tokens[4])"}"#)
+        tv.send(#"{"op":"select","id":"\#(file)","requestId":"\#(tokens[5])"}"#)
+        try await tv.wait { tv.messages.count >= 9 }
+        let replies = Array(tv.messages.dropFirst())
+        #expect(replies.compactMap { $0["op"] as? String } ==
+                ["page", "torrent", "torrent", "torrent", "torrent", "libraryError", "libraryError", "libraryError"])
+        let expected = [0, 1, 1, 2, 2, 3, 4, 5].map { libraries ? tokens[$0] : nil }
+        #expect(replies.map { $0["requestId"] as? String } == expected)
+        #expect(replies.map(\.count) == [5, 5, 5, 5, 5, 2, 2, 2].map { $0 + (libraries ? 1 : 0) })
+    }
+
+    @Test func legacyLibraryDoesNotForwardAnUnnegotiatedRequestID() async throws {
+        let tv = try LibraryTV()
+        let renderer = try await tv.start()
+        let file = UUID().uuidString
+        var selected = false
+        let task = Task {
+            try await LibraryClient().run(tv: renderer, name: "视频", onConnected: { _ in },
+                browse: { _, _, _ in throw LibraryError.invalid }, select: { id, requestID in
+                    #expect(id == file && requestID == nil)
+                    selected = true
+                })
+        }
+        defer { task.cancel(); tv.close() }
+        try await tv.wait { !tv.messages.isEmpty }
+        #expect(tv.messages.first as? [String: String] == ["op": "library", "name": "视频"])
+        tv.send(#"{"op":"select","id":"\#(file)","requestId":"\#(UUID().uuidString)"}"#)
+        try await tv.wait { selected }
+    }
+
+    @Test func thumbnailsAreOptInScopedToTheCurrentPageAndBounded() async throws {
+        let suite = "MiTVCast.Test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tv = try LibraryTV()
+        let hello = #"{"op":"hello","version":1,"receiverID":"\#(tv.id)","library":1,"libraries":1,"torrent":1,"thumbnail":1}"#
+        let renderer = try await tv.start(greeting: hello)
+        let client = LibraryClient(defaults: defaults, deviceName: "Mac")
+        let video = UUID().uuidString, torrent = UUID().uuidString, dir = UUID().uuidString
+        let bytes = Data(repeating: 0xff, count: 24 * 1024)
+        var reads = [String]()
+        let task = Task {
+            try await client.run(tv: renderer, name: "视频", onConnected: { _ in },
+                browse: { id, _, _ in
+                    let items = id.isEmpty ? [
+                        LibraryItem(id: video, name: "v.mov", folder: false, size: 12345),
+                        LibraryItem(id: torrent, name: "v.torrent", folder: false, size: 123),
+                        LibraryItem(id: dir, name: "folder", folder: true, size: 0)] : []
+                    return LibraryPage(id: id, offset: 0, total: items.count, items: items)
+                }, thumbnail: { id in
+                    reads.append(id)
+                    return id == video ? bytes : bytes + Data([0])
+                }, select: { _, _ in Issue.record() })
+        }
+        defer { task.cancel(); tv.close() }
+        try await tv.wait { tv.messages.count == 1 }
+        #expect(tv.messages.first?["thumbnail"] as? Int == 1)
+        func ask(_ id: String, expecting result: Data? = nil) async throws {
+            let token = UUID().uuidString.lowercased()
+            let count = tv.messages.count
+            tv.send(#"{"op":"thumbnail","id":"\#(id)","requestId":"\#(token)"}"#)
+            try await tv.wait { tv.messages.count > count }
+            let fields = try #require(tv.messages.last as? [String: String])
+            #expect(fields == ["op": "thumbnail", "id": id, "requestId": token, "data": result?.base64EncodedString() ?? ""])
+        }
+        try await ask(video)
+        tv.send(#"{"op":"browse","id":"","offset":0,"requestId":"\#(UUID().uuidString)"}"#)
+        try await tv.wait { tv.messages.count == 3 }
+        #expect(reads.isEmpty)
+        try await ask(dir)
+        try await ask(video, expecting: bytes)
+        try await ask(torrent)
+        tv.send(#"{"op":"browse","id":"\#(dir)","offset":0,"requestId":"\#(UUID().uuidString)"}"#)
+        try await tv.wait { tv.messages.count == 7 }
+        try await ask(video)
+        #expect(reads == [video, torrent])
+    }
+
+    @Test(arguments: ["select", "browse"])
+    func navigationAndPlaybackCancelActiveAndQueuedThumbnails(operation: String) async throws {
+        let suite = "MiTVCast.Test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tv = try LibraryTV()
+        let hello = #"{"op":"hello","version":1,"receiverID":"\#(tv.id)","library":1,"libraries":1,"thumbnail":1}"#
+        let renderer = try await tv.start(greeting: hello)
+        let client = LibraryClient(defaults: defaults, deviceName: "Mac")
+        let file = UUID().uuidString
+        var started = 0, browsing = 0
+        var cancelled = false, selected = false
+        let task = Task {
+            try await client.run(tv: renderer, name: "视频", onConnected: { _ in },
+                browse: { _, _, _ in
+                    browsing += 1
+                    let item = LibraryItem(id: file, name: "film.mkv", folder: false, size: 200)
+                    return LibraryPage(id: "", offset: 0, total: 1, items: [item])
+                }, thumbnail: { _ in
+                    started += 1
+                    do { try await Task.sleep(for: .seconds(10)) }
+                    catch { cancelled = true }
+                    return Data([1])
+                }, select: { _, _ in selected = true })
+        }
+        defer { task.cancel(); tv.close() }
+        try await tv.wait { tv.messages.count == 1 }
+        tv.send(#"{"op":"browse","id":"","offset":0}"#)
+        try await tv.wait { tv.messages.count == 2 }
+        for _ in 1...2 {
+            tv.send(#"{"op":"thumbnail","id":"\#(file)","requestId":"\#(UUID().uuidString)"}"#)
+        }
+        try await tv.wait { started > 0 }
+        if operation == "select" {
+            tv.send(#"{"op":"select","id":"\#(file)","requestId":"\#(UUID().uuidString)"}"#)
+        } else {
+            tv.send(#"{"op":"browse","id":"","offset":0}"#)
+        }
+        try await tv.wait { cancelled && (operation == "select" ? selected : browsing == 2) }
+        tv.send(#"{"op":"browse","id":"","offset":0}"#)
+        try await tv.wait { tv.messages.count >= (operation == "select" ? 3 : 4) }
+        #expect(started == 1)
+        #expect(tv.messages.dropFirst().allSatisfy { $0["op"] as? String == "page" })
+    }
+
     @Test func validatesIDsAndKeepsPathsPrivate() async throws {
         let tv = try LibraryTV()
         let renderer = try await tv.start()
         let file = UUID().uuidString
         let task = Task {
             try await LibraryClient().run(tv: renderer, name: "/Users/me/Movies", onConnected: { _ in },
-                browse: { id, offset in
+                browse: { id, offset, _ in
                     #expect(id.isEmpty && offset == 0)
                     throw NSError(domain: "file", code: 2,
                                   userInfo: [NSLocalizedDescriptionKey: "/Users/me/Movies is missing"])
@@ -74,6 +276,80 @@ import Testing
         #expect(!String(describing: tv.messages).contains("Users"))
     }
 
+    @Test func sendsOnlyExplicitlyRequestedTorrentInBoundedChunks() async throws {
+        let tv = try LibraryTV()
+        let hello = #"{"op":"hello","version":1,"receiverID":"\#(tv.id)","library":1,"torrent":1}"#
+        let renderer = try await tv.start(greeting: hello)
+        let id = UUID().uuidString
+        let video = UUID().uuidString
+        // 0xff yields only slashes in base64. Escaping those doubles the wire size.
+        let chunk = 24 * 1024
+        let bytes = Data(repeating: 0xff, count: 2 * chunk) + Data([0, 1, 2, 3])
+        var reads = 0
+        let task = Task {
+            try await LibraryClient().run(tv: renderer, name: "视频", onConnected: { _ in },
+                browse: { _, _, allowed in
+                    #expect(allowed)
+                    let files = [LibraryItem(id: id, name: "示例.TORRENT", folder: false, size: Int64(bytes.count)),
+                                 LibraryItem(id: video, name: "video.mp4", folder: false, size: 600)]
+                    return LibraryPage(id: "", offset: 0, total: files.count, items: files)
+                }, torrent: { requested in
+                    #expect(requested == id)
+                    reads += 1
+                    return bytes
+                }, select: { _ in Issue.record("Torrent selection must not trigger video playback") })
+        }
+        defer { task.cancel(); tv.close() }
+        try await tv.wait { tv.messages.count == 1 }
+        let request = #"{"op":"torrent","id":"\#(id)"}"#
+        tv.send(request)
+        tv.send(#"{"op":"browse","id":"","offset":0}"#)
+        tv.send(#"{"op":"torrent","id":"\#(video)"}"#)
+        tv.send(#"{"op":"select","id":"\#(id)"}"#)
+        try await tv.wait { tv.messages.count == 5 }
+        #expect(tv.messages.dropFirst().compactMap { $0["op"] as? String } ==
+                ["libraryError", "page", "libraryError", "libraryError"])
+        #expect(reads == 0)
+        tv.send(request)
+        try await tv.wait { tv.messages.count == 8 }
+        #expect(reads == 1)
+        var result = Data()
+        for message in tv.messages.suffix(3) {
+            #expect(message.count == 5 && message["op"] as? String == "torrent")
+            #expect(message["id"] as? String == id)
+            #expect(message["offset"] as? Int == result.count)
+            #expect(message["total"] as? Int == bytes.count)
+            let text = try #require(message["data"] as? String)
+            let part = try #require(Data(base64Encoded: text))
+            #expect(part.count == min(bytes.count - result.count, chunk))
+            result.append(part)
+        }
+        #expect(result == bytes)
+    }
+
+    @Test func legacyTVDoesNotReceiveTorrentData() async throws {
+        let tv = try LibraryTV()
+        let renderer = try await tv.start(greeting: #"{"op":"hello","version":1,"receiverID":"\#(tv.id)","library":1,"thumbnail":1}"#)
+        let id = UUID().uuidString
+        let task = Task {
+            try await LibraryClient().run(tv: renderer, name: "Movies", onConnected: { _ in },
+                browse: { _, _, allowed in
+                    #expect(!allowed)
+                    return LibraryPage(id: "", offset: 0, total: 0, items: [])
+                }, torrent: { _ in Issue.record("Unexpected metadata read"); return Data([1]) },
+                select: { _ in Issue.record() })
+        }
+        defer { task.cancel(); tv.close() }
+        try await tv.wait { tv.messages.count == 1 }
+        #expect(tv.messages[0]["thumbnail"] == nil)
+        tv.send(#"{"op":"browse","id":"","offset":0}"#)
+        tv.send(#"{"op":"torrent","id":"\#(id)"}"#)
+        tv.send(#"{"op":"thumbnail","id":"\#(id)","requestId":"\#(UUID().uuidString)"}"#)
+        try await tv.wait { tv.messages.count == 4 }
+        #expect(tv.messages[2]["op"] as? String == "libraryError")
+        #expect(tv.messages.last?["op"] as? String == "libraryError")
+    }
+
     @Test func verifiesIdentityBeforeRevealingAnything() async throws {
         for oldVersion in [true, false] {
             let tv = try LibraryTV()
@@ -85,7 +361,7 @@ import Testing
                     checked = true
                     #expect(id == tv.id)
                     throw LibraryError.differentTV
-                }, browse: { _, _ in throw LibraryError.invalid }, select: { _ in })
+                }, browse: { _, _, _ in throw LibraryError.invalid }, select: { _ in })
                 Issue.record("Expected handshake rejection")
             } catch {
                 #expect(checked == !oldVersion)
@@ -100,7 +376,7 @@ import Testing
         let renderer = try await tv.start(greeting: "")
         let task = Task {
             try await LibraryClient().run(tv: renderer, name: "视频", onConnected: { _ in Issue.record() },
-                browse: { _, _ in throw LibraryError.invalid }, select: { _ in })
+                browse: { _, _, _ in throw LibraryError.invalid }, select: { _ in })
         }
         defer { task.cancel(); tv.close() }
         try await tv.wait { tv.connected }

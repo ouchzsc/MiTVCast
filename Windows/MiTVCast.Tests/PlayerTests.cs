@@ -7,11 +7,13 @@ namespace MiTVCast.Tests;
 
 internal static class PlayerTests
 {
-    private static Uri Load(string json, string moviePath, int duration, int? offset)
+    private static Uri Load(string json, string moviePath, int duration, int? offset, string? mediaId = null, string? requestId = null)
     {
         var message = new TVMessage(json);
         var values = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
-        if (values.Count != 6 || message.Operation != "load" || message.Text("title") != Path.GetFileNameWithoutExtension(moviePath) ||
+        if (values.Count != 6 + (mediaId == null ? 0 : 1) + (requestId == null ? 0 : 1) ||
+            message.Text("mediaId") != mediaId || message.Text("requestId") != requestId ||
+            message.Operation != "load" || message.Text("title") != Path.GetFileNameWithoutExtension(moviePath) ||
             values["live"] is not bool live || live != offset.HasValue || message.Number("duration") != duration ||
             message.Number("offset") != (offset ?? 0) || !Uri.TryCreate(message.Text("url"), UriKind.Absolute, out var url))
             throw new Exception("Invalid MiTVCast TV load fields");
@@ -25,9 +27,114 @@ internal static class PlayerTests
         return url;
     }
 
+    private static async Task TestResumeAsync(SocketTV tv, string moviePath, Action<bool, string> check)
+    {
+        string mediaId;
+        using (var file = VideoServer.Open(moviePath)) mediaId = LibraryEntry.MediaId(file);
+        check(mediaId.Length == 64 && mediaId.All(c => "0123456789abcdef".Contains(c)), "opaque media ID");
+        using (var direct = new Playback(tv.Target, moviePath, 60, null))
+        {
+            var accept = tv.AcceptAsync(tv.MultiGreeting);
+            await direct.StartAsync();
+            using var peer = await accept;
+            var url = Load(await peer.ReadAsync(), moviePath, 60, null, mediaId);
+            await peer.SendAsync(new { op = "state", state = "PLAYING", url = url.AbsoluteUri, elapsed = 17, duration = 60 });
+            await peer.SynchronizeAsync();
+            await direct.PollAsync();
+            check(direct.Elapsed == 17, "direct loads carry media ID and use receiver-side resume without a query");
+        }
+        using (var live = new Playback(tv.Target, moviePath, 60, 0))
+        {
+            var accept = tv.AcceptAsync(tv.MultiGreeting);
+            var start = live.StartAsync();
+            using var peer = await accept;
+            var query = new TVMessage(await peer.ReadAsync());
+            check(query.Operation == "resume" && query.Text("mediaId") == mediaId, "query before the first live load");
+            await peer.SendAsync(new { op = "state", state = "STOPPED", url = "", elapsed = 0, duration = 0 });
+            await peer.SendAsync(new { op = "heartbeat" });
+            await peer.SendAsync(new { op = "resume", mediaId, seconds = 17 });
+            await start;
+            var url = Load(await peer.ReadAsync(), moviePath, 43, 17, mediaId);
+            check(live.Elapsed == 17 && live.Duration == 60, "live offset preserves full timeline");
+            await peer.SendAsync(new { op = "state", state = "PLAYING", url = url.AbsoluteUri, elapsed = 3, duration = 43 });
+            await peer.SynchronizeAsync();
+            await live.PollAsync();
+            check(live.Elapsed == 20 && live.Duration == 60, "live playback clock adds resume offset once");
+            await live.SeekAsync(0);
+            var restart = Load(await peer.ReadAsync(), moviePath, 60, 0, mediaId);
+            check(live.Elapsed == 0 && restart != url, "explicit restart skips resume lookup");
+            await live.SeekAsync(11);
+            var next = Load(await peer.ReadAsync(), moviePath, 49, 11, mediaId);
+            check(live.Elapsed == 11 && next != restart, "explicit seek keeps identity without another query");
+        }
+        foreach (var seconds in new[] { 0, 604800 })
+        {
+            using var live = new Playback(tv.Target, moviePath, 0, 0);
+            var accept = tv.AcceptAsync(tv.ResumeGreeting);
+            var start = live.StartAsync();
+            using var peer = await accept;
+            await peer.ReadAsync();
+            await peer.SendAsync(new { op = "resume", mediaId, seconds });
+            await start;
+            Load(await peer.ReadAsync(), moviePath, 0, seconds, mediaId);
+            check(live.Elapsed == seconds, "resume boundaries with unknown duration");
+        }
+        foreach (var reply in new[] { new { mediaId = new string('0', 64), seconds = 3 },
+            new { mediaId, seconds = -1 }, new { mediaId, seconds = 604801 } })
+        {
+            using var live = new Playback(tv.Target, moviePath, 60, 0);
+            var accept = tv.AcceptAsync(tv.ResumeGreeting);
+            var start = live.StartAsync();
+            using var peer = await accept;
+            await peer.ReadAsync();
+            await peer.SendAsync(new { op = "resume", reply.mediaId, reply.seconds });
+            bool invalid = false;
+            try { await start; }
+            catch (IOException ex) when (ex.Message.Contains("无效的播放进度")) { invalid = true; }
+            check(invalid && live.Bytes == 0, "reject invalid or mismatched resume response before streaming");
+        }
+        using (var live = new Playback(tv.Target, moviePath, 60, 0))
+        {
+            var accept = tv.AcceptAsync(tv.ResumeGreeting);
+            var start = live.StartAsync();
+            using var peer = await accept;
+            await peer.ReadAsync();
+            bool timedOut = false;
+            if (await Task.WhenAny(start, Task.Delay(9000)) == start)
+            {
+                try { await start; }
+                catch (IOException ex) when (ex.Message.Contains("超时")) { timedOut = true; }
+            }
+            check(timedOut && live.Bytes == 0, "silent TV cannot block a resume query indefinitely");
+        }
+    }
+
+    private static async Task TestRequestIdAsync(SocketTV tv, string path, Action<bool, string> check)
+    {
+        foreach (bool multiple in new[] { false, true })
+        {
+            var requestId = Guid.NewGuid().ToString("D");
+            using var client = new ReceiverClient(tv.Target, requestId);
+            using var first = new VideoServer(path, tv.Target, 5);
+            var accept = tv.AcceptAsync(multiple ? tv.MultiGreeting : tv.ResumeGreeting);
+            await client.CastAsync(first, 55, CancellationToken.None);
+            using var peer = await accept;
+            var initial = Load(await peer.ReadAsync(), path, 55, 5, first.MediaId, multiple ? requestId : null);
+            using var restart = new VideoServer(path, tv.Target, 0);
+            await client.CastAsync(restart, 60, CancellationToken.None);
+            var next = Load(await peer.ReadAsync(), path, 60, 0, first.MediaId);
+            using var seek = new VideoServer(path, tv.Target, 8);
+            await client.CastAsync(seek, 52, CancellationToken.None);
+            var last = Load(await peer.ReadAsync(), path, 52, 8, first.MediaId);
+            check(initial != next && next != last, "request ID only on initial load with a capable player");
+        }
+    }
+
     public static async Task RunAsync(string moviePath, Action<bool, string> check)
     {
         using var tv = new SocketTV();
+        await TestResumeAsync(tv, moviePath, check);
+        await TestRequestIdAsync(tv, moviePath, check);
         using (var player = new Playback(tv.Target, moviePath, 24, null))
         {
             var accept = tv.AcceptAsync();

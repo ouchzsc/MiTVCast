@@ -31,6 +31,13 @@ internal static class VideoLibraryTests
             File.SetAttributes(Path.Combine(root, "hidden.mp4"), FileAttributes.Hidden);
             File.WriteAllBytes(Path.Combine(root, "empty.avi"), Array.Empty<byte>());
             File.WriteAllBytes(movie, new byte[] { 1, 2, 3 });
+            var torrent = Path.Combine(root, "节目.TORRENT");
+            var bytes = new byte[] { 0, 1, 255 };
+            File.WriteAllBytes(torrent, bytes);
+            File.WriteAllBytes(Path.Combine(root, ".private.torrent"), bytes);
+            File.WriteAllBytes(Path.Combine(root, "empty.torrent"), Array.Empty<byte>());
+            using (var file = File.Create(Path.Combine(root, "max.torrent"))) file.SetLength(VideoLibrary.MaxTorrentSize);
+            using (var file = File.Create(Path.Combine(root, "huge.torrent"))) file.SetLength(VideoLibrary.MaxTorrentSize + 1);
             var library = new VideoLibrary(root);
             var page = library.Page("", 0, token);
             check(page.Items.Select(i => i.Name).SequenceEqual(new[] { "科幻 2026", "第2集.mkv", "第10集.MP4" }) &&
@@ -47,24 +54,51 @@ internal static class VideoLibraryTests
                 Denied(() => library.Page(id, 0, token))) && Denied(() => library.Video(directoryId)) &&
                 Denied(() => library.Video(movie)), "reject forged paths, unknown IDs and wrong item kinds");
 
+            var withTorrents = library.Page("", 0, token, includeTorrents: true);
+            var metadata = withTorrents.Items.Single(i => i.Name == "节目.TORRENT");
+            var max = withTorrents.Items.Single(i => i.Name == "max.torrent");
+            check(withTorrents.Total == page.Total + 2 && !metadata.Folder && metadata.Size == bytes.Length &&
+                library.ReadTorrent(metadata.Id, token).SequenceEqual(bytes) &&
+                library.ReadTorrent(max.Id, token).Length == 4 * 1024 * 1024,
+                "torrent visibility, nonempty metadata and inclusive size limit");
+            check(Denied(() => library.Video(metadata.Id)) && Denied(() => reopened.ReadTorrent(metadata.Id, token)) &&
+                new[] { torrent, child.Id, directoryId, Guid.NewGuid().ToString() }.All(id =>
+                    Denied(() => library.ReadTorrent(id, token))), "only listed torrent IDs can return metadata");
+            File.Move(torrent, Path.Combine(elsewhere, "节目.TORRENT"));
+            File.WriteAllBytes(torrent, bytes);
+            check(Denied(() => library.ReadTorrent(metadata.Id, token)) && Denied(() => library.Thumbnail(metadata.Id, token)),
+                "refuse a same-size torrent replacement for metadata and thumbnails");
+
+            string originalId;
             using (video.Pin())
             using (var source = VideoServer.Open(movie))
             using (var other = VideoServer.Open(Path.Combine(root, "第10集.MP4")))
             {
                 video.Validate(source);
+                originalId = LibraryEntry.MediaId(source);
                 check(Denied(() => video.Validate(other)), "validate the actual file handle before streaming");
             }
+            var originalTime = File.GetLastWriteTimeUtc(movie);
+            File.SetLastWriteTimeUtc(movie, originalTime.AddMilliseconds(100));
+            using (var changed = VideoServer.Open(movie))
+                check(LibraryEntry.MediaId(changed) != originalId, "subsecond modification changes playback identity");
+            File.SetLastWriteTimeUtc(movie, originalTime);
+            using (var reopenedFile = VideoServer.Open(movie))
+                check(LibraryEntry.MediaId(reopenedFile) == originalId, "identity is stable across file handles");
             File.Move(movie, Path.Combine(elsewhere, "第一集.mov"));
             File.WriteAllBytes(movie, new byte[] { 1, 2, 3 });
+            File.SetLastWriteTimeUtc(movie, originalTime);
             using (var replaced = VideoServer.Open(movie))
-                check(Denied(() => library.Video(child.Id)) && Denied(() => video.Validate(replaced)),
-                    "same-size replacement rejected after selection");
+                check(Denied(() => library.Video(child.Id)) && Denied(() => video.Validate(replaced)) &&
+                    LibraryEntry.MediaId(replaced) != originalId, "same-size replacement never inherits playback position");
             var updated = library.Page(directoryId, 0, token).Items.Single();
             check(updated.Id != child.Id && Denied(() => library.Video(child.Id)), "replacement receives a new ID");
 
             Directory.Move(series, link);
             var beforeSwap = library.Page("", 0, token).Items.Single(i => i.Name == "link");
             var linkedMovie = library.Page(beforeSwap.Id, 0, token).Items.Single();
+            File.WriteAllBytes(Path.Combine(link, "test.torrent"), bytes);
+            var linkedTorrent = library.Page(beforeSwap.Id, 0, token, true).Items.Single(i => i.Name == "test.torrent");
             Directory.Move(link, Path.Combine(sandbox, "moved"));
             // Constant arguments, no shell interpolation of user-provided paths. A junction requires no admin rights.
             var command = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
@@ -79,6 +113,8 @@ internal static class VideoLibraryTests
             }
             check(library.Page("", 0, token).Items.All(i => i.Name != "link") &&
                 Denied(() => library.Page(beforeSwap.Id, 0, token)) && Denied(() => library.Video(linkedMovie.Id)) &&
+                Denied(() => library.ReadTorrent(linkedTorrent.Id, token)) &&
+                Denied(() => library.Thumbnail(linkedMovie.Id, token)) &&
                 Denied(() => new VideoLibrary(link)), "reject a junction even when it points back to the original folder");
             Directory.Delete(link);
 

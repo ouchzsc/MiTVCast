@@ -30,7 +30,7 @@ final class FolderShare {
     func choose(for tv: Renderer) {
         let picker = NSOpenPanel()
         picker.prompt = "共享此目录"
-        picker.message = "允许 \(tv.ip) 浏览并播放此目录和子目录中的视频。下次打开应用时自动恢复，可随时停止共享。"
+        picker.message = "允许电视 \(tv.ip) 浏览此目录及子目录、播放视频并读取 .torrent 文件。缩略图取自同名 JPG、PNG 封面或视频画面。种子可能含私有 Tracker 令牌，请只与可信电视共享。下次打开应用自动恢复，可随时停止。"
         picker.canChooseFiles = false
         picker.canChooseDirectories = true
         picker.allowsMultipleSelection = false
@@ -105,25 +105,31 @@ final class FolderShare {
         root = library.root
         ip = destination.ip
         status = "正在连接电视…"
+        let client = LibraryClient(defaults: defaults)
         task = Task { [weak self] in
             while !Task.isCancelled {
                 do {
                     guard let tv = try self?.target() else { return }
-                    try await LibraryClient().run(tv: tv, name: library.root.lastPathComponent,
+                    try await client.run(tv: tv, name: library.root.lastPathComponent,
                         onConnected: { [weak self] id in
                             guard let self else { throw CancellationError() }
                             try self.accept(id: id, tv: tv)
-                        }, browse: { [weak self] id, offset in
-                            let page = try await library.page(id: id, offset: offset)
+                        }, browse: { [weak self] id, offset, includeTorrents in
+                            let page = try await library.page(id: id, offset: offset, includeTorrents: includeTorrents)
                             try Task.checkCancellation()
                             self?.online = true
                             self?.status = "电视已连接"
                             return page
-                        }, select: { [weak self] id in
+                        }, torrent: { id in
+                            try await library.torrent(id: id)
+                        }, thumbnail: { [weak self] id in
+                            guard self?.owner?.active == false else { return nil }
+                            return await library.thumbnail(id: id)
+                        }, select: { [weak self] id, requestID in
                             let video = try await library.video(id: id)
                             try Task.checkCancellation()
                             guard let owner = self?.owner else { throw CancellationError() }
-                            try await owner.playFromLibrary(video, on: tv)
+                            try await owner.playFromLibrary(video, on: tv, requestID: requestID)
                         })
                 } catch {
                     guard !Task.isCancelled else { return }

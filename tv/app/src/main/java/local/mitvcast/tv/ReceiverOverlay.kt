@@ -14,7 +14,6 @@ import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.View
-import java.util.Locale
 import kotlin.math.sin
 
 /** One 1280 × 720 design space keeps the TV's safe margins independent of device DPI. */
@@ -30,8 +29,9 @@ internal class ReceiverOverlay(context: Context) : View(context) {
     private val glow = RadialGradient(920f, 340f, 430f, 0x3826ecc0, 0x0026ecc0, Shader.TileMode.CLAMP)
     private val card = LinearGradient(800f, 250f, 1070f, 430f, 0xff99ffda.toInt(),
         0xff37bed0.toInt(), Shader.TileMode.CLAMP)
-    private val shade = LinearGradient(0f, 390f, 0f, 720f, Color.TRANSPARENT, 0xf500050e.toInt(),
-        Shader.TileMode.CLAMP)
+    private val shade = LinearGradient(0f, 365f, 0f, 720f,
+        intArrayOf(Color.TRANSPARENT, 0xc000050e.toInt(), 0xf500050e.toInt()),
+        floatArrayOf(0f, 0.34f, 1f), Shader.TileMode.CLAMP)
     private val triangle = Path().apply {
         moveTo(910f, 303f)
         quadTo(910f, 294f, 918f, 299f)
@@ -47,6 +47,26 @@ internal class ReceiverOverlay(context: Context) : View(context) {
     private var duration = 0
     private var error = ""
     private var seekable = false
+    var preview: RemoteSeek.Preview? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            updateDescription()
+            invalidate()
+        }
+    var torrentError = false
+    var resumedAt: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    var torrentStatus = ""
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var canBrowse = false
         set(value) {
             if (field == value) return
@@ -69,12 +89,18 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         this.duration = duration
         this.error = error
         this.seekable = seekable
+        updateDescription()
+        invalidate()
+    }
+
+    private fun updateDescription() {
+        val move = preview
         contentDescription = when (state) {
             "STOPPED" -> "等待投屏"
             "ERROR" -> error
-            else -> playbackLabel() + " " + title
+            else -> if (move == null) playbackLabel() + " " + title
+                else playbackLabel() + " " + playbackTime(move.target)
         }
-        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -95,7 +121,7 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         } else {
             canvas.translate(0f, -top)
             brush.shader = shade
-            canvas.drawRect(left, 390f, 1280f - left, 720f, brush)
+            canvas.drawRect(left, 365f, 1280f - left, 720f, brush)
             brush.shader = null
             drawControls(canvas)
         }
@@ -135,7 +161,8 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         if (failed) {
             c.label(error, 80f, 382f, 23f, accent, 620f)
             val target = if (canBrowse) "共享目录" else "等待界面"
-            c.label("按返回键回到" + target + "，或从电脑重新投屏。", 80f, 427f, 23f, secondary)
+            c.label(if (torrentError) "按返回键回到种子选片页。" else "按返回键回到" + target + "，或从电脑重新投屏。",
+                80f, 427f, 23f, secondary)
         } else if (offline) {
             c.label("请检查电视的网络连接。", 80f, 382f, 25f, secondary)
             c.label("连接后重新打开 MiTVCast。", 80f, 427f, 25f, secondary)
@@ -148,6 +175,7 @@ internal class ReceiverOverlay(context: Context) : View(context) {
                 c.label("按确定键浏览共享目录", 104f, 501f, 22f, 0xff0b293c.toInt(), bold = true)
             }
         }
+        if (!failed) c.label("↑  种子收藏", if (canBrowse && !offline) 386f else 80f, 501f, 22f, mint, bold = true)
         drawArtwork(c)
 
         brush.color = 0x32b4d6ee
@@ -158,6 +186,7 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         c.label(endpoint?.ifBlank { "不可用" } ?: "正在连接…", 484f, 644f, 25f, white, 425f)
         val back = when {
             !failed -> "返回  退出接收"
+            torrentError -> "返回  回到种子选片页"
             canBrowse -> "返回  回到共享目录"
             else -> "返回  回到等待界面"
         }
@@ -196,36 +225,65 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         c.restore()
     }
 
-    private fun playbackLabel() = when (state) {
-        "PLAYING" -> "正在播放"
-        "PAUSED_PLAYBACK" -> "已暂停"
-        else -> "正在缓冲…"
+    private fun playbackLabel(): String {
+        preview?.let {
+            val action = if (it.forward) "快进" else "快退"
+            return if (it.speed > 0) "$action  ${it.speed}×" else action
+        }
+        return when (state) {
+            "PLAYING" -> "正在播放"
+            "PAUSED_PLAYBACK" -> "已暂停"
+            else -> "正在缓冲…"
+        }
     }
 
     private fun drawControls(c: Canvas) {
+        val move = preview
         c.label(playbackLabel(), 76f, 499f, 21f, mint, bold = true)
+        if (move != null) {
+            val sign = if (move.forward) "+" else "−"
+            c.label("$sign " + playbackTime(move.distance), 224f, 499f, 21f, white, bold = true)
+        } else {
+            resumedAt?.let { c.label("从 $it 继续播放", 232f, 499f, 21f, white, 335f) }
+        }
+        if (torrentStatus.isNotEmpty()) {
+            val room = if (move != null) 815f else if (resumedAt != null) 660f else 900f
+            c.label(torrentStatus, 1204f, 499f, 21f, mint, room, right = true)
+        }
         c.label(title, 74f, 550f, 34f, white, 820f, bold = true)
-        val times = time(elapsed) + if (duration > 0) "  /  " + time(duration) else ""
-        c.label(times, 1204f, 550f, 23f, white, right = true)
+        val position = move?.target ?: (elapsed * 1000L)
+        val times = playbackTime(position) + if (duration > 0) "  /  " + playbackTime(duration * 1000L) else ""
+        c.label(times, 1204f, 550f, 23f, if (move == null) white else mint, bold = move != null, right = true)
         brush.color = 0x55ffffff
         c.drawRoundRect(76f, 578f, 1204f, 585f, 4f, 4f, brush)
         brush.color = mint
         if (duration > 0) {
-            val end = 76f + 1128f * (elapsed.toFloat() / duration).coerceIn(0f, 1f)
+            val end = 76f + 1128f * (position / (1000f * duration)).coerceIn(0f, 1f)
             c.drawRoundRect(76f, 578f, end, 585f, 4f, 4f, brush)
-            c.drawCircle(end, 581.5f, 7f, brush)
+            if (move != null) {
+                val origin = 76f + 1128f * (elapsed.toFloat() / duration).coerceIn(0f, 1f)
+                brush.color = white
+                c.drawRoundRect(origin - 2f, 573f, origin + 2f, 590f, 2f, 2f, brush)
+                brush.color = mint
+            }
+            c.drawCircle(end, 581.5f, if (move == null) 7f else 10f, brush)
+        }
+        if (move != null) {
+            c.label("松开定位", 76f, 635f, 21f, white, bold = true)
+            c.label("按住越久，移动越快", 255f, 635f, 21f, secondary)
+            return
         }
         val center = if (state == "PAUSED_PLAYBACK") "确定  继续播放" else "确定  暂停"
         c.label(center, 76f, 635f, 21f, white)
-        val arrows = if (seekable) "左右键  快退 / 快进 10 秒" else "可在电脑上调整进度"
+        val arrows = when {
+            seekable -> "左右键  跳 10 秒，长按加速"
+            torrentStatus.isNotEmpty() -> "等待可定位的视频数据"
+            else -> "可在电脑上调整进度"
+        }
         c.label(arrows, 325f, 635f, 21f, secondary)
-        c.label("返回  结束投屏", 1204f, 635f, 21f, secondary, right = true)
-    }
-
-    private fun time(seconds: Int): String {
-        return if (seconds >= 3600) String.format(Locale.US, "%d:%02d:%02d", seconds / 3600,
-            seconds / 60 % 60, seconds % 60)
-        else String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60)
+        if (seekable) c.label("菜单  从头播放", 664f, 635f, 21f, secondary)
+        c.label(if (torrentStatus.isEmpty()) "返回  结束投屏" else "返回  停止下载并清理缓存",
+            1204f, 635f, 21f, secondary, right = true)
     }
 
     private fun Canvas.label(text: String, x: Float, y: Float, size: Float, color: Int,

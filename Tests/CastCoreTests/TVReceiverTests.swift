@@ -65,9 +65,10 @@ import Testing
     @Test func sendsCommandsAndReadsPushedStateOnOneSocket() async throws {
         let tv = try LoopbackTV()
         defer { tv.close() }
-        let client = try await tv.connect()
+        let client = try await tv.connect(mediaID: String(repeating: "a", count: 64))
         defer { client.disconnect() }
         #expect(throws: Error.self) { try client.snapshot() }
+        #expect(try await client.liveOffset() == 0)
         let url = URL(string: "http://127.0.0.1:8080/\(UUID().uuidString)/video.ts")!
         try await client.cast(url: url, title: "影片\nA", duration: 600, live: true, offset: 50)
         try await client.pause()
@@ -87,6 +88,7 @@ import Testing
         try await client.cast(url: next, title: "B", duration: 12, live: false, offset: 0)
         try await tv.wait { tv.commands.count == 6 }
         #expect(tv.connections == 1)
+        #expect(tv.commands.allSatisfy { $0["mediaId"] == nil })
         tv.send(#"{"op":"state","state":"PLAYING","url":"\#(next.absoluteString)","elapsed":3,"duration":12,"error":""}"#)
         try await tv.wait { try client.snapshot().state == "PLAYING" }
         #expect(try client.snapshot().elapsed == 3)
@@ -98,6 +100,99 @@ import Testing
         client.disconnect()
         #expect(throws: Error.self) { try client.snapshot() }
     }
+
+    @Test func directVideoSendsIdentityWithoutQueryingPosition() async throws {
+        let tv = try LoopbackTV(resume: true, libraries: true)
+        defer { tv.close() }
+        let id = String(repeating: "d", count: 64)
+        let client = try await tv.connect(mediaID: id)
+        defer { client.disconnect() }
+        let url = URL(string: "http://127.0.0.1:8080/video.mp4")!
+        try await client.cast(url: url, title: "A", duration: 600, live: false, offset: 0)
+        try await tv.wait { !tv.commands.isEmpty }
+        let load = try #require(tv.commands.first)
+        #expect(load["op"] as? String == "load")
+        #expect(load["requestId"] == nil)
+        #expect(load["mediaId"] as? String == id)
+        #expect(load["offset"] as? Int == 0)
+        tv.send(#"{"op":"state","state":"PLAYING","url":"\#(url.absoluteString)","elapsed":110,"duration":600}"#)
+        try await tv.wait { try client.snapshot().elapsed == 110 }
+    }
+
+    @Test(arguments: [true, false])
+    func echoesLibrarySelectionOnlyWhenPlayerSupportsIt(libraries: Bool) async throws {
+        let tv = try LoopbackTV(libraries: libraries)
+        defer { tv.close() }
+        let client = try await tv.connect()
+        defer { client.disconnect() }
+        let id = UUID().uuidString.lowercased()
+        let url = URL(string: "http://127.0.0.1:8080/video.mp4")!
+        try await client.cast(url: url, title: "片段", duration: 10, live: false, offset: 0, requestID: id)
+        try await client.seek(to: 3)
+        try await tv.wait { tv.commands.count == 2 }
+        #expect(tv.commands[0]["requestId"] as? String == (libraries ? id : nil))
+        #expect(tv.commands[1]["requestId"] == nil)
+    }
+
+    @Test(arguments: [0, 72, 604800])
+    func resumesLiveOnceBeforeLoadAndHonorsExplicitSeeks(seconds: Int) async throws {
+        let tv = try LoopbackTV(resume: true, libraries: true)
+        defer { tv.close() }
+        let id = String(repeating: "e", count: 64)
+        let client = try await tv.connect(mediaID: id)
+        defer { client.disconnect() }
+        let query = Task { try await client.liveOffset() }
+        try await tv.wait { !tv.commands.isEmpty }
+        let request = try #require(tv.commands.first)
+        #expect(request as? [String: String] == ["op": "resume", "mediaId": id])
+        tv.send(#"{"op":"state","state":"STOPPED","url":"","elapsed":0,"duration":0}"#)
+        tv.send(#"{"op":"resume","mediaId":"\#(id)","seconds":\#(seconds)}"#)
+        let position = try await query.value
+        #expect(position == seconds)
+        let restart = try await client.liveOffset(seek: 0)
+        let seek = try await client.liveOffset(seek: 119)
+        let requestID = UUID().uuidString
+        for offset in [position, restart, seek] {
+            let url = URL(string: "http://127.0.0.1:8080/\(UUID().uuidString)/video.ts")!
+            try await client.cast(url: url, title: "B", duration: 605000 - offset, live: true, offset: offset,
+                                  requestID: requestID)
+        }
+        try await tv.wait { tv.commands.count >= 4 }
+        #expect(tv.connections == 1)
+        #expect(tv.commands.compactMap { $0["op"] as? String } == ["resume", "load", "load", "load"])
+        #expect(tv.commands.allSatisfy { $0["mediaId"] as? String == id })
+        #expect(tv.commands.map { $0["requestId"] as? String } == [nil, requestID, nil, nil])
+        #expect(tv.commands.compactMap { $0["offset"] as? Int } == [seconds, 0, 119])
+    }
+
+    @Test(arguments: [-1, 604801, 42])
+    func rejectsInvalidOrMismatchedResumeReply(seconds: Int) async throws {
+        let tv = try LoopbackTV(resume: true)
+        defer { tv.close() }
+        let id = String(repeating: "b", count: 64)
+        let client = try await tv.connect(mediaID: id)
+        defer { client.disconnect() }
+        let query = Task { try await client.liveOffset() }
+        try await tv.wait { !tv.commands.isEmpty }
+        let responseID = seconds == 42 ? String(repeating: "c", count: 64) : id
+        tv.send(#"{"op":"resume","mediaId":"\#(responseID)","seconds":\#(seconds)}"#)
+        await #expect(throws: Error.self) { try await query.value }
+        #expect(tv.commands.count == 1)
+    }
+
+    @Test func resumeRequiresReplyWithinHandshakeDeadline() async throws {
+        let tv = try LoopbackTV(resume: true)
+        defer { tv.close() }
+        let client = try await tv.connect(mediaID: String(repeating: "a", count: 64))
+        defer { client.disconnect() }
+        do {
+            _ = try await client.liveOffset()
+            Issue.record("expected a timeout without a resume reply")
+        } catch {
+            #expect(error.localizedDescription.contains("超时"))
+        }
+        #expect(tv.commands.count == 1)
+    }
 }
 
 /// Exercise URLSession's real WebSocket handshake on loopback only.
@@ -107,7 +202,7 @@ import Testing
     var connections = 0
     var commands = [[String: Any]]()
 
-    init(version: Int = 1) throws {
+    init(version: Int = 1, resume: Bool = false, libraries: Bool = false) throws {
         let options = NWProtocolWebSocket.Options()
         options.setClientRequestHandler(.main) { _, headers in
             #expect(!headers.contains { $0.name.lowercased() == "origin" })
@@ -122,20 +217,21 @@ import Testing
                 self?.connection = connection
                 self?.connections += 1
                 connection.start(queue: .main)
-                self?.send(#"{"op":"hello","version":\#(version),"name":"测试"}"#)
+                let capability = (resume ? #","resume":1"# : "") + (libraries ? #","libraries":1"# : "")
+                self?.send(#"{"op":"hello","version":\#(version),"name":"测试"\#(capability)}"#)
                 self?.read()
             }
         }
     }
 
-    func connect() async throws -> ReceiverClient {
+    func connect(mediaID: String? = nil) async throws -> ReceiverClient {
         listener.start(queue: .main)
         try await wait { (listener.port?.rawValue ?? 0) > 0 }
         let port = try #require(listener.port)
         let url = URL(string: "ws://127.0.0.1:\(port.rawValue)/player")!
         return ReceiverClient(Renderer(name: "Test", manufacturer: "Test", model: "MiTVCast TV",
                                        ip: "127.0.0.1", localIP: "127.0.0.1", controlURL: url,
-                                       serviceType: "MiTVCast/1"))
+                                       serviceType: "MiTVCast/1"), mediaID: mediaID)
     }
 
     func wait(until done: () throws -> Bool) async throws {

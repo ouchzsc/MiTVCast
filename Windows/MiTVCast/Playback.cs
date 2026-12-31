@@ -53,7 +53,7 @@ internal sealed class Playback : IDisposable
     private readonly string path;
     private readonly LibraryVideo? selection;
     private VideoServer server;
-    private PlaybackMonitor monitor;
+    private PlaybackMonitor? monitor;
     private readonly Stopwatch clock = new();
     private double? lastPlaying;
     private double streamTime;
@@ -73,18 +73,20 @@ internal sealed class Playback : IDisposable
         Duration = duration;
         Elapsed = liveOffset ?? 0;
         server = new VideoServer(path, target, liveOffset, selection);
-        remote = target.IsReceiver ? new ReceiverClient(target) : new Transport(target);
-        monitor = new PlaybackMonitor(server.Url);
+        remote = target.IsReceiver ? new ReceiverClient(target, selection?.RequestId) : new Transport(target);
     }
 
     public async Task StartAsync()
     {
         await remote.CastAsync(server, Duration - Elapsed, lifetime.Token);
+        Elapsed = server.Offset;
+        monitor = new PlaybackMonitor(server.Url);
         clock.Restart();
     }
 
     public async Task PollAsync()
     {
+        if (monitor == null) return;
         int version = revision;
         string? state = null, uri = null;
         int elapsed = 0, duration = 0;
@@ -149,7 +151,7 @@ internal sealed class Playback : IDisposable
         var next = new VideoServer(path, target, seconds, selection);
         server.Dispose();
         server = next;
-        monitor = new PlaybackMonitor(server.Url);
+        monitor = null;
         State = PlaybackState.Loading;
         lastPlaying = null;
         streamTime = 0;

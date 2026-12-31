@@ -24,7 +24,8 @@ internal sealed class VideoServer : IDisposable
     private readonly FileStream file;
     private readonly IDisposable? pin;
     private readonly IPAddress peer;
-    private readonly int offset;
+    private int offset;
+    private Uri? url;
     private readonly CancellationTokenSource stop = new();
     private int encoders;
     private long bytes;
@@ -37,7 +38,8 @@ internal sealed class VideoServer : IDisposable
         ";DLNA.ORG_FLAGS=01700000000000000000000000000000";
     public string Mime { get; }
     public long Size { get; }
-    public Uri Url { get; }
+    public Uri Url => url ?? throw new InvalidOperationException("视频服务尚未启动。");
+    public string MediaId => LibraryEntry.MediaId(file);
     public string Title => Path.GetFileNameWithoutExtension(file.Name);
 
     public static FileStream Open(string path)
@@ -66,16 +68,30 @@ internal sealed class VideoServer : IDisposable
             selection?.Validate(file);
             Mime = Formats[ext];
             Size = file.Length;
-            listener.Start(8);
-            // The TV whitelists /<hyphenated UUID>/video.<extension>.
-            Url = new Uri($"http://{listener.LocalEndpoint}/{Guid.NewGuid():D}/video{ext}");
-            _ = AcceptAsync();
+            // The TV owns live resume points. Keep the file pinned while negotiating
+            // the start time and do not expose a TS source until the offset is final.
+            if (!tv.IsReceiver || !Live) Start(ext);
         }
         catch
         {
             Dispose();
             throw;
         }
+    }
+
+    public void StartLive(int seconds)
+    {
+        if (!Live || url != null || seconds < 0) throw new InvalidOperationException();
+        offset = seconds;
+        Start(".ts");
+    }
+
+    private void Start(string extension)
+    {
+        listener.Start(8);
+        // The TV whitelists /<hyphenated UUID>/video.<extension>.
+        url = new Uri($"http://{listener.LocalEndpoint}/{Guid.NewGuid():D}/video{extension}");
+        _ = AcceptAsync();
     }
 
     private async Task AcceptAsync()

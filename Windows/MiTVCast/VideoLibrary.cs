@@ -1,6 +1,8 @@
 using Microsoft.Win32.SafeHandles;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using FILETIME = System.Runtime.InteropServices.ComTypes.FILETIME;
 
 namespace MiTVCast;
@@ -41,8 +43,13 @@ internal sealed class LibraryPage
 internal sealed class LibraryVideo
 {
     private readonly LibraryEntry entry;
-    internal LibraryVideo(LibraryEntry entry) => this.entry = entry;
+    internal LibraryVideo(LibraryEntry entry, string? requestId)
+    {
+        this.entry = entry;
+        RequestId = requestId;
+    }
     public string Path => entry.Path;
+    public string? RequestId { get; }
 
     // Keep this pin alive while a helper such as FFmpeg reopens the file by name.
     public IDisposable Pin() => entry.Pin();
@@ -58,6 +65,7 @@ internal sealed class LibraryVideo
 internal sealed class VideoLibrary
 {
     public const int PageSize = 32;
+    public const int MaxTorrentSize = 4 * 1024 * 1024;
     private readonly LibraryEntry root;
     private readonly Dictionary<string, string> ids = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LibraryEntry> entries = new(StringComparer.Ordinal);
@@ -92,17 +100,49 @@ internal sealed class VideoLibrary
         return entry;
     }
 
-    public LibraryVideo Video(string id)
+    public LibraryVideo Video(string id, string? requestId = null)
     {
         lock (entries)
         {
             var entry = Resolve(id, false);
+            if (entry.IsTorrent) throw Invalid();
             using var pin = entry.Pin();
-            return new LibraryVideo(entry);
+            return new LibraryVideo(entry, requestId);
         }
     }
 
-    public LibraryPage Page(string id, int offset, CancellationToken token)
+    internal byte[]? Thumbnail(string id, CancellationToken token)
+    {
+        LibraryEntry entry;
+        lock (entries) entry = Resolve(id, false);
+        token.ThrowIfCancellationRequested();
+        return entry.Thumbnail(token);
+    }
+
+    // The TV requests a listed metadata ID. Never open a path supplied by the peer.
+    public byte[] ReadTorrent(string id, CancellationToken token)
+    {
+        lock (entries)
+        {
+            token.ThrowIfCancellationRequested();
+            var entry = Resolve(id, false);
+            if (!entry.IsTorrent || entry.Size is <= 0 or > MaxTorrentSize) throw Invalid();
+            using var pin = entry.Pin();
+            using var file = new FileStream(entry.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!entry.Matches(file.SafeFileHandle) || file.Length != entry.Size) throw LibraryEntry.Changed();
+            var bytes = new byte[(int)entry.Size];
+            for (int offset = 0; offset < bytes.Length;)
+            {
+                token.ThrowIfCancellationRequested();
+                int read = file.Read(bytes, offset, bytes.Length - offset);
+                if (read == 0) throw LibraryEntry.Changed();
+                offset += read;
+            }
+            return bytes;
+        }
+    }
+
+    public LibraryPage Page(string id, int offset, CancellationToken token, bool includeTorrents = false)
     {
         if (offset < 0 || offset % PageSize != 0) throw Invalid();
         lock (entries)
@@ -116,7 +156,7 @@ internal sealed class VideoLibrary
                 foreach (var path in Directory.EnumerateFileSystemEntries(parent.Path))
                 {
                     token.ThrowIfCancellationRequested();
-                    if (parent.Child(path) is LibraryEntry child) children.Add(child);
+                    if (parent.Child(path, includeTorrents) is LibraryEntry child) children.Add(child);
                 }
             }
             catch (Exception e) when (IsFileError(e)) { throw Unavailable(); }
@@ -148,6 +188,7 @@ internal sealed class LibraryEntry
     internal string Path { get; }
     internal string Name => System.IO.Path.GetFileName(Path);
     internal bool Folder { get; }
+    internal bool IsTorrent => !Folder && Name.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase);
     internal string Identity { get; }
     internal long Size { get; }
 
@@ -161,7 +202,18 @@ internal sealed class LibraryEntry
         Identity = info.Identity;
     }
 
-    internal static IOException Changed() => new("视频或文件夹已更改，请刷新后重试。");
+    internal static IOException Changed() => new("文件或文件夹已更改，请刷新后重试。");
+
+    // Use the pinned file, not the expiring library ID or the per-cast URL.
+    internal static string MediaId(FileStream file)
+    {
+        if (!GetFileInformationByHandle(file.SafeFileHandle, out var info) || info.IsFolder)
+            throw Changed();
+        var identity = FormattableString.Invariant(
+            $"MiTVCast-win-v1\0{file.Name.ToUpperInvariant()}\0{info.Identity}:{info.Length}:{info.Written.dwHighDateTime:X8}{info.Written.dwLowDateTime:X8}");
+        using var sha = SHA256.Create();
+        return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", "").ToLowerInvariant();
+    }
 
     internal static LibraryEntry OpenRoot(DirectoryInfo folder)
     {
@@ -178,21 +230,51 @@ internal sealed class LibraryEntry
         return entry!;
     }
 
-    internal LibraryEntry? Child(string path)
+    internal LibraryEntry? Child(string path, bool includeTorrents)
     {
         string name = System.IO.Path.GetFileName(path);
         if (name.StartsWith(".", StringComparison.Ordinal) || name.EndsWith(".", StringComparison.Ordinal) ||
             name.EndsWith(" ", StringComparison.Ordinal) || name.IndexOf(':') >= 0 || name.Any(char.IsControl)) return null;
         using var handle = Open(path);
         if (!Read(handle, true, out var info)) return null;
-        if (!info.IsFolder && !VideoServer.Formats.ContainsKey(System.IO.Path.GetExtension(name))) return null;
-        return new LibraryEntry(this, path, info, true);
+        var entry = new LibraryEntry(this, path, info, true);
+        if (entry.IsTorrent) return includeTorrents && entry.Size <= VideoLibrary.MaxTorrentSize ? entry : null;
+        return info.IsFolder || VideoServer.Formats.ContainsKey(System.IO.Path.GetExtension(name)) ? entry : null;
     }
 
     internal bool SameObject(LibraryEntry other) => Identity == other.Identity && Folder == other.Folder;
 
     internal bool Matches(SafeFileHandle handle) => Read(handle, inside, out var info) &&
         info.IsFolder == Folder && info.Identity == Identity;
+
+    internal byte[]? Thumbnail(CancellationToken token)
+    {
+        if (Folder || parent == null) return null;
+        // Pin the media and every ancestor throughout decoding, including when a local tool
+        // reopens by name. Only exact siblings qualify, never poster.jpg or an 8.3 alias.
+        using var pin = Pin();
+        using var media = Open(Path);
+        if (!Read(media, true, out var source) || source.Identity != Identity || source.Length != Size ||
+            source.Links != 1 || source.IsFolder) return null;
+        foreach (string ext in new[] { ".jpg", ".jpeg", ".png" })
+        {
+            token.ThrowIfCancellationRequested();
+            string candidate = System.IO.Path.ChangeExtension(Name, ext);
+            foreach (string sibling in Directory.EnumerateFiles(parent.Path, candidate))
+            {
+                if (!string.Equals(System.IO.Path.GetFileName(sibling), candidate, StringComparison.OrdinalIgnoreCase)) continue;
+                using var image = Open(sibling);
+                if (!Read(image, true, out var info) || info.IsFolder || info.Links != 1 ||
+                    info.Length > ThumbnailImage.MaxCoverBytes) continue;
+                using var stream = new FileStream(image, FileAccess.Read);
+                var jpeg = ThumbnailImage.Cover(stream, ext == ".png", token);
+                if (jpeg != null) return jpeg;
+            }
+        }
+        if (IsTorrent) return null;
+        using var video = new FileStream(media, FileAccess.Read);
+        return ThumbnailImage.Video(Path, video, token);
+    }
 
     internal IDisposable Pin()
     {

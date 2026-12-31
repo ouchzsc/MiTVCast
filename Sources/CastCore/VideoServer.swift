@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -33,6 +34,19 @@ public final class VideoServer: @unchecked Sendable {
 
     public static func mimeType(for file: URL) -> String {
         mimeTypes[file.pathExtension.lowercased()] ?? "application/octet-stream"
+    }
+
+    /// Same identity after a rename, across folder and direct casts, and for
+    /// every temporary stream URL. Never hash the movie contents or send paths.
+    public static func mediaID(for file: URL, selection: LibraryVideo? = nil) throws -> String {
+        var info = stat()
+        guard file.isFileURL, fstatat(AT_FDCWD, file.path, &info, selection == nil ? 0 : AT_SYMLINK_NOFOLLOW_ANY) == 0,
+              info.st_mode & S_IFMT == S_IFREG, info.st_size > 0 else { throw ServerError.unreadable }
+        if let selection, !selection.matches(file, info) { throw LibraryError.changed }
+        let volume = (try? file.resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString ?? String(info.st_dev)
+        let modified = info.st_mtimespec
+        let identity = "mac/1/\(volume)/\(info.st_ino)/\(info.st_size)/\(modified.tv_sec)/\(modified.tv_nsec)"
+        return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     public func start(file: URL, localIP: String, tvIP: String, selection: LibraryVideo? = nil) async throws -> URL {

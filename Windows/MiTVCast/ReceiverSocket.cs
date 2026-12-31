@@ -24,11 +24,11 @@ internal sealed class TVMessage
 
     public static bool IsID(string? value) => value?.Length == 36 && Guid.TryParseExact(value, "D", out _);
 
-    public static string Clean(string text, string fallback = "")
+    public static string Clean(string text, string fallback = "", int limit = 512)
     {
         string value = new string(text.Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
         if (value.Length == 0 || value.IndexOfAny(new[] { '/', '\\' }) >= 0) return fallback;
-        return value.Length <= 512 ? value : value.Substring(0, char.IsHighSurrogate(value[511]) ? 511 : 512);
+        return value.Length <= limit ? value : value.Substring(0, char.IsHighSurrogate(value[limit - 1]) ? limit - 1 : limit);
     }
 }
 
@@ -37,6 +37,7 @@ internal sealed class TVMessage
 internal sealed class ReceiverSocket : IDisposable
 {
     private readonly TcpClient tcp = new(AddressFamily.InterNetwork);
+    private readonly SemaphoreSlim writer = new(1, 1);
     private CancellationTokenRegistration closeOnCancel;
     private readonly int limit;
     private readonly bool library;
@@ -44,6 +45,10 @@ internal sealed class ReceiverSocket : IDisposable
     private static readonly UTF8Encoding Utf8 = new(false, true);
     public string? ReceiverID { get; private set; }
     public bool SupportsLibrary { get; private set; }
+    public bool SupportsMultipleLibraries { get; private set; }
+    public bool SupportsThumbnails { get; private set; }
+    public bool SupportsTorrents { get; private set; }
+    public bool SupportsResume { get; private set; }
 
     public ReceiverSocket(bool library)
     {
@@ -79,6 +84,10 @@ internal sealed class ReceiverSocket : IDisposable
             var id = hello.Text("receiverID");
             if (TVMessage.IsID(id)) ReceiverID = id;
             SupportsLibrary = hello.Number("library") == 1 && ReceiverID != null;
+            SupportsMultipleLibraries = hello.Number("libraries") == 1;
+            SupportsThumbnails = library && SupportsMultipleLibraries && hello.Number("thumbnail") == 1;
+            SupportsTorrents = library && SupportsLibrary && hello.Number("torrent") == 1;
+            SupportsResume = !library && hello.Number("resume") == 1;
             if (library && !SupportsLibrary)
                 throw new IOException("电视端不支持目录共享，请更新 MiTVCast TV。");
             if (tv.ReceiverID != null && !string.Equals(tv.ReceiverID, ReceiverID, StringComparison.OrdinalIgnoreCase))
@@ -128,6 +137,34 @@ internal sealed class ReceiverSocket : IDisposable
         throw new IOException("电视端握手失败，请确认接收地址。");
     }
 
+    // Called before the player starts its continuous state reader. The initial
+    // state and idle heartbeats can already be queued ahead of the response.
+    public async Task<int> ResumeAsync(string mediaId, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(6000);
+        using var close = timeout.Token.Register(tcp.Close);
+        try
+        {
+            await SendAsync(new { op = "resume", mediaId }, timeout.Token).ConfigureAwait(false);
+            while (true)
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                var reply = await ReadAsync(timeout.Token).ConfigureAwait(false);
+                if (reply.Operation is "state" or "heartbeat") continue;
+                if (reply.Operation == "resume" && reply.Text("mediaId") == mediaId &&
+                    reply.Number("seconds") is int seconds && seconds <= 604800)
+                    return seconds;
+                throw new IOException("电视端返回了无效的播放进度。");
+            }
+        }
+        catch (Exception ex) when (timeout.IsCancellationRequested)
+        {
+            token.ThrowIfCancellationRequested();
+            throw new IOException("读取电视播放进度超时，请重新投屏。", ex);
+        }
+    }
+
     public async Task<TVMessage> ReadAsync(CancellationToken token)
     {
         var data = new byte[limit];
@@ -142,14 +179,17 @@ internal sealed class ReceiverSocket : IDisposable
         throw new IOException("电视端消息过长。");
     }
 
-    public async Task SendAsync(object fields, CancellationToken token)
+    public async Task SendAsync(object fields, CancellationToken token, CancellationToken obsolete = default)
     {
         byte[] data = Utf8.GetBytes(new JavaScriptSerializer().Serialize(fields));
         if (data.Length > limit) throw new IOException("本页文件信息过长。");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(6000);
+        // A page change can drop a pending thumbnail but must never abort an in-flight WebSocket frame.
+        await writer.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            if (obsolete.IsCancellationRequested) return;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(6000);
             await socket!.SendAsync(new ArraySegment<byte>(data), WebSocketMessageType.Text, true, timeout.Token)
                 .ConfigureAwait(false);
         }
@@ -158,6 +198,7 @@ internal sealed class ReceiverSocket : IDisposable
             token.ThrowIfCancellationRequested();
             throw new IOException("发送指令失败，请检查电视端连接。", ex);
         }
+        finally { writer.Release(); }
     }
 
     public void Dispose()

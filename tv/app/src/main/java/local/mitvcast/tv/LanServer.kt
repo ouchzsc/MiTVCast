@@ -29,11 +29,13 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /** Foreground only. Lifecycle calls and player callbacks run on the main thread. */
-class LanServer(
+internal class LanServer(
     context: Context,
     private val onCommand: (JSONObject) -> Unit,
     private val onEndpoint: (String) -> Unit,
-    private val onLibrary: (JSONObject) -> Unit
+    private val resumeSeconds: (String) -> Int,
+    private val acceptSelection: (String, String) -> Boolean,
+    private val onLibrary: (LibrarySource, JSONObject) -> Unit
 ) {
     private companion object {
         const val PORT = 18765
@@ -41,6 +43,7 @@ class LanServer(
         const val PAGE_SIZE = 32
         const val UUID_PATTERN = "[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
         val ID = Regex(UUID_PATTERN)
+        val MEDIA_ID = Regex("[0-9a-f]{64}")
         val NAME = "MiTVCast TV · " + Build.MODEL.replace('.', '-').take(16)
         val VIDEO_PATH = Regex(
             "/$UUID_PATTERN/" +
@@ -61,7 +64,7 @@ class LanServer(
     private val main = Handler(Looper.getMainLooper())
     private var registration: NsdManager.RegistrationListener? = null
     @Volatile private var server: PlayerSocket? = null
-    private var library: WebSocket? = null
+    private val libraries = mutableMapOf<WebSocket, LibrarySource>()
     private var started = false
 
     private data class Lan(val address: Inet4Address, val prefix: Int) {
@@ -126,7 +129,7 @@ class LanServer(
         registration?.let { runCatching { nsd?.unregisterService(it) } }
         registration = null
         lifecycle.execute { old.stop(500) }
-        libraryOffline()
+        libraries.keys.toList().forEach(::libraryOffline)
         onEndpoint("")
     }
 
@@ -134,29 +137,43 @@ class LanServer(
         server?.publish(state)
     }
 
-    fun browse(id: String, offset: Int) {
+    fun browse(source: LibrarySource, id: String, offset: Int) {
         require((id.isEmpty() || ID.matches(id)) && offset >= 0)
-        sendLibrary(JSONObject().put("op", "browse").put("id", id).put("offset", offset))
+        sendLibrary(source, JSONObject().put("op", "browse").put("id", id).put("offset", offset)
+            .put("requestId", source.beginRequest()))
     }
 
-    fun select(id: String) {
+    fun select(source: LibrarySource, id: String, requestId: String?) {
         require(ID.matches(id))
-        sendLibrary(JSONObject().put("op", "select").put("id", id))
+        val message = JSONObject().put("op", "select").put("id", id)
+        if (requestId != null) message.put("requestId", requestId)
+        sendLibrary(source, message)
     }
 
-    private fun sendLibrary(message: JSONObject) {
-        val socket = library ?: return
+    fun requestTorrent(source: LibrarySource, id: String) {
+        require(ID.matches(id))
+        sendLibrary(source, JSONObject().put("op", "torrent").put("id", id)
+            .put("requestId", source.beginRequest()))
+    }
+
+    fun thumbnail(source: LibrarySource, id: String, requestId: String) {
+        require(source.thumbnails && ID.matches(id) && ID.matches(requestId))
+        // A thumbnail has its own lifetime. It never supersedes a browse or selection.
+        sendLibrary(source, JSONObject().put("op", "thumbnail").put("id", id).put("requestId", requestId))
+    }
+
+    private fun sendLibrary(source: LibrarySource, message: JSONObject) {
+        val socket = libraries.entries.firstOrNull { it.value === source }?.key ?: return
         try {
             socket.send(message.toString())
         } catch (_: WebsocketNotConnectedException) {
-            libraryOffline()
+            libraryOffline(socket)
         }
     }
 
-    private fun libraryOffline() {
-        if (library == null) return
-        library = null
-        onLibrary(JSONObject().put("op", "offline"))
+    private fun libraryOffline(socket: WebSocket) {
+        val source = libraries.remove(socket) ?: return
+        onLibrary(source, JSONObject().put("op", "offline"))
     }
 
     private fun advertise() {
@@ -223,7 +240,8 @@ class LanServer(
 
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
             conn.send(JSONObject().put("op", "hello").put("version", 1).put("name", NAME)
-                .put("receiverID", receiverID).put("library", 1).toString())
+                .put("receiverID", receiverID).put("library", 1).put("libraries", 1)
+                .put("torrent", 1).put("resume", 1).put("thumbnail", 1).toString())
             main.post { if (server === this && conn.isOpen) clients[conn] = Role.NEW }
         }
 
@@ -239,26 +257,56 @@ class LanServer(
 
         private fun dispatch(conn: WebSocket, peer: String, command: JSONObject) {
             val role = clients[conn]
-            if (role == null && conn !== library) return // Superseded or already disconnected.
+            val source = libraries[conn]
+            if (role == null && source == null) return // Superseded or already disconnected.
             when (command.getString("op")) {
                 "library" -> {
-                    val old = library
                     if (role == Role.PLAYER || !conn.isOpen) return reject(conn)
-                    // A reconnect may arrive before the old socket times out.
-                    if (old !== conn && old?.isOpen == true) {
-                        if (old.remoteSocketAddress?.address?.hostAddress != peer) return reject(conn)
+                    val next = LibrarySource(peer, command.getString("name"),
+                        command.optString("device").trim().ifBlank { "电脑 · $peer" },
+                        command.optString("platform"), command.optString("deviceId").ifEmpty { null },
+                        command.optInt("thumbnail") == 1)
+                    if (source != null && source.key != next.key) return reject(conn)
+                    // Retire only the exact installation being replaced. Its close callback
+                    // and already queued replies must not remove or update the new library.
+                    val old = libraries.entries.firstOrNull { it.value.key == next.key }?.key
+                    if (old != null && old !== conn) {
+                        libraries.remove(old)
                         old.close(1000, "Library reconnected")
                     }
                     clients.remove(conn)
-                    library = conn
-                    onLibrary(command)
+                    libraries[conn] = next
+                    onLibrary(next, command)
                 }
-                "page", "libraryError" -> {
-                    if (conn !== library) return reject(conn)
-                    onLibrary(command)
+                "thumbnail" -> {
+                    if (source == null || !source.thumbnails) return reject(conn)
+                    onLibrary(source, command)
+                }
+                "page", "torrent", "libraryError" -> {
+                    if (source == null) return reject(conn)
+                    if (!source.acceptsReply(command.optString("requestId").ifEmpty { null })) return
+                    onLibrary(source, command)
+                }
+                "resume" -> {
+                    // Only the requesting player needs an offset to start its live audio conversion.
+                    if (source != null) return reject(conn)
+                    clients[conn] = Role.PLAYER
+                    val id = command.getString("mediaId")
+                    val reply = JSONObject().put("op", "resume").put("mediaId", id)
+                        .put("seconds", resumeSeconds(id))
+                    try {
+                        conn.send(reply.toString())
+                    } catch (_: WebsocketNotConnectedException) {
+                        clients.remove(conn)
+                    }
                 }
                 else -> {
-                    if (conn === library) return reject(conn)
+                    if (source != null) return reject(conn)
+                    if (command.has("requestId") && !acceptSelection(peer, command.getString("requestId"))) {
+                        clients.remove(conn)
+                        conn.close(1000, "Selection no longer active")
+                        return
+                    }
                     clients[conn] = Role.PLAYER
                     onCommand(command)
                 }
@@ -267,8 +315,8 @@ class LanServer(
 
         private fun reject(conn: WebSocket) {
             clients.remove(conn)
-            if (conn === library) libraryOffline()
-            conn.close(1008, "Dedicated library connection required or library busy")
+            libraryOffline(conn)
+            conn.close(1008, "Dedicated library connection required")
         }
 
         override fun onMessage(conn: WebSocket, message: ByteBuffer) {
@@ -278,7 +326,7 @@ class LanServer(
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
             main.post {
                 clients.remove(conn)
-                if (conn === library) libraryOffline()
+                libraryOffline(conn)
             }
         }
 
@@ -289,6 +337,10 @@ class LanServer(
 
     private fun JSONObject.requireFields(vararg fields: String) {
         require(length() == fields.size && fields.all { has(it) })
+    }
+
+    private fun JSONObject.requireReplyFields(vararg fields: String) {
+        if (has("requestId")) requireFields(*fields, "requestId") else requireFields(*fields)
     }
 
     private fun JsonReader.text(limit: Int, allowEmpty: Boolean = false): String {
@@ -313,8 +365,14 @@ class LanServer(
             when (key) {
                 "op" -> fields.put(key, text(16))
                 "url" -> fields.put(key, text(160))
+                "mediaId" -> fields.put(key, text(64).also { require(MEDIA_ID.matches(it)) })
+                "deviceId", "requestId" -> fields.put(key, text(36).also { require(ID.matches(it)) })
+                "device" -> fields.put(key, text(96))
+                "platform" -> fields.put(key, text(24))
                 "title" -> fields.put(key, text(512, allowEmpty = true))
                 "name", "error" -> fields.put(key, text(512))
+                "thumbnail" -> fields.put(key, number(1).toInt().also { require(it == 1) })
+                "data" -> fields.put(key, text(TORRENT_CHUNK_BYTES / 3 * 4, allowEmpty = true))
                 "id" -> {
                     val id = text(36, allowEmpty = !item)
                     require(id.isEmpty() || ID.matches(id))
@@ -352,18 +410,39 @@ class LanServer(
         when (command.getString("op")) {
             "play", "pause", "stop" -> command.requireFields("op")
             "seek" -> command.requireFields("op", "seconds")
+            "resume" -> command.requireFields("op", "mediaId")
             "load" -> {
-                command.requireFields("op", "url", "title", "live", "offset", "duration")
+                val allowed = mutableListOf("op", "url", "title", "live", "offset", "duration")
+                if (command.has("mediaId")) allowed.add("mediaId")
+                if (command.has("requestId")) allowed.add("requestId")
+                command.requireFields(*allowed.toTypedArray())
                 require(command.getInt("offset") <= 604800)
                 val uri = URI(command.getString("url"))
                 require(uri.scheme == "http" && uri.port in 1..65535)
                 require(uri.host == peer && uri.rawAuthority == "$peer:${uri.port}")
                 require(uri.rawQuery == null && uri.rawFragment == null && VIDEO_PATH.matches(uri.rawPath))
             }
-            "library" -> command.requireFields("op", "name")
-            "libraryError" -> command.requireFields("op", "error")
+            "library" -> if (command.has("deviceId")) {
+                val fields = arrayOf("op", "name", "deviceId", "device", "platform")
+                if (command.has("thumbnail")) command.requireFields(*fields, "thumbnail")
+                else command.requireFields(*fields)
+            } else command.requireFields("op", "name")
+            "thumbnail" -> {
+                command.requireFields("op", "id", "requestId", "data")
+                require(command.getString("id").isNotEmpty())
+            }
+            "libraryError" -> command.requireReplyFields("op", "error")
+            "torrent" -> {
+                command.requireReplyFields("op", "id", "offset", "total", "data")
+                require(command.getString("id").isNotEmpty())
+                val total = command.getInt("total")
+                val offset = command.getInt("offset")
+                require(total in 1..TORRENT_MAX_BYTES && offset < total && offset % TORRENT_CHUNK_BYTES == 0)
+                val bytes = minOf(total - offset, TORRENT_CHUNK_BYTES)
+                require(command.getString("data").length == (bytes + 2) / 3 * 4)
+            }
             "page" -> {
-                command.requireFields("op", "id", "offset", "total", "items")
+                command.requireReplyFields("op", "id", "offset", "total", "items")
                 val remaining = command.getInt("total") - command.getInt("offset")
                 val count = command.getJSONArray("items").length()
                 require(count <= remaining && (count > 0 || remaining == 0))

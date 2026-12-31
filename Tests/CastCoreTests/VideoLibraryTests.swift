@@ -56,6 +56,78 @@ struct VideoLibraryTests {
         await #expect(throws: LibraryError.self) { try await library.page(id: "", offset: 1) }
     }
 
+    @Test func mediaIDMatchesDirectAndSharedVideoAcrossRenamesButChangesOnEdit() async throws {
+        let root = try folder()
+        defer { try? files.removeItem(at: root) }
+        let file = root.appendingPathComponent("一段视频.mp4")
+        try Data([1, 2, 3]).write(to: file)
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000.125)],
+                                ofItemAtPath: file.path)
+        let direct = try VideoServer.mediaID(for: file)
+        #expect(direct.count == 64 && direct.allSatisfy { "0123456789abcdef".contains($0) })
+        let library = try VideoLibrary(root: root)
+        let page = try await library.page(id: "", offset: 0)
+        let id = try #require(page.items.first?.id)
+        let selection = try await library.video(id: id)
+        #expect(try VideoServer.mediaID(for: selection.url, selection: selection) == direct)
+        let renamed = root.appendingPathComponent("renamed.mp4")
+        try files.moveItem(at: file, to: renamed)
+        #expect(try VideoServer.mediaID(for: renamed) == direct)
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000.875)],
+                                ofItemAtPath: renamed.path)
+        #expect(try VideoServer.mediaID(for: renamed) != direct)
+        try Data([1, 2, 3]).write(to: file)
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000.125)],
+                                ofItemAtPath: file.path)
+        #expect(try VideoServer.mediaID(for: file) != direct)
+        #expect(throws: LibraryError.self) { try VideoServer.mediaID(for: selection.url, selection: selection) }
+    }
+
+    @Test func listsOnlyBoundedTorrentFilesWhenRequestedAndSeparatesThemFromVideo() async throws {
+        let root = try folder()
+        defer { try? files.removeItem(at: root) }
+        let meta = Data(repeating: 1, count: VideoLibrary.torrentLimit)
+        let file = root.appendingPathComponent("测试.TORRENT")
+        try meta.write(to: file)
+        try Data().write(to: root.appendingPathComponent("empty.torrent"))
+        try (meta + Data([2])).write(to: root.appendingPathComponent("oversized.torrent"))
+        try Data([3]).write(to: root.appendingPathComponent(".hidden.torrent"))
+        try files.createSymbolicLink(at: root.appendingPathComponent("alias.torrent"), withDestinationURL: file)
+        try Data([4]).write(to: root.appendingPathComponent("video.mp4"))
+        let library = try VideoLibrary(root: root)
+        let legacy = try await library.page(id: "", offset: 0)
+        #expect(legacy.total == 1 && legacy.items.first?.name == "video.mp4")
+        let page = try await library.page(id: "", offset: 0, includeTorrents: true)
+        #expect(page.total == 2)
+        let item = try #require(page.items.first(where: { $0.name == "测试.TORRENT" }))
+        #expect(!item.folder && item.size == meta.count)
+        #expect(try await library.torrent(id: item.id) == meta)
+        await #expect(throws: LibraryError.self) { try await library.video(id: item.id) }
+        let videoID = try #require(legacy.items.first?.id)
+        for id in ["", "../测试.TORRENT", file.path, UUID().uuidString, videoID] {
+            await #expect(throws: LibraryError.self) { try await library.torrent(id: id) }
+        }
+        let current = try await library.page(id: "", offset: 0)
+        #expect(current == legacy)
+    }
+
+    @Test func rejectsTorrentReplacedAfterBrowsing() async throws {
+        let root = try folder()
+        defer { try? files.removeItem(at: root) }
+        let file = root.appendingPathComponent("test.torrent")
+        let original = root.appendingPathComponent("original.torrent")
+        try Data([1]).write(to: file)
+        let library = try VideoLibrary(root: root)
+        let page = try await library.page(id: "", offset: 0, includeTorrents: true)
+        let id = try #require(page.items.first?.id)
+        try files.moveItem(at: file, to: original)
+        try Data([2]).write(to: file)
+        await #expect(throws: LibraryError.self) { try await library.torrent(id: id) }
+        try files.removeItem(at: file)
+        try files.createSymbolicLink(at: file, withDestinationURL: original)
+        await #expect(throws: LibraryError.self) { try await library.torrent(id: id) }
+    }
+
     @Test func deniesSwappedParentAndReplacedFiles() async throws {
         let root = try folder()
         let extra = try folder()

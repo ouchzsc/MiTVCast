@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text;
 using System.Web.Script.Serialization;
 
 namespace MiTVCast;
@@ -11,7 +12,7 @@ internal sealed class FolderShare : IDisposable
     private Renderer[] available = Array.Empty<Renderer>();
     private CancellationTokenSource? session;
     private VideoLibrary? library;
-    private string? deviceID;
+    private string? receiverID;
     public string? Root => library?.Root;
     public string Address { get; private set; } = "";
     public string Status { get; private set; } = "";
@@ -35,7 +36,7 @@ internal sealed class FolderShare : IDisposable
         var folder = new VideoLibrary(root);
         Stop();
         Address = Endpoint(target);
-        deviceID = target.ReceiverID;
+        receiverID = target.ReceiverID;
         Connect(folder);
     }
 
@@ -50,7 +51,7 @@ internal sealed class FolderShare : IDisposable
             if (!TVMessage.IsID(id) || folder.RootIdentity != saved.Text("identity"))
                 throw new IOException();
             Address = saved.Text("address") ?? throw new IOException();
-            deviceID = id;
+            receiverID = id;
             Connect(folder);
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException or UnauthorizedAccessException)
@@ -62,7 +63,7 @@ internal sealed class FolderShare : IDisposable
 
     private void Remember(VideoLibrary folder, string id, string address)
     {
-        if (deviceID == id && address == Address && File.Exists(settings)) return;
+        if (receiverID == id && address == Address && File.Exists(settings)) return;
         Directory.CreateDirectory(Path.GetDirectoryName(settings)!);
         string temp = settings + ".tmp";
         File.WriteAllText(temp, new JavaScriptSerializer().Serialize(new
@@ -71,18 +72,35 @@ internal sealed class FolderShare : IDisposable
         }));
         if (File.Exists(settings)) File.Replace(temp, settings, null);
         else File.Move(temp, settings);
-        deviceID = id;
+        receiverID = id;
         Address = address;
+    }
+
+    // Keep the computer ID separate from the selected folder and television.
+    // An exclusive handle prevents two app launches from creating different IDs.
+    private string InstallationId()
+    {
+        string path = Path.Combine(Path.GetDirectoryName(settings)!, "device.id");
+        using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var bytes = new byte[36];
+        if (file.Length == bytes.Length && file.Read(bytes, 0, bytes.Length) == bytes.Length &&
+            Guid.TryParseExact(Encoding.ASCII.GetString(bytes), "D", out var saved) && saved != Guid.Empty)
+            return saved.ToString("D");
+
+        string id = Guid.NewGuid().ToString("D");
+        file.SetLength(0);
+        file.Write(Encoding.ASCII.GetBytes(id), 0, id.Length);
+        return id;
     }
 
     private Renderer Target()
     {
         // Prefer the same installation even after a DHCP address change.
-        var found = deviceID == null ? null : available.FirstOrDefault(r =>
-            string.Equals(r.ReceiverID, deviceID, StringComparison.OrdinalIgnoreCase));
+        var found = receiverID == null ? null : available.FirstOrDefault(r =>
+            string.Equals(r.ReceiverID, receiverID, StringComparison.OrdinalIgnoreCase));
         var tv = found ?? available.FirstOrDefault(r => Endpoint(r) == Address)
             ?? ReceiverBrowser.Manual(Address);
-        return deviceID == null ? tv : tv.WithID(deviceID);
+        return receiverID == null ? tv : tv.WithID(receiverID);
     }
 
     private void Connect(VideoLibrary folder)
@@ -114,7 +132,15 @@ internal sealed class FolderShare : IDisposable
                 string id = socket.ReceiverID!;
                 Remember(folder, id, Endpoint(target));
                 var name = TVMessage.Clean(Path.GetFileName(folder.Root), "电脑视频");
-                await socket.SendAsync(new { op = "library", name }, token);
+                var announcement = new Dictionary<string, object> { ["op"] = "library", ["name"] = name };
+                if (socket.SupportsMultipleLibraries)
+                {
+                    announcement["deviceId"] = InstallationId();
+                    announcement["device"] = TVMessage.Clean(Environment.MachineName, "Windows 电脑", 96);
+                    announcement["platform"] = "Windows";
+                    if (socket.SupportsThumbnails) announcement["thumbnail"] = 1;
+                }
+                await socket.SendAsync(announcement, token);
                 token.ThrowIfCancellationRequested();
                 ConnectedReceiver = target.WithID(id);
                 SetStatus("等待电视浏览目录");
@@ -133,48 +159,89 @@ internal sealed class FolderShare : IDisposable
 
     private async Task ServeAsync(ReceiverSocket socket, VideoLibrary folder, Renderer tv, CancellationToken token)
     {
+        using var thumbnails = new ThumbnailRequests(socket, folder, token);
         while (!token.IsCancellationRequested)
         {
             var request = await socket.ReadAsync(token);
             token.ThrowIfCancellationRequested();
             if (request.Operation is "state" or "heartbeat") continue;
             string? id = request.Text("id");
-            object reply;
+            if (request.Operation == "thumbnail" && socket.SupportsThumbnails && id != null && TVMessage.IsID(id)
+                && request.Text("requestId") is string thumbnailId && TVMessage.IsID(thumbnailId))
+            {
+                await thumbnails.RequestAsync(id, thumbnailId);
+                continue;
+            }
+            if (request.Operation is "browse" or "select" or "torrent") thumbnails.Cancel();
+            LibraryPage? listed = null;
+            // A new visit to the same folder or file has a different request ID.
+            string? requestId = socket.SupportsMultipleLibraries && request.Operation is ("browse" or "select" or "torrent")
+                ? request.Text("requestId") : null;
+            if (!TVMessage.IsID(requestId)) requestId = null;
+            Dictionary<string, object> reply;
             try
             {
                 if (request.Operation == "browse" && id != null && (id == "" || TVMessage.IsID(id)) &&
                     request.Number("offset") is int offset)
                 {
-                    var page = await Task.Run(() => folder.Page(id, offset, token), token);
+                    var page = await Task.Run(() => folder.Page(id, offset, token, socket.SupportsTorrents), token);
                     token.ThrowIfCancellationRequested();
                     if (!Online) SetStatus("电视已连接", true);
-                    reply = new
+                    reply = new()
                     {
-                        op = "page", id = page.Id, offset = page.Offset, total = page.Total,
-                        items = page.Items.Select(i => new
+                        ["op"] = "page", ["id"] = page.Id, ["offset"] = page.Offset, ["total"] = page.Total,
+                        ["items"] = page.Items.Select(i => new
                         {
                             id = i.Id, name = TVMessage.Clean(i.Name, "未命名"), folder = i.Folder, size = i.Size
                         }).ToArray()
                     };
+                    listed = page;
+                }
+                else if (request.Operation == "torrent" && socket.SupportsTorrents && id != null && TVMessage.IsID(id))
+                {
+                    await SendTorrentAsync(socket, folder, id, requestId, token);
+                    continue;
                 }
                 else if (request.Operation == "select" && id != null && TVMessage.IsID(id))
                 {
-                    var video = await Task.Run(() => folder.Video(id), token);
+                    if (socket.SupportsMultipleLibraries && requestId == null) throw new IOException();
+                    var video = await Task.Run(() => folder.Video(id, requestId), token);
                     token.ThrowIfCancellationRequested();
                     await play(video, tv, token);
                     continue;
                 }
-                else reply = new { op = "libraryError", error = "无效的项目编号或页码。" };
+                else reply = new() { ["op"] = "libraryError", ["error"] = "无效的项目编号或页码。" };
             }
             catch (Exception ex)
             {
                 token.ThrowIfCancellationRequested();
                 // System exceptions may contain paths. Send only locally defined error strings.
                 string error = ex is PlaybackBusyException ? "电脑正在投屏，请先停止当前播放。" :
-                    "无法打开此项目，请刷新目录或在电脑上检查视频。";
-                reply = new { op = "libraryError", error };
+                    "无法打开此项目，请刷新目录或在电脑上检查文件。";
+                reply = new() { ["op"] = "libraryError", ["error"] = error };
             }
+            if (requestId != null) reply["requestId"] = requestId;
             await socket.SendAsync(reply, token);
+            if (listed != null && socket.SupportsThumbnails) thumbnails.SetPage(listed);
+        }
+    }
+
+    private static async Task SendTorrentAsync(ReceiverSocket socket, VideoLibrary folder, string id, string? requestId,
+        CancellationToken token)
+    {
+        // Offsets count raw bytes. Base64 expands each full chunk to 32 KiB before JSON framing.
+        const int chunk = 24 * 1024;
+        byte[] metadata = await Task.Run(() => folder.ReadTorrent(id, token), token).ConfigureAwait(false);
+        for (int offset = 0; offset < metadata.Length; offset += chunk)
+        {
+            token.ThrowIfCancellationRequested();
+            string data = Convert.ToBase64String(metadata, offset, Math.Min(chunk, metadata.Length - offset));
+            var reply = new Dictionary<string, object>
+            {
+                ["op"] = "torrent", ["id"] = id, ["offset"] = offset, ["total"] = metadata.Length, ["data"] = data
+            };
+            if (requestId != null) reply["requestId"] = requestId;
+            await socket.SendAsync(reply, token).ConfigureAwait(false);
         }
     }
 
@@ -182,7 +249,7 @@ internal sealed class FolderShare : IDisposable
     {
         Dispose();
         library = null;
-        deviceID = null;
+        receiverID = null;
         ConnectedReceiver = null;
         Address = "";
         SetStatus("");

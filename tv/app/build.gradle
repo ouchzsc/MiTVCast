@@ -5,12 +5,15 @@ plugins {
 android {
     namespace 'local.mitvcast.tv'
     compileSdk 36
+    ndkVersion '28.2.13676358'
+    sourceSets.main.jniLibs.srcDir(layout.buildDirectory.dir('generated/torrent'))
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/torrentNotices'))
     defaultConfig {
         applicationId 'local.mitvcast.tv'
         minSdk 23
         targetSdk 35
-        versionCode 2
-        versionName '1.1'
+        versionCode 7
+        versionName '1.6'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -18,7 +21,73 @@ android {
     }
     kotlinOptions { jvmTarget = '17' }
 }
+
+// The native reader is built from the pinned Go module, for both kinds of ARM TV.
+def host = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+def platform = host.contains('mac') ? 'darwin' : host.contains('windows') ? 'windows' : 'linux'
+def toolchain = new File(android.sdkDirectory,
+        "ndk/${android.ndkVersion}/toolchains/llvm/prebuilt/${platform}-x86_64/bin")
+def compiler = new File(toolchain, platform == 'windows' ? 'clang.exe' : 'clang')
+def engine = rootProject.file('engine')
+def go = providers.environmentVariable('MITVCAST_GO').getOrElse('go')
+def tags = '-tags=nosqlite,noboltdb,nowebtorrent,purego_utp'
+def sources = fileTree(engine) { include '*.go', 'go.mod', 'go.sum'; exclude '*_test.go' }
+['arm64-v8a': ['arm64', 'aarch64-linux-android'], 'armeabi-v7a': ['arm', 'armv7a-linux-androideabi']].each { abi, target ->
+    def output = layout.buildDirectory.file("generated/torrent/${abi}/libmitorrent.so")
+    def buildNative = tasks.register("buildTorrent${target[0].capitalize()}", Exec) {
+        inputs.files(sources)
+        inputs.property('ndk', android.ndkVersion)
+        outputs.file(output)
+        workingDir engine
+        environment 'CGO_ENABLED', '1'
+        environment 'GOOS', 'android'
+        environment 'GOARCH', target[0]
+        if (target[0] == 'arm') environment 'GOARM', '7'
+        environment 'CC', "\"${compiler.absolutePath}\" --target=${target[1]}23"
+        commandLine go, 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
+                tags, '-ldflags=-s -w',
+                '-buildmode=c-shared', '-o', output.get().asFile.absolutePath, '.'
+        doFirst {
+            if (!compiler.isFile()) throw new GradleException("Install Android NDK ${android.ndkVersion}")
+            output.get().asFile.parentFile.mkdirs()
+        }
+    }
+    tasks.named('preBuild').configure { dependsOn buildNative }
+}
+
+// Package notices from the exact modules linked into the Android reader.
+def notices = tasks.register('torrentNotices', Exec) {
+    def output = layout.buildDirectory.file('generated/torrentNotices/GO-NOTICES.txt')
+    inputs.files(sources)
+    outputs.file(output)
+    workingDir engine
+    environment 'CGO_ENABLED', '1'
+    environment 'GOOS', 'android'
+    environment 'GOARCH', 'arm64'
+    environment 'CC', "\"${compiler.absolutePath}\" --target=aarch64-linux-android23"
+    def modules = new ByteArrayOutputStream()
+    standardOutput = modules
+    commandLine go, 'list', '-deps', '-mod=readonly', tags, '-f',
+            '{{if eq .ImportPath "runtime"}}Go|{{.Root}}{{else}}{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}}|{{.Dir}}{{end}}{{end}}{{end}}', '.'
+    doLast {
+        def file = output.get().asFile
+        file.parentFile.mkdirs()
+        file.withWriter('UTF-8') { out ->
+            out.println('Go runtime source: https://go.dev/dl/')
+            out.println('Module sources are available at the versioned links below or with go mod download module@version.')
+            modules.toString('UTF-8').readLines().findAll { it }.unique().sort().each { line ->
+                def (name, dir) = line.split('\\|', 2)
+                out.println('\n' + (name == 'Go' ? name : 'https://pkg.go.dev/' + name))
+                new File(dir).listFiles().findAll { it.isFile() && it.name ==~ /(?i)(licen[cs]e|copying|notice).*/ }
+                        .sort { it.name }.each { out.println(it.getText('UTF-8')) }
+            }
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn notices }
+
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
     implementation 'androidx.media3:media3-exoplayer:1.4.1'
     implementation 'androidx.media3:media3-datasource-okhttp:1.4.1'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'

@@ -15,6 +15,14 @@ internal sealed class SocketTV : IDisposable
     private readonly List<Connection> connections = new();
     public string ID { get; } = Guid.NewGuid().ToString("D");
     public Renderer Target { get; }
+    public string ResumeGreeting => new JavaScriptSerializer().Serialize(new
+    {
+        op = "hello", version = 1, receiverID = ID, library = 1, resume = 1
+    });
+    public string MultiGreeting => new JavaScriptSerializer().Serialize(new
+    {
+        op = "hello", version = 1, receiverID = ID, library = 1, libraries = 1, torrent = 1, resume = 1
+    });
 
     public SocketTV()
     {

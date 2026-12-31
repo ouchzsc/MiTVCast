@@ -24,6 +24,18 @@ internal static class SharingTests
 
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
+    private static async Task<string> DeviceIdAsync(SocketTV.Connection channel, string folder)
+    {
+        string json = await channel.ReadAsync();
+        var hello = new TVMessage(json);
+        string? device = hello.Text("device");
+        if (hello.Operation != "library" || hello.Text("name") != folder || hello.Text("platform") != "Windows" ||
+            !TVMessage.IsID(hello.Text("deviceId")) || device == null || device.Length is < 1 or > 96 ||
+            device.Any(char.IsControl) || new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json).Count != 5)
+            throw new Exception("Invalid multi-device announcement");
+        return hello.Text("deviceId")!;
+    }
+
     private static async Task<string> BrowseAsync(SocketTV.Connection channel, string folder, string name, bool directory)
     {
         await channel.SendAsync(new { op = "browse", id = folder, offset = 0 });
@@ -40,8 +52,96 @@ internal static class SharingTests
         return (string)item["id"];
     }
 
+    private static async Task TestTorrentAsync(string folder, Action<bool, string> check)
+    {
+        using var tv = new SocketTV();
+        string directory = Path.Combine(folder, "torrent-test-" + Guid.NewGuid().ToString("N"));
+        string root = Path.Combine(directory, "shared");
+        string settings = Path.Combine(directory, "test.json");
+        bool played = false;
+        using var share = new FolderShare(settings, (_, _, _) => { played = true; return Task.CompletedTask; });
+        share.Update(new[] { tv.Target });
+        Directory.CreateDirectory(root);
+        try
+        {
+            const string name = "样片.torrent";
+            const int chunk = 24576;
+            var bytes = new byte[chunk * 2 + 1];
+            new Random(42).NextBytes(bytes);
+            File.WriteAllBytes(Path.Combine(root, name), bytes);
+            var accept = tv.AcceptAsync();
+            share.Start(root, tv.Target);
+            using var legacy = await accept;
+            await legacy.ReadAsync();
+            await legacy.SendAsync(new { op = "browse", id = "", offset = 0 });
+            var page = new TVMessage(await legacy.ReadAsync());
+            check(page.Operation == "page" && page.Number("total") == 0, "old TVs see no torrents");
+            share.Stop();
+
+            string torrentGreeting = new JavaScriptSerializer().Serialize(new
+            {
+                op = "hello", version = 1, receiverID = tv.ID, library = 1, torrent = 1
+            });
+            foreach (bool multiple in new[] { false, true })
+            {
+                accept = tv.AcceptAsync(multiple ? tv.MultiGreeting : torrentGreeting);
+                share.Start(root, tv.Target);
+                using var channel = await accept;
+                await channel.ReadAsync();
+                var id = await BrowseAsync(channel, "", name, false);
+                foreach (var correlation in new[] { Guid.NewGuid().ToString("D"), "bad" })
+                {
+                    string? expected = multiple && TVMessage.IsID(correlation) ? correlation : null;
+                    int extra = expected == null ? 0 : 1;
+                    async Task<TVMessage> Reply(string op, int fields)
+                    {
+                        string json = await channel.ReadAsync();
+                        var message = new TVMessage(json);
+                        check(message.Operation == op && message.Text("requestId") == expected &&
+                            new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json).Count == fields + extra,
+                            "correlate only supported requests with valid IDs for " + op);
+                        return message;
+                    }
+                    await channel.SendAsync(new { op = "browse", id = "", offset = 0, requestId = correlation });
+                    await Reply("page", 5);
+                    foreach (string op in new[] { "browse", "select", "torrent" })
+                    {
+                        string invalid = op == "select" ? id : "../bad";
+                        await channel.SendAsync(new { op, id = invalid, offset = 0, requestId = correlation });
+                        var error = await Reply("libraryError", 2);
+                        check(!played && error.Text("error") != null && error.Text("id") == null,
+                            "library errors reveal no paths and torrent cannot start a local cast");
+                    }
+                    await channel.SendAsync(new { op = "torrent", id, requestId = correlation });
+                    using var received = new MemoryStream();
+                    for (int offset = 0; offset < bytes.Length; offset += chunk)
+                    {
+                        var part = await Reply("torrent", 5);
+                        var data = Convert.FromBase64String(part.Text("data")!);
+                        check(part.Text("id") == id && part.Number("offset") == offset &&
+                            part.Number("total") == bytes.Length && data.Length == Math.Min(chunk, bytes.Length - offset),
+                            "torrent chunk uses raw byte offsets and bounded payloads");
+                        received.Write(data, 0, data.Length);
+                    }
+                    check(received.ToArray().SequenceEqual(bytes) && await BrowseAsync(channel, "", name, false) == id,
+                        "complete binary metadata transfer leaves browsing available");
+                }
+                share.Stop();
+            }
+        }
+        finally
+        {
+            share.Stop();
+            Directory.Delete(directory, true);
+        }
+    }
+
     public static async Task RunAsync(string folder, string movie, Renderer dlna, bool audio, Action<bool, string> check)
     {
+        string prefix = new string('a', 95);
+        check(TVMessage.Clean(prefix + "📺", "", 96) == prefix &&
+            !TVMessage.Clean("PC\t01", "", 96).Any(char.IsControl), "device names fit 96 UTF-16 units without splitting characters");
+        await TestTorrentAsync(folder, check);
         using var tv = new SocketTV();
         var both = Renderer.Ordered(new[] { dlna, tv.Target });
         check(Renderer.Preferred(both, null) == tv.Target && Renderer.Preferred(both, dlna) == tv.Target &&
@@ -53,6 +153,7 @@ internal static class SharingTests
         string series = Path.Combine(root, "剧集");
         string file = Path.Combine(series, "选片.mp4");
         string settings = Path.Combine(directory, "share.json");
+        string deviceFile = Path.Combine(directory, "device.id");
         Directory.CreateDirectory(series);
         File.Copy(movie, file);
         var discovered = both;
@@ -71,8 +172,10 @@ internal static class SharingTests
             var accept = tv.AcceptAsync();
             window.Sharing.Start(root, tv.Target);
             using var channel = await accept;
-            var hello = new TVMessage(await channel.ReadAsync());
-            check(hello.Operation == "library" && hello.Text("name") == "电视共享" && File.Exists(settings),
+            string legacy = await channel.ReadAsync();
+            var hello = new TVMessage(legacy);
+            check(hello.Operation == "library" && hello.Text("name") == "电视共享" && File.Exists(settings) &&
+                !File.Exists(deviceFile) && new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(legacy).Count == 2,
                 "library announces only folder name after checking receiver");
             await channel.SendAsync(new { op = "state", state = "STOPPED" });
             foreach (var request in new object[] {
@@ -95,12 +198,21 @@ internal static class SharingTests
             Click(window.RefreshButton);
 
             // A second connection carries playback, leaving the directory socket usable.
-            await channel.SendAsync(new { op = "select", id = item });
-            using var player = await tv.AcceptAsync();
+            await channel.SendAsync(new { op = "select", id = item, requestId = Guid.NewGuid().ToString("D") });
+            using var player = await tv.AcceptAsync(tv.MultiGreeting);
+            string mediaId;
+            using (var source = VideoServer.Open(file)) mediaId = LibraryEntry.MediaId(source);
+            if (audio)
+            {
+                var query = new TVMessage(await player.ReadAsync());
+                check(query.Operation == "resume" && query.Text("mediaId") == mediaId,
+                    "shared live video requests the direct file's resume position");
+                await player.SendAsync(new { op = "resume", mediaId, seconds = 0 });
+            }
             var load = new TVMessage(await player.ReadAsync());
             var url = load.Text("url")!;
-            check(load.Operation == "load" && load.Text("title") == "选片" && url.EndsWith(audio ? ".ts" : ".mp4"),
-                "remote selection starts independent playback using audio detection");
+            check(load.Operation == "load" && load.Text("title") == "选片" && load.Text("mediaId") == mediaId && load.Text("requestId") == null &&
+                url.EndsWith(audio ? ".ts" : ".mp4"), "shared and direct playback use the same media ID");
             using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
             using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
             var data = new byte[188];
@@ -116,25 +228,49 @@ internal static class SharingTests
             await WaitAsync(() => window.CastButton.IsEnabled);
             check(await BrowseAsync(channel, sub, "选片.mp4", false) == item, "TV back returns to the same directory");
             channel.Dispose();
-            using var reconnected = await tv.AcceptAsync();
-            check(new TVMessage(await reconnected.ReadAsync()).Operation == "library", "share reconnects after TV app reopens");
+            using var reconnected = await tv.AcceptAsync(tv.MultiGreeting);
+            var deviceId = await DeviceIdAsync(reconnected, "电视共享");
+            check(deviceId != tv.ID && File.ReadAllText(deviceFile) == deviceId,
+                "multi-library reconnect announces a separate, persistent computer ID");
 
             window.Close();
             window = Window();
-            var restored = tv.AcceptAsync();
+            var restored = tv.AcceptAsync(tv.MultiGreeting);
             window.Show();
             using var second = await restored;
-            check(new TVMessage(await second.ReadAsync()).Operation == "library", "verified share restores after Windows app restart");
+            check(await DeviceIdAsync(second, "电视共享") == deviceId, "verified share restores computer identity across app restarts");
             var newSub = await BrowseAsync(second, "", "剧集", true);
             var nextItem = await BrowseAsync(second, newSub, "选片.mp4", false);
-            await second.SendAsync(new { op = "select", id = nextItem });
-            using var secondPlayer = await tv.AcceptAsync();
-            await secondPlayer.ReadAsync();
+            foreach (var invalid in new object[] { new { op = "select", id = nextItem },
+                new { op = "select", id = nextItem, requestId = "invalid" } })
+            {
+                await second.SendAsync(invalid);
+                check(new TVMessage(await second.ReadAsync()).Operation == "libraryError", "reject missing or invalid selection UUID");
+            }
+            string requestId = Guid.NewGuid().ToString("D");
+            await second.SendAsync(new { op = "select", id = nextItem, requestId });
+            using var secondPlayer = await tv.AcceptAsync(tv.MultiGreeting);
+            if (audio)
+            {
+                var query = new TVMessage(await secondPlayer.ReadAsync());
+                check(query.Operation == "resume" && query.Text("requestId") == null, "resume query omits selection UUID");
+                await secondPlayer.SendAsync(new { op = "resume", mediaId, seconds = 0 });
+            }
+            var selected = new TVMessage(await secondPlayer.ReadAsync());
+            check(selected.Operation == "load" && selected.Text("requestId") == requestId && selected.Text("mediaId") == mediaId,
+                "selection UUID crosses from library to initial player load");
             await WaitAsync(() => window.EndSharing.IsEnabled);
             Click(window.EndSharing);
             check(new TVMessage(await secondPlayer.ReadAsync()).Operation == "stop", "stopping sharing stops directory playback");
             await WaitAsync(() => window.Sharing.Root == null && window.FileTitle.Text == "局域网直传");
             check(!File.Exists(settings) && await ClosedAsync(second), "stop closes library socket and forgets destination");
+
+            var changed = tv.AcceptAsync(tv.MultiGreeting);
+            window.Sharing.Start(series, tv.Target);
+            using var different = await changed;
+            check(await DeviceIdAsync(different, "剧集") == deviceId, "change of shared folder preserves computer ID");
+            await BrowseAsync(different, "", "选片.mp4", false);
+            window.Sharing.Stop();
 
             var mismatch = tv.AcceptAsync(new JavaScriptSerializer().Serialize(new
             {
@@ -150,6 +286,7 @@ internal static class SharingTests
             if (window.IsLoaded) window.Close();
             File.Delete(file);
             File.Delete(settings);
+            File.Delete(deviceFile);
             Directory.Delete(series);
             Directory.Delete(root);
             Directory.Delete(directory);

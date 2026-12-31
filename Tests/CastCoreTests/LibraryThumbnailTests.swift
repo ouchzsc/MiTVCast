@@ -1,0 +1,145 @@
+import Darwin
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import CastCore
+
+struct LibraryThumbnailTests {
+    private let fm = FileManager.default
+    private static let ffmpeg = ProcessInfo.processInfo.environment["MITVCAST_FFMPEG"].map(URL.init(fileURLWithPath:))
+        ?? AACStream.executable
+
+    private func folder() throws -> URL {
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        return dir
+    }
+
+    private func image(_ type: UTType) throws -> Data {
+        let context = try #require(CGContext(data: nil, width: 1200, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(red: 0.8, green: 0.7, blue: 0.3, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 1200, height: 800))
+        let data = NSMutableData()
+        let writer = try #require(CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil))
+        let exif = [kCGImagePropertyExifDictionary: [kCGImagePropertyExifUserComment: "private-comment"]]
+        CGImageDestinationAddImage(writer, try #require(context.makeImage()), exif as CFDictionary)
+        try #require(CGImageDestinationFinalize(writer))
+        return data as Data
+    }
+
+    private func checkJPEG(_ data: Data?) throws {
+        let bytes = try #require(data)
+        #expect(bytes.count <= 24 * 1024)
+        let source = try #require(CGImageSourceCreateWithData(bytes as CFData, nil))
+        #expect(CGImageSourceGetType(source) as String? == UTType.jpeg.identifier)
+        let pixels = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect((1...400).contains(pixels.width) && (1...240).contains(pixels.height))
+        let props = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        #expect(!String(describing: props).contains("private-comment"))
+        #expect(props[kCGImagePropertyGPSDictionary] == nil)
+    }
+
+    @Test(arguments: ["jpg", "jpeg", "png"])
+    func reencodesSameNamedCoversWithoutMetadata(ext: String) async throws {
+        let root = try folder()
+        defer { try? fm.removeItem(at: root) }
+        let original = try image(ext == "png" ? .png : .jpeg)
+        try original.write(to: root.appendingPathComponent("旅行.2026.\(ext)"))
+        for ext in ["mp4", "torrent"] {
+            try Data([1]).write(to: root.appendingPathComponent("旅行.2026.\(ext)"))
+        }
+        let library = try VideoLibrary(root: root)
+        let page = try await library.page(id: "", offset: 0, includeTorrents: true)
+        #expect(page.items.count == 2)
+        for item in page.items {
+            let jpeg = await library.thumbnail(id: item.id, executable: nil)
+            try checkJPEG(jpeg)
+            #expect(jpeg != original)
+        }
+    }
+
+    @Test func refusesHiddenLinkedUnrelatedAndSwappedCoversAndMedia() async throws {
+        let root = try folder()
+        let other = try folder()
+        defer { try? fm.removeItem(at: root); try? fm.removeItem(at: other) }
+        let file = root.appendingPathComponent("movie.torrent")
+        let cover = root.appendingPathComponent("movie.jpg")
+        let outside = other.appendingPathComponent("movie.jpg")
+        let bytes = try image(.jpeg)
+        try Data([1]).write(to: file)
+        try bytes.write(to: outside)
+        try bytes.write(to: root.appendingPathComponent("poster.jpg"))
+        try bytes.write(to: root.appendingPathComponent(".movie.jpg"))
+        try bytes.write(to: root.appendingPathComponent("movie.torrent.jpg"))
+        let library = try VideoLibrary(root: root)
+        let page = try await library.page(id: "", offset: 0, includeTorrents: true)
+        let id = try #require(page.items.first?.id)
+        #expect(await library.thumbnail(id: id) == nil)
+        try fm.createSymbolicLink(at: cover, withDestinationURL: outside)
+        #expect(await library.thumbnail(id: id) == nil)
+        try fm.removeItem(at: cover)
+        try fm.linkItem(at: outside, to: cover)
+        #expect(await library.thumbnail(id: id) == nil)
+        try fm.removeItem(at: cover)
+        try bytes.write(to: cover)
+        try #require(chflags(cover.path, UInt32(UF_HIDDEN)) == 0)
+        #expect(await library.thumbnail(id: id) == nil)
+        try #require(chflags(cover.path, 0) == 0)
+        try checkJPEG(await library.thumbnail(id: id))
+        try fm.moveItem(at: file, to: root.appendingPathComponent("moved.torrent"))
+        try Data([2]).write(to: file)
+        #expect(await library.thumbnail(id: id) == nil)
+    }
+
+    @Test func validatesCurrentPageAndAllDirectoryComponents() async throws {
+        let root = try folder()
+        defer { try? fm.removeItem(at: root) }
+        let dir = root.appendingPathComponent("episodes")
+        let moved = root.appendingPathComponent("moved")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        try image(.png).write(to: dir.appendingPathComponent("v0.png"))
+        for i in 0...32 { try Data([1]).write(to: dir.appendingPathComponent("v\(i).mp4")) }
+        let library = try VideoLibrary(root: root)
+        let first = try await library.page(id: "", offset: 0)
+        let parentID = try #require(first.items.first?.id)
+        #expect(await library.thumbnail(id: parentID) == nil)
+        let page = try await library.page(id: parentID, offset: 0)
+        let id = try #require(page.items.first?.id)
+        try checkJPEG(await library.thumbnail(id: id, executable: nil))
+        _ = try await library.page(id: parentID, offset: 32)
+        #expect(await library.thumbnail(id: id) == nil)
+        _ = try await library.page(id: parentID, offset: 0)
+        try fm.moveItem(at: dir, to: moved)
+        try fm.createSymbolicLink(at: dir, withDestinationURL: moved)
+        #expect(await library.thumbnail(id: id) == nil)
+    }
+
+    @Test(.enabled(if: LibraryThumbnailTests.ffmpeg != nil), arguments: ["mp4", "mkv"])
+    func generatesVideoFrameFromPinnedDescriptorOnly(ext: String) async throws {
+        let root = try folder()
+        defer { try? fm.removeItem(at: root) }
+        let file = root.appendingPathComponent("test.\(ext)")
+        let tool = try #require(Self.ffmpeg)
+        let job = Process()
+        job.executableURL = tool
+        job.arguments = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=640x360:r=5:d=2",
+                         "-c:v", "mpeg4", "-threads", "1", file.path]
+        try job.run()
+        job.waitUntilExit()
+        try #require(job.terminationStatus == 0)
+        // Even a video disguised as a torrent must never be decoded as a movie.
+        try fm.copyItem(at: file, to: root.appendingPathComponent("seed.torrent"))
+        let library = try VideoLibrary(root: root)
+        let page = try await library.page(id: "", offset: 0, includeTorrents: true)
+        let id = try #require(page.items.first { $0.name == file.lastPathComponent }?.id)
+        let seed = try #require(page.items.first { $0.name == "seed.torrent" }?.id)
+        #expect(await library.thumbnail(id: seed, executable: tool) == nil)
+        try checkJPEG(await library.thumbnail(id: id, executable: tool))
+        try image(.jpeg).write(to: root.appendingPathComponent("test.jpg"))
+        try checkJPEG(await library.thumbnail(id: id, executable: nil))
+        try Data([4, 5, 6]).write(to: file)
+        #expect(await library.thumbnail(id: id, executable: tool) == nil)
+    }
+}

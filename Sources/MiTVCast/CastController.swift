@@ -215,10 +215,10 @@ final class CastController {
     func cast() async {
         guard canCast, let file = movie, let tv = selected else { return }
         librarySelection = nil
-        await begin(file, on: tv, at: 0)
+        await begin(file, on: tv)
     }
 
-    func playFromLibrary(_ video: LibraryVideo, on tv: Renderer) async throws {
+    func playFromLibrary(_ video: LibraryVideo, on tv: Renderer, requestID: String? = nil) async throws {
         // The remote may return to the list and select again before the next poll.
         if active, !busy, let client, (try? client.snapshot().state) == "STOPPED" { finish() }
         guard !active, !busy else { throw LibraryError.busy }
@@ -235,7 +235,7 @@ final class CastController {
             throw LibraryError.busy
         }
         selected = tv
-        await begin(video.url, on: tv, at: 0)
+        await begin(video.url, on: tv, requestID: requestID)
         if !active { throw LibraryError.playback }
     }
 
@@ -247,7 +247,7 @@ final class CastController {
         }
     }
 
-    private func begin(_ file: URL, on tv: Renderer, at offset: Int) async {
+    private func begin(_ file: URL, on tv: Renderer, at seek: Int? = nil, requestID: String? = nil) async {
         pollTask?.cancel()
         revision += 1
         active = true
@@ -256,13 +256,23 @@ final class CastController {
         busy = true
         note = nil
         warning = nil
-        elapsed = offset
+        elapsed = seek ?? 0
         estimatedTime = false
-        clock = StreamClock(offset: offset)
         received = 0
         duration = originalDuration
         let remote = Transport(tv)
         do {
+            if tv.isReceiver, client == nil {
+                let id = try VideoServer.mediaID(for: file, selection: librarySelection)
+                client = ReceiverClient(tv, mediaID: id)
+            }
+            var offset = seek ?? 0
+            if compatibleAudio, let client {
+                offset = try await client.liveOffset(seek: seek)
+                if seek == nil && duration > 0 && offset >= duration { offset = 0 }
+            }
+            elapsed = offset
+            clock = StreamClock(offset: offset)
             let url: URL
             let title = file.deletingPathExtension().lastPathComponent
             if compatibleAudio {
@@ -274,11 +284,9 @@ final class CastController {
                 url = try await server.start(file: file, localIP: tv.localIP, tvIP: tv.ip, selection: librarySelection)
             }
             let remaining = max(0, duration - offset)
-            if tv.isReceiver {
-                let receiver = client ?? ReceiverClient(tv)
-                client = receiver
+            if let receiver = client {
                 try await receiver.cast(url: url, title: title, duration: remaining,
-                                        live: compatibleAudio, offset: offset)
+                                        live: compatibleAudio, offset: offset, requestID: requestID)
             } else if compatibleAudio {
                 try await remote.castStream(url: url, title: title, duration: remaining)
             } else {

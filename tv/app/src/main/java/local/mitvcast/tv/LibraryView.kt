@@ -14,59 +14,82 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.view.KeyEvent
 import android.view.View
+import local.mitvcast.tv.LibraryLayout.PAGE
 import org.json.JSONObject
 import java.util.Locale
 
 /** Remote-driven browser. Only the current batch and a breadcrumb per ancestor live on TV. */
 internal class LibraryView(
     context: Context,
+    private val source: LibrarySource,
+    initialGrid: Boolean,
+    private val thumbnails: LibraryThumbnails,
+    private val changeLayout: () -> Unit,
     private val browse: (String, Int) -> Unit,
-    private val select: (String) -> Unit
+    private val select: (String) -> Unit,
+    private val cancelSelect: () -> Unit,
+    private val openTorrent: (String, String) -> Unit,
+    private val switchDevice: () -> Unit,
+    private val statusChanged: () -> Unit
 ) : View(context) {
     private companion object {
         const val BATCH = 32
-        const val ROWS = 8
     }
     private data class Directory(val id: String, val name: String, var index: Int = 0)
-    private data class Entry(val id: String, val name: String, val folder: Boolean, val size: Long)
+    private data class Entry(val id: String, val name: String, val folder: Boolean, val size: Long) {
+        val torrent get() = !folder && name.endsWith(".torrent", ignoreCase = true)
+    }
     private enum class Request { BROWSE, PLAY }
+    private enum class Action { VIEW, SWITCH, REFRESH }
 
-    private val path = mutableListOf<Directory>()
+    private val path = mutableListOf(Directory("", source.root.ifBlank { "共享目录" }))
     private val directory get() = path.last()
     private var entries = emptyList<Entry>()
     private var offset = 0
     private var total = 0
-    private var refreshFocused = false
+    private var action: Action? = null
+    var grid = initialGrid
+        set(value) {
+            field = value
+            action = if (entries.isEmpty()) Action.REFRESH else null
+            update()
+        }
+    private val viewLabel get() = if (grid) "切换列表" else "切换网格"
+    var multiple = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value && action == Action.SWITCH) action = Action.VIEW
+            update()
+        }
     private var request: Request? = null
     private var error = ""
     private val selected get() = entries.getOrNull(directory.index - offset)
-    val connected get() = path.isNotEmpty()
-    var opened = false
-        private set
+    val status: String get() = when {
+        error.isNotEmpty() -> "请进入目录刷新"
+        request == Request.BROWSE -> "正在读取…"
+        path.size > 1 -> "继续浏览 · " + directory.name
+        else -> "共 $total 项"
+    }
 
     private val timeout = Runnable {
         fail(if (request == Request.PLAY) "电脑暂未开始播放，请检查电脑后重试"
             else "目录读取超时，请检查电脑的连接后刷新")
     }
 
-    fun reset() {
-        finishRequest()
-        path.clear()
-        entries = emptyList()
-        total = 0
-        opened = false
-        contentDescription = null
+    fun start() = fetch()
+
+    fun imageIds(): List<String> {
+        if (request != null || entries.isEmpty() || !source.thumbnails) return emptyList()
+        val first = LibraryLayout.start(directory.index) - offset
+        val visible = if (grid) entries.drop(first.coerceAtLeast(0)).take(PAGE) else emptyList()
+        return (listOfNotNull(selected) + visible).filterNot { it.folder }.map { it.id }.distinct()
     }
+
+    fun dispose() = finishRequest()
 
     fun receive(message: JSONObject) {
         when (message.optString("op")) {
-            "offline" -> reset()
-            "library" -> {
-                reset()
-                path.add(Directory("", message.optString("name").ifBlank { "共享目录" }))
-                opened = true
-                fetch()
-            }
             "page" -> receivePage(message)
             "libraryError" -> if (request != null) {
                 fail(message.optString("error").ifBlank { "电脑暂时无法响应，请重试" })
@@ -74,12 +97,16 @@ internal class LibraryView(
         }
     }
 
-    fun playbackStarted() {
-        if (request == Request.PLAY) finishRequest()
+    fun cancelPlaybackRequest() {
+        if (request == Request.PLAY) {
+            finishRequest()
+            update()
+        }
     }
 
     private fun finishRequest() {
         removeCallbacks(timeout)
+        if (request == Request.PLAY) cancelSelect()
         request = null
         error = ""
     }
@@ -87,13 +114,13 @@ internal class LibraryView(
     private fun fail(reason: String) {
         finishRequest()
         error = reason
-        if (entries.isEmpty()) refreshFocused = true
+        if (entries.isEmpty()) action = Action.REFRESH
         update()
     }
 
     private fun fetch() {
         finishRequest()
-        refreshFocused = false
+        action = null
         entries = emptyList()
         total = 0
         offset = directory.index / BATCH * BATCH
@@ -121,24 +148,35 @@ internal class LibraryView(
                 item.optLong("size", 0))
         }
         finishRequest()
-        refreshFocused = entries.isEmpty()
+        action = if (entries.isEmpty()) Action.REFRESH else null
         if (total > 0 && selected == null) return fail("目录已更改，请刷新")
         update()
     }
 
     private fun move(index: Int) {
         if (index !in 0 until total) return
-        refreshFocused = false
+        action = null
         directory.index = index
         if (selected == null) fetch() else update()
     }
 
     private fun activate() {
-        val entry = selected
-        if (refreshFocused || entry == null) return fetch()
+        when (action) {
+            Action.VIEW -> return changeLayout()
+            Action.SWITCH -> {
+                action = if (entries.isEmpty()) Action.REFRESH else null
+                update()
+                return switchDevice()
+            }
+            Action.REFRESH -> return refresh()
+            null -> Unit
+        }
+        val entry = selected ?: return fetch()
         if (entry.folder) {
             path.add(Directory(entry.id, entry.name))
             fetch()
+        } else if (entry.torrent) {
+            openTorrent(entry.id, entry.name)
         } else {
             request = Request.PLAY
             postDelayed(timeout, 20000)
@@ -147,44 +185,58 @@ internal class LibraryView(
         }
     }
 
+    private fun refresh() {
+        thumbnails.clear(source)
+        fetch()
+    }
+
     fun back(): Boolean {
-        if (!opened) return false
-        if (path.size > 1) {
-            path.removeAt(path.lastIndex)
-            fetch()
-        } else {
-            opened = false
-        }
+        cancelPlaybackRequest()
+        if (path.size == 1) return false
+        path.removeAt(path.lastIndex)
+        fetch()
         return true
     }
 
     fun keyDown(key: Int, first: Boolean): Boolean {
-        if (!connected) return false
         val confirm = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER ||
             key == KeyEvent.KEYCODE_NUMPAD_ENTER || key == KeyEvent.KEYCODE_MEDIA_PLAY
-        if (!opened) {
-            if (confirm && first) opened = true
-            return confirm
-        }
         if (key == KeyEvent.KEYCODE_BACK) return false
         if (request != null) return confirm || key in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT
         error = ""
         when {
             confirm -> if (first) activate()
-            key == KeyEvent.KEYCODE_MENU || key == KeyEvent.KEYCODE_REFRESH -> if (first) fetch()
+            key == KeyEvent.KEYCODE_REFRESH -> if (first) refresh()
+            key == KeyEvent.KEYCODE_INFO -> if (first) changeLayout()
+            action != null && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) -> {
+                val actions = Action.entries.filter { it != Action.SWITCH || multiple }
+                val step = if (key == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
+                action = actions[(actions.indexOf(action) + step + actions.size) % actions.size]
+                update()
+            }
             key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN -> {
-                val step = if (key == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
-                val next = directory.index + step
+                val down = key == KeyEvent.KEYCODE_DPAD_DOWN
+                val next = LibraryLayout.vertical(directory.index, total, grid, down)
                 when {
-                    refreshFocused -> move(directory.index)
-                    next in 0 until total -> move(next)
-                    else -> { refreshFocused = true; update() }
+                    action != null -> if (first) move(directory.index)
+                    next != null -> move(next)
+                    else -> {
+                        action = if (down) Action.REFRESH else Action.VIEW
+                        update()
+                    }
                 }
             }
-            key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_PAGE_UP ||
-                key == KeyEvent.KEYCODE_CHANNEL_UP -> move((directory.index / ROWS - 1) * ROWS)
-            key == KeyEvent.KEYCODE_DPAD_RIGHT || key == KeyEvent.KEYCODE_PAGE_DOWN ||
-                key == KeyEvent.KEYCODE_CHANNEL_DOWN -> move((directory.index / ROWS + 1) * ROWS)
+            // On the first page there is no previous page. Let the viewer switch
+            // sources without having to move the selection to the first row.
+            multiple && key == KeyEvent.KEYCODE_DPAD_LEFT && directory.index < PAGE &&
+                (!grid || directory.index % LibraryLayout.COLUMNS == 0) ->
+                if (first) switchDevice()
+            key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT ->
+                move(LibraryLayout.horizontal(directory.index, grid, key == KeyEvent.KEYCODE_DPAD_RIGHT))
+            key == KeyEvent.KEYCODE_PAGE_UP || key == KeyEvent.KEYCODE_CHANNEL_UP ->
+                move(LibraryLayout.start(directory.index) - PAGE)
+            key == KeyEvent.KEYCODE_PAGE_DOWN || key == KeyEvent.KEYCODE_CHANNEL_DOWN ->
+                move(LibraryLayout.start(directory.index) + PAGE)
             else -> return false
         }
         return true
@@ -195,10 +247,13 @@ internal class LibraryView(
             error.isNotEmpty() -> error
             request == Request.BROWSE -> "正在读取目录"
             request == Request.PLAY -> "正在准备播放"
-            refreshFocused -> "刷新目录"
+            action == Action.VIEW -> viewLabel
+            action == Action.SWITCH -> "切换设备"
+            action == Action.REFRESH -> "刷新目录"
             else -> selected?.name
         }
         invalidate()
+        statusChanged()
     }
 
     private val mint = 0xff72f0d2.toInt()
@@ -206,6 +261,7 @@ internal class LibraryView(
     private val secondary = 0xffb6c6dc.toInt()
     private val ink = 0xff0b293c.toInt()
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val cards = LibraryCards()
     private val icon = context.getDrawable(R.drawable.ic_launcher)
     private val background = LinearGradient(0f, 0f, 1200f, 720f, 0xff121e35.toInt(),
         0xff060d1c.toInt(), Shader.TileMode.CLAMP)
@@ -217,7 +273,6 @@ internal class LibraryView(
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (!connected) return
         val scale = minOf(width / 1280f, height / 720f)
         if (scale <= 0f) return
         canvas.save()
@@ -230,17 +285,18 @@ internal class LibraryView(
         text.shader = null
         icon?.apply { setBounds(72, 45, 118, 91); draw(canvas) }
         canvas.label("MiTVCast", 132f, 79f, 30f, white, bold = true)
-        canvas.label("共享目录", 300f, 78f, 26f, mint, bold = true)
-        text.color = if (refreshFocused) mint else 0x18ffffff
-        canvas.drawRoundRect(1039f, 46f, 1204f, 92f, 23f, 23f, text)
-        canvas.label("刷新目录", 1077f, 77f, 22f, if (refreshFocused) ink else white, bold = true)
+        canvas.label(if (source.supportsRequests || multiple) source.device else "共享目录",
+            300f, 78f, 26f, mint, if (multiple) 356f else 520f, bold = true)
+        drawAction(canvas, if (multiple) 692f else 868f, Action.VIEW, viewLabel)
+        if (multiple) drawAction(canvas, 868f, Action.SWITCH, "切换设备")
+        drawAction(canvas, 1044f, Action.REFRESH, "刷新目录")
         val crumbs = path.joinToString("   ›   ") { it.name }
-        canvas.label(crumbs, 76f, 145f, 25f, white, 850f, startEllipsis = true)
+        canvas.label(crumbs, 76f, 132f, 24f, white, 835f, startEllipsis = true)
         if (total > 0) {
-            val number = directory.index / ROWS + 1
-            val pages = (total - 1) / ROWS + 1
+            val number = directory.index / PAGE + 1
+            val pages = (total - 1) / PAGE + 1
             canvas.label("共 " + total + " 项     " + number + " / " + pages + " 页",
-                1204f, 144f, 21f, secondary, right = true)
+                1204f, 132f, 20f, secondary, right = true)
         }
         if (entries.isEmpty()) {
             val empty = when {
@@ -252,13 +308,21 @@ internal class LibraryView(
             if (request == null) canvas.label("按确定键刷新，或按返回键离开", 640f, 419f, 23f,
                 secondary, center = true)
         } else {
-            val start = directory.index / ROWS * ROWS
-            for (row in 0 until ROWS) {
+            val start = LibraryLayout.start(directory.index)
+            for (row in 0 until PAGE) {
                 val index = start + row
                 val item = entries.getOrNull(index - offset) ?: break
-                drawRow(canvas, item, 173f + 54 * row, !refreshFocused && index == directory.index)
+                val active = action == null && index == directory.index
+                if (grid) cards.draw(canvas, row, item.name, item.folder, item.torrent, extension(item),
+                    thumbnails.image(source, item.id), active)
+                else drawRow(canvas, item, 173f + 54 * row, active)
             }
-            selected?.let { drawDetails(canvas, it) }
+            selected?.let {
+                if (grid) {
+                    canvas.label(it.name, 76f, 595f, 23f, white, 842f, bold = true)
+                    canvas.label(info(it), 1204f, 594f, 20f, secondary, 264f, right = true)
+                } else drawDetails(canvas, it)
+            }
         }
         text.color = 0x32b4d6ee
         canvas.drawRect(76f, 616f, 1204f, 617f, text)
@@ -266,12 +330,43 @@ internal class LibraryView(
             error.isNotEmpty() -> canvas.label(error, 76f, 662f, 23f, 0xffffb783.toInt(), 1100f)
             request == Request.PLAY -> canvas.label("正在等待电脑准备视频…", 76f, 662f, 23f, mint)
             else -> {
-                canvas.label("上下  选择      左右  翻页      菜单  刷新", 76f, 662f, 21f, secondary)
-                canvas.label(if (path.size > 1) "返回  上一级" else "返回  等待投屏",
+                val hint = when {
+                    action != null -> "左右  选择操作      确定  执行"
+                    grid && directory.index < PAGE -> "方向键  选择      确定  打开      首行按上  切换视图"
+                    grid -> "方向键  选择      确定  打开      翻页键  换页"
+                    multiple && directory.index < PAGE && total <= PAGE -> "上下  选择      左  切换设备"
+                    multiple && directory.index < PAGE -> "上下  选择      左  切换设备      右  下一页"
+                    else -> "上下  选择      左右  翻页      首项按上  切换视图"
+                }
+                canvas.label("$hint      菜单  种子收藏", 76f, 662f, 21f, secondary)
+                canvas.label(if (path.size > 1) "返回  上一级" else if (multiple) "返回  设备列表" else "返回  等待投屏",
                     1204f, 662f, 21f, secondary, right = true)
             }
         }
         canvas.restore()
+    }
+
+    private fun drawAction(c: Canvas, x: Float, button: Action, label: String) {
+        val focused = action == button
+        text.color = if (focused) mint else 0x18ffffff
+        c.drawRoundRect(x, 46f, x + 160f, 92f, 23f, 23f, text)
+        val color = if (focused) ink else white
+        if (button == Action.VIEW) {
+            text.color = color
+            if (grid) {
+                for (i in 0..2) {
+                    val top = 60f + i * 7f
+                    c.drawRoundRect(x + 23f, top, x + 44f, top + 3f, 1f, 1f, text)
+                }
+            } else {
+                for (i in 0..3) {
+                    val left = x + 23f + (i % 2) * 11f
+                    val top = 59f + (i / 2) * 11f
+                    c.drawRoundRect(left, top, left + 8f, top + 8f, 1.5f, 1.5f, text)
+                }
+            }
+        }
+        c.label(label, x + if (button == Action.VIEW) 97f else 80f, 76f, 21f, color, center = true, bold = true)
     }
 
     private fun drawRow(c: Canvas, item: Entry, top: Float, active: Boolean) {
@@ -290,9 +385,12 @@ internal class LibraryView(
     private fun drawDetails(c: Canvas, item: Entry) {
         text.color = 0x0fffffff
         c.drawRoundRect(865f, 173f, 1204f, 600f, 23f, 23f, text)
-        text.color = 0x1272f0d2
-        c.drawCircle(1035f, 271f, 65f, text)
-        drawIcon(c, 1035f, 271f, 3.4f, item.folder, mint, ink)
+        val image = thumbnails.image(source, item.id)
+        if (image != null) cards.details(c, image) else {
+            text.color = 0x1272f0d2
+            c.drawCircle(1035f, 271f, 65f, text)
+            drawIcon(c, 1035f, 271f, 3.4f, item.folder, mint, ink)
+        }
         text.typeface = Typeface.DEFAULT_BOLD
         text.textAlign = Paint.Align.LEFT
         text.textSize = 23f
@@ -304,10 +402,13 @@ internal class LibraryView(
         c.translate(890f, 404f - lines.height / 2)
         lines.draw(c)
         c.restore()
-        val info = if (item.folder) "文件夹" else extension(item) + "   ·   " + size(item.size)
-        c.label(info, 1035f, 506f, 20f, secondary, 295f, center = true)
-        if (!refreshFocused) c.label(if (item.folder) "确定  打开目录" else "确定  播放视频",
-            1035f, 565f, 22f, mint, center = true, bold = true)
+        c.label(info(item), 1035f, 506f, 20f, secondary, 295f, center = true)
+        val prompt = when {
+            item.folder -> "确定  打开目录"
+            item.torrent -> "确定  查看种子"
+            else -> "确定  播放视频"
+        }
+        if (action == null) c.label(prompt, 1035f, 565f, 22f, mint, center = true, bold = true)
     }
 
     private fun drawIcon(c: Canvas, x: Float, y: Float, scale: Float, folder: Boolean,
@@ -327,7 +428,11 @@ internal class LibraryView(
         c.restore()
     }
 
-    private fun extension(item: Entry) = item.name.substringAfterLast('.', "视频").uppercase(Locale.ROOT)
+    private fun extension(item: Entry) =
+        if (item.torrent) "BT 种子" else item.name.substringAfterLast('.', "视频").uppercase(Locale.ROOT)
+
+    private fun info(item: Entry) =
+        if (item.folder) "文件夹" else extension(item) + "   ·   " + size(item.size)
 
     private fun size(bytes: Long): String = when {
         bytes >= 1_000_000_000 -> String.format(Locale.US, "%.2f GB", bytes / 1e9)
