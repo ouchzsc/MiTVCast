@@ -246,8 +246,8 @@ private struct MovieView: View {
                 VStack(spacing: 0) {
                     Image(systemName: "play.rectangle")
                         .font(.system(size: 50, weight: .light)).padding(.bottom, 18).accessibilityHidden(true)
-                    Text("播放本地视频").font(.system(size: 20, weight: .semibold))
-                    Text("支持 MP4、MOV、MKV 等格式")
+                    Text("选择要投屏的视频").font(.system(size: 20, weight: .semibold))
+                    Text("也可以拖入 MP4、MOV、MKV 等本地视频")
                         .font(.system(size: 13)).foregroundStyle(Color.soft).padding(.top, 8)
                     Button { model.chooseMovie() } label: {
                         Label("选择视频", systemImage: "folder")
@@ -390,6 +390,7 @@ private struct TelevisionList: View {
                             Label(displayName(selected), systemImage: "dot.radiowaves.left.and.right")
                         }
                         .menuStyle(.borderlessButton).menuIndicator(.visible)
+                        .tint(.white)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 11).frame(height: 38)
                         .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
