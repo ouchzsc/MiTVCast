@@ -103,6 +103,11 @@ public actor VideoLibrary {
         base = entry
     }
 
+    /// A per-peer index must refer to the same directory as the original grant.
+    public nonisolated func sameRoot(as other: VideoLibrary) -> Bool {
+        root == other.root && base.sameObject(as: other.base)
+    }
+
     private func entry(_ id: String, folder: Bool) throws -> Entry {
         guard base.sameObject(as: Entry(root)) else { throw LibraryError.unavailable }
         guard let result = id.isEmpty ? base : entries[id], result.folder == folder else {

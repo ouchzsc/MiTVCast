@@ -39,15 +39,19 @@ final class CastController {
     let canEncode = AACStream.executable != nil
     let sharing: FolderShare
     let computers: ComputerControl
+    let library: DesktopLibrary
+    @ObservationIgnored private(set) var librarySession: UUID?
 
     init(defaults: UserDefaults = .standard) {
         sharing = FolderShare(defaults: defaults)
         computers = ComputerControl(defaults: defaults)
+        library = DesktopLibrary(defaults: defaults, link: computers.link)
+        library.owner = self
         sharing.owner = self
         computers.owner = self
     }
 
-    @ObservationIgnored private let server = VideoServer()
+    @ObservationIgnored private var server = VideoServer()
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var monitor: PlaybackMonitor?
@@ -65,6 +69,7 @@ final class CastController {
     @ObservationIgnored private var liveSource: AACStream?
     @ObservationIgnored private var clock = StreamClock()
 
+    var fromLibrary: Bool { librarySelection != nil }
     var television: Television? { televisions.first { $0.id == selected?.ip } }
     var canCast: Bool { selected != nil && movie != nil && !active && !busy && !checkingAudio }
     var summary: String {
@@ -79,6 +84,7 @@ final class CastController {
     }
 
     func discoverContinuously() async {
+        if !computers.interconnectionRequested { sharing.pause() }
         sharing.restore()
         browser.start { [weak self] results in
             self?.receivers = results
@@ -210,6 +216,7 @@ final class CastController {
         compatibleAudio = false
         audio = nil
         librarySelection = nil
+        librarySession = nil
         movie = nil
         fileSize = 0
         poster = nil
@@ -251,7 +258,8 @@ final class CastController {
         await begin(file, on: tv)
     }
 
-    func playFromLibrary(_ video: LibraryVideo, on tv: Renderer, requestID: String? = nil) async throws {
+    func playFromLibrary(_ video: LibraryVideo, on tv: Renderer, requestID: String? = nil,
+                         session: UUID? = nil) async throws {
         // The remote may return to the list and select again before the next poll.
         if active, !busy, let client, (try? client.snapshot().state) == "STOPPED" { finish() }
         guard !active, !busy else { throw LibraryError.busy }
@@ -259,12 +267,14 @@ final class CastController {
         load(video.url)
         guard movie == video.url, warning == nil else { throw LibraryError.changed }
         librarySelection = video
+        librarySession = session
         // Use the same audio detection as a file dropped onto the Mac.
         while checkingAudio {
             try await Task.sleep(for: .milliseconds(50))
         }
         try Task.checkCancellation()
-        guard !active, !busy, movie == video.url, librarySelection != nil, selected?.ip == tv.ip else {
+        guard !active, !busy, movie == video.url, librarySelection != nil, selected?.ip == tv.ip,
+              librarySession == session else {
             throw LibraryError.busy
         }
         selected = tv
@@ -272,9 +282,15 @@ final class CastController {
         if !active { throw LibraryError.playback }
     }
 
+    func releaseLibrarySession(_ ticket: UUID) {
+        guard librarySession == ticket else { return }
+        if active { finish("共享已结束") }
+        clearMovie()
+    }
+
     func stopSharing() async {
         sharing.stop()
-        if librarySelection != nil {
+        if librarySelection != nil, librarySession == nil {
             if active { await perform(.stop) }
             clearMovie()
         }
@@ -283,6 +299,7 @@ final class CastController {
     private func begin(_ file: URL, on tv: Renderer, at seek: Int? = nil, requestID: String? = nil) async {
         pollTask?.cancel()
         revision += 1
+        let token = revision
         active = true
         playing = false
         paused = false
@@ -304,18 +321,23 @@ final class CastController {
                 offset = try await client.liveOffset(seek: seek)
                 if seek == nil && duration > 0 && offset >= duration { offset = 0 }
             }
+            guard token == revision else { return }
             elapsed = offset
             clock = StreamClock(offset: offset)
             let url: URL
+            let candidate = VideoServer()
             let title = file.deletingPathExtension().lastPathComponent
             if compatibleAudio {
                 let stream = try AACStream(file: file, offset: offset, selection: librarySelection)
                 liveSource = stream
-                url = try await server.startStream(file: file, localIP: tv.localIP, tvIP: tv.ip,
+                url = try await candidate.startStream(file: file, localIP: tv.localIP, tvIP: tv.ip,
                                                    source: stream, selection: librarySelection)
             } else {
-                url = try await server.start(file: file, localIP: tv.localIP, tvIP: tv.ip, selection: librarySelection)
+                url = try await candidate.start(file: file, localIP: tv.localIP, tvIP: tv.ip, selection: librarySelection)
             }
+            guard token == revision else { candidate.stop(); return }
+            server.stop()
+            server = candidate
             let remaining = max(0, duration - offset)
             if let receiver = client {
                 try await receiver.cast(url: url, title: title, duration: remaining,
@@ -325,6 +347,7 @@ final class CastController {
             } else {
                 try await remote.cast(url: url, title: title, mime: VideoServer.mimeType(for: file), size: fileSize)
             }
+            guard token == revision else { return }
             if activity == nil {
                 activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
                                                                  reason: "向电视传输本地视频")
@@ -339,6 +362,7 @@ final class CastController {
                 }
             }
         } catch {
+            guard token == revision else { return }
             finish()
             warning = error.localizedDescription
         }
@@ -399,14 +423,16 @@ final class CastController {
     func perform(_ action: Action) async {
         guard active, !busy, let tv = selected else { return }
         revision += 1
+        let token = revision
         busy = true
         warning = nil
-        defer { busy = false }
+        defer { if token == revision { busy = false } }
         let remote: any PlaybackControls = client ?? Transport(tv)
         do {
             switch action {
             case .toggle:
                 if paused { try await remote.play() } else { try await remote.pause() }
+                guard token == revision else { return }
                 paused.toggle()
             case .seek(let second):
                 // A live TS has no byte range index. Give the TV a new URL for the requested time.
@@ -415,12 +441,15 @@ final class CastController {
                     return
                 }
                 try await remote.seek(to: second)
+                guard token == revision else { return }
                 elapsed = second
             case .stop:
                 try await remote.stop()
+                guard token == revision else { return }
                 finish("已停止投屏")
             }
         } catch {
+            guard token == revision else { return }
             if case .stop = action {
                 finish()
                 warning = "已关闭本地视频服务。电视未确认停止，可能仍会播放缓存内容。"
@@ -440,6 +469,7 @@ final class CastController {
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
         monitor = nil
+        librarySession = nil
         note = message
         active = false
         playing = false

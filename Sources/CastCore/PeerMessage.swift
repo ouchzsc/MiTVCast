@@ -67,12 +67,54 @@ struct PeerMessage {
         return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    // The wire carries opaque item IDs. The library owns their meaning and
+    // must independently match any cast destination to a discovered TV.
+    static func validLibraryRequest(_ value: String) -> Bool {
+        guard value.utf8.count <= 64, value.utf8.allSatisfy({ $0 < 128 }) else { return false }
+        let fields = value.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+        guard fields.count == 2 || fields.count == 3 else { return false }
+        let id = fields[1]
+        if id == "-" {
+            guard fields[0] == "list" else { return false }
+        } else {
+            guard id.utf8.count == 36, id != "00000000-0000-0000-0000-000000000000", let uuid = UUID(uuidString: id),
+                  uuid.uuidString == id.uppercased() else { return false }
+        }
+        switch fields[0] {
+        case "art", "open", "close", "state", "pause", "resume", "stop":
+            return fields.count == 2
+        case "list", "seek":
+            guard fields.count == 3, let n = Int(fields[2]), n >= 0, String(n) == fields[2] else { return false }
+            return fields[0] == "list" ? n <= 10_000_000 && n.isMultiple(of: 32) : n <= 8_640_000
+        case "cast":
+            var ip = in_addr()
+            guard fields.count == 3, inet_pton(AF_INET, fields[2], &ip) == 1,
+                  PeerDatagram.LAN.string(ip) == fields[2] else { return false }
+            switch UInt32(bigEndian: ip.s_addr) {
+            case 0x0a000000...0x0affffff, 0xac100000...0xac1fffff, 0xc0a80000...0xc0a8ffff: return true
+            default: return false
+            }
+        default: return false
+        }
+    }
+
+    // These requests touch only in-memory state. Playback commands must
+    // still reserve a nonce on disk before dispatch, even during an update.
+    var transientLibraryRequest: Bool {
+        guard op == "lib1" else { return false }
+        switch value.prefix(while: { $0 != "," }) {
+        case "list", "art", "open", "close", "state": return true
+        default: return false
+        }
+    }
+
     private static func valid(_ op: String, to: String, value: String) -> Bool {
         if op == "find" { return to == "*" && value.isEmpty }
         guard isID(to) else { return false }
         switch op {
         case "here": return ["Mac,0", "Mac,1", "Mac,2", "Windows,0", "Windows,1", "Windows,2"].contains(value)
         case "desk1": return value.isEmpty
+        case "lib1": return validLibraryRequest(value)
         case "lanup1":
             let parts = value.split(separator: ",", maxSplits: 2, omittingEmptySubsequences: false)
             guard parts.count == 3, let port = UInt16(parts[0]), port >= 49152, String(port) == parts[0],

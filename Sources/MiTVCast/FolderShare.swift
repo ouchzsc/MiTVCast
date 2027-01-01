@@ -18,6 +18,8 @@ final class FolderShare {
     private(set) var online = false
     private(set) var status = ""
     @ObservationIgnored private var destination: Destination?
+    @ObservationIgnored private var paused = false
+    @ObservationIgnored private var current: VideoLibrary?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var available: [Renderer] = []
@@ -71,11 +73,27 @@ final class FolderShare {
         }
     }
 
+    // Preserve the selected folder and paired TV while the LAN switch is off.
+    func pause() {
+        paused = true
+        task?.cancel()
+        task = nil
+        online = false
+        if root != nil { status = "局域网互联已关闭，共享已暂停" }
+    }
+
+    func resume() {
+        guard paused else { return }
+        paused = false
+        if let current { connect(current) } else { restore() }
+    }
+
     func stop() {
         task?.cancel()
         task = nil
         online = false
         root = nil
+        current = nil
         destination = nil
         defaults.removeObject(forKey: Self.key)
         ip = ""
@@ -102,8 +120,10 @@ final class FolderShare {
 
     private func connect(_ library: VideoLibrary) {
         guard let destination else { return }
+        current = library
         root = library.root
         ip = destination.ip
+        guard !paused else { status = "局域网互联已关闭，共享已暂停"; return }
         status = "正在连接电视…"
         let client = LibraryClient(defaults: defaults)
         task = Task { [weak self] in
@@ -112,7 +132,7 @@ final class FolderShare {
                     guard let tv = try self?.target() else { return }
                     try await client.run(tv: tv, name: library.root.lastPathComponent,
                         onConnected: { [weak self] id in
-                            guard let self else { throw CancellationError() }
+                            guard let self, !Task.isCancelled, !self.paused, self.current === library else { throw CancellationError() }
                             try self.accept(id: id, tv: tv)
                         }, browse: { [weak self] id, offset, includeTorrents in
                             let page = try await library.page(id: id, offset: offset, includeTorrents: includeTorrents)

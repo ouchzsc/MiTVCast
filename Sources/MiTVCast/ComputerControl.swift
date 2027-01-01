@@ -49,6 +49,8 @@ final class ComputerControl {
         }
     }
 
+    var interconnectionRequested: Bool { defaults.bool(forKey: Self.preference) }
+
     func restore() {
         guard defaults.bool(forKey: Self.preference), !link.enabled, restoring == nil else { return }
         restoring = Task { [weak self] in
@@ -67,10 +69,15 @@ final class ComputerControl {
         restoring?.cancel()
         if enabled {
             link.start()
-            if link.enabled { defaults.set(true, forKey: Self.preference) }
+            if link.enabled {
+                defaults.set(true, forKey: Self.preference)
+                owner?.sharing.resume()
+            }
         } else {
             defaults.set(false, forKey: Self.preference)
             desktop?.close()
+            owner?.sharing.pause()
+            owner?.library.disconnect()
             link.stop()
         }
     }
