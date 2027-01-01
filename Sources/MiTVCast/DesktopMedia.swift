@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 
 /// One display per session. Frame delivery and parsing run off the main actor.
 final class DesktopMedia: @unchecked Sendable {
@@ -7,6 +8,10 @@ final class DesktopMedia: @unchecked Sendable {
     private let videoLock = NSLock()
     private var format: CMVideoFormatDescription?
     private var ended = false
+    private var accepted = 0
+
+    // The main actor only samples the counter once a second.
+    var frames: Int { videoLock.withLock { accepted } }
 
     @MainActor init() {
         let layer = AVSampleBufferDisplayLayer()
@@ -18,9 +23,9 @@ final class DesktopMedia: @unchecked Sendable {
 
     /// After dropping a reference frame, skip dependent frames until the
     /// encoder supplies an IDR with a fresh set of SPS/PPS headers.
-    func submitVideo(_ data: Data, size: CGSize) -> Bool {
+    func submitVideo(_ data: Data, size: CGSize) {
         videoLock.withLock {
-            guard !ended else { return false }
+            guard !ended else { return }
             if renderer.requiresFlushToResumeDecoding || renderer.status == .failed {
                 renderer.flush()
                 format = nil
@@ -30,10 +35,10 @@ final class DesktopMedia: @unchecked Sendable {
                   let sample = try? frame.makeSample(format: &format, size: size) else {
                 if format != nil { renderer.flush() }
                 format = nil
-                return false
+                return
             }
             renderer.enqueue(sample)
-            return renderer.status != .failed
+            if renderer.status != .failed { accepted += 1 }
         }
     }
 
@@ -60,21 +65,26 @@ struct DesktopFrame {
         guard (5...8_388_608).contains(data.count) else { return nil }
         self.data = data
         let valid = data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Bool in
-            var start: Int?
-            var zeros = 0
-            for i in bytes.indices {
-                let b = bytes[i]
-                if b == 0 { zeros += 1; continue }
-                if b == 1 && zeros >= 2 {
-                    if let start, !append(bytes, start..<(i - zeros)) { return false }
-                    start = i + 1
-                } else if start == nil {
-                    return false
-                }
-                zeros = 0
+            guard let base = bytes.baseAddress else { return false }
+            var i = 0
+            while i < bytes.count, bytes[i] == 0 { i += 1 }
+            guard i >= 2, i < bytes.count, bytes[i] == 1 else { return false }
+            var start = i + 1
+            // Scan large slices in bulk. A 0x01 is a delimiter only after
+            // at least two zeros (not after the 00 00 03 escape sequence).
+            i = start
+            while i < bytes.count, let hit = memchr(base + i, 1, bytes.count - i) {
+                let index = UnsafeRawPointer(hit) - base
+                i = index + 1
+                guard index >= start + 2, bytes[index - 1] == 0, bytes[index - 2] == 0 else { continue }
+                var end = index - 2
+                while end > start, bytes[end - 1] == 0 { end -= 1 }
+                guard append(bytes, start..<end) else { return false }
+                start = i
             }
-            guard let start else { return false }
-            return append(bytes, start..<(bytes.count - zeros))
+            var end = bytes.count
+            while end > start, bytes[end - 1] == 0 { end -= 1 }
+            return append(bytes, start..<end)
         }
         guard valid, !slices.isEmpty, idr || (sps == nil && pps == nil) else { return nil }
     }

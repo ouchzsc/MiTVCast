@@ -59,7 +59,7 @@ internal sealed class DesktopVideo : IDisposable
     {
         if (!DesktopQuality.IsPreset(maxWidth, maxHeight, fps))
             throw new ArgumentOutOfRangeException(nameof(fps), "不支持该桌面画质。");
-        if ((maxWidth, maxHeight, fps) == DesktopQuality.Native)
+        if (maxWidth == 0 && maxHeight == 0)
         {
             // Reject an oversized source before rounding. Never silently scale native.
             return DesktopQuality.FitsFrame(width, height) ? (width & ~1, height & ~1) : (0, 0);
@@ -108,10 +108,13 @@ internal sealed class DesktopVideo : IDisposable
 
     // Optional H.264 user_data_unregistered SEI. Existing clients discard
     // type 6 NALs; current clients show which path actually produced video.
-    internal static byte[] Describe(byte[] frame, DesktopCodec codec, bool dxgi)
+    internal static ArraySegment<byte> Describe(ArraySegment<byte> frame, DesktopCodec codec, bool dxgi)
     {
-        int end = frame.Length >= 6 && frame[2] == 1 ? 5 : 6;
-        if (frame.Length <= end || frame.Length > AccessUnits.Limit - 26 || frame[end - 2] != 9 || frame[end] != 0)
+        var bytes = frame.Array!;
+        int start = frame.Offset;
+        int end = frame.Count >= 6 && bytes[start + 2] == 1 ? 5 : 6;
+        if (frame.Count <= end || frame.Count > AccessUnits.Limit - 26 ||
+            bytes[start + end - 2] != 9 || bytes[start + end] != 0)
             return frame;
         byte encoder = codec switch
         {
@@ -120,14 +123,15 @@ internal sealed class DesktopVideo : IDisposable
         };
         var tag = new byte[] { 0, 0, 0, 1, 6, 5, 18 }.Concat(Encoding.ASCII.GetBytes("MiTVCastEncoder1"))
             .Concat(new byte[] { dxgi ? (byte)1 : (byte)2, encoder, 128 }).ToArray();
-        var result = new byte[frame.Length + tag.Length];
-        Buffer.BlockCopy(frame, 0, result, 0, end);
-        Buffer.BlockCopy(tag, 0, result, end, tag.Length);
-        Buffer.BlockCopy(frame, end, result, end + tag.Length, frame.Length - end);
-        return result;
+        const int header = DesktopWire.HeaderSize;
+        var result = new byte[header + frame.Count + tag.Length];
+        Buffer.BlockCopy(bytes, start, result, header, end);
+        Buffer.BlockCopy(tag, 0, result, header + end, tag.Length);
+        Buffer.BlockCopy(bytes, start + end, result, header + end + tag.Length, frame.Count - end);
+        return new ArraySegment<byte>(result, header, frame.Count + tag.Length);
     }
 
-    public async Task RunAsync(Func<byte[], Task> submit, CancellationToken token)
+    public async Task RunAsync(Func<ArraySegment<byte>, Task> submit, CancellationToken token)
     {
         if (submit == null) throw new ArgumentNullException(nameof(submit));
         using var stop = new CancellationTokenSource();
@@ -150,7 +154,7 @@ internal sealed class DesktopVideo : IDisposable
         if (Primary() != screen) throw new InvalidOperationException("主屏幕已变化，桌面共享已停止。请重新连接。");
     }
 
-    private async Task CaptureAsync(Func<byte[], Task> submit, CancellationToken external, CancellationToken stopped)
+    private async Task CaptureAsync(Func<ArraySegment<byte>, Task> submit, CancellationToken external, CancellationToken stopped)
     {
         external.ThrowIfCancellationRequested();
         stopped.ThrowIfCancellationRequested();
@@ -172,7 +176,7 @@ internal sealed class DesktopVideo : IDisposable
             string args = DesktopEncoding.Arguments(ScreenWidth, ScreenHeight, Width, Height, fps,
                 plan.dxgi, plan.codec, plan.download);
             bool streaming = false;
-            Task Forward(byte[] frame)
+            Task Forward(ArraySegment<byte> frame)
             {
                 if (!streaming)
                 {
@@ -201,7 +205,7 @@ internal sealed class DesktopVideo : IDisposable
         }
     }
 
-    private async Task EncodeAsync(string tool, string args, int firstFrameTimeout, Func<byte[], Task> submit,
+    private async Task EncodeAsync(string tool, string args, int firstFrameTimeout, Func<ArraySegment<byte>, Task> submit,
         CancellationToken external, CancellationToken stopped)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(external, stopped);
@@ -302,7 +306,9 @@ internal sealed class DesktopVideo : IDisposable
     internal sealed class AccessUnits
     {
         internal const int Limit = 8 * 1024 * 1024;
-        private byte[] data = new byte[65536];
+        // Keep the framing prefix outside the Annex B offsets and payload limit.
+        private const int Header = DesktopWire.HeaderSize;
+        private byte[] data = new byte[Header + 65536];
         private int length, zeros, prefix = -1, payload;
         private bool aud, sps, pps, idr, predicted, synced;
         private int lastType, audEnd;
@@ -318,12 +324,12 @@ internal sealed class DesktopVideo : IDisposable
             if (size is < 2 or > 65535) throw new InvalidDataException("桌面参数集无效。");
             var nal = new byte[4 + size];
             nal[3] = 1;
-            Buffer.BlockCopy(data, payload - 1, nal, 4, size);
+            Buffer.BlockCopy(data, Header + payload - 1, nal, 4, size);
             if (lastType == 7) sequenceHeader = nal;
             else pictureHeader = nal;
         }
 
-        private byte[] CompleteFrame(int size)
+        private ArraySegment<byte> CompleteFrame(int size)
         {
             if (size > Limit || idr == predicted || (idr ? sps != pps || (!synced && !sps) : !synced || sps || pps))
                 throw new InvalidDataException("桌面视频帧缺少必要数据。");
@@ -333,27 +339,39 @@ internal sealed class DesktopVideo : IDisposable
                     size > Limit - sequenceHeader.Length - pictureHeader.Length)
                     throw new InvalidDataException("桌面关键帧无效。");
                 int extra = sequenceHeader.Length + pictureHeader.Length;
-                var restored = new byte[size + extra];
-                Buffer.BlockCopy(data, 0, restored, 0, audEnd);
-                sequenceHeader.CopyTo(restored, audEnd);
-                pictureHeader.CopyTo(restored, audEnd + sequenceHeader.Length);
-                Buffer.BlockCopy(data, audEnd, restored, audEnd + extra, size - audEnd);
-                return restored;
+                var restored = new byte[Header + size + extra];
+                Buffer.BlockCopy(data, Header, restored, Header, audEnd);
+                sequenceHeader.CopyTo(restored, Header + audEnd);
+                pictureHeader.CopyTo(restored, Header + audEnd + sequenceHeader.Length);
+                Buffer.BlockCopy(data, Header + audEnd, restored, Header + audEnd + extra, size - audEnd);
+                return new ArraySegment<byte>(restored, Header, size + extra);
             }
-            var frame = new byte[size];
-            Buffer.BlockCopy(data, 0, frame, 0, size);
-            return frame;
+            return new ArraySegment<byte>(data, Header, size);
         }
 
-        public IEnumerable<byte[]> Push(byte[] bytes, int count)
+        // The segment is borrowed until the next MoveNext. EncodeAsync awaits
+        // the write before advancing, so the common path needs no frame copy.
+        public IEnumerable<ArraySegment<byte>> Push(byte[] bytes, int count)
         {
             if ((uint)count > bytes.Length) throw new ArgumentOutOfRangeException(nameof(count));
             for (int i = 0; i < count; i++)
             {
                 byte b = bytes[i];
-                if (length == Limit + 5) throw new InvalidDataException("桌面帧超过大小限制。");
-                if (length == data.Length) Array.Resize(ref data, Math.Min(data.Length * 2, Limit + 5));
-                data[length++] = b;
+                // A start code must begin with zero. Copy runs of other bytes
+                // together, unless we are still decoding a split prefix/header.
+                if (b != 0 && zeros == 0 && prefix < 0)
+                {
+                    int end = i + 1;
+                    while (end < count && bytes[end] != 0) end++;
+                    int run = end - i;
+                    Reserve(run);
+                    Buffer.BlockCopy(bytes, i, data, Header + length, run);
+                    length += run;
+                    i = end - 1;
+                    continue;
+                }
+                Reserve(1);
+                data[Header + length++] = b;
                 if (prefix >= 0)
                 {
                     int type = b & 31;
@@ -366,13 +384,12 @@ internal sealed class DesktopVideo : IDisposable
                         case 9:
                             if (aud)
                             {
-                                var frame = CompleteFrame(prefix);
+                                yield return CompleteFrame(prefix);
                                 audEnd = 0;
                                 length -= prefix;
-                                Buffer.BlockCopy(data, prefix, data, 0, length);
+                                Buffer.BlockCopy(data, Header + prefix, data, Header, length);
                                 synced = true;
                                 sps = pps = idr = predicted = false;
-                                yield return frame;
                             }
                             aud = true;
                             break;
@@ -389,6 +406,14 @@ internal sealed class DesktopVideo : IDisposable
                 else if (b == 1 && zeros >= 2) prefix = length - 1 - Math.Min(3, zeros);
                 zeros = b == 0 ? zeros + 1 : 0;
             }
+        }
+
+        private void Reserve(int count)
+        {
+            if (count > Limit + 5 - length) throw new InvalidDataException("桌面帧超过大小限制。");
+            int needed = Header + length + count;
+            if (needed > data.Length)
+                Array.Resize(ref data, Math.Max(needed, Math.Min(data.Length * 2, Header + Limit + 5)));
         }
     }
 }

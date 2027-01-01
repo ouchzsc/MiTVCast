@@ -43,13 +43,14 @@ struct DesktopPresentationTests {
 
     // Generate a single IDR locally. No desktop capture or network connection.
     @Test(.enabled(if: DesktopPresentationTests.ffmpeg != nil),
-          arguments: [(1920, 1080), (2560, 1440), (3840, 2160), (3440, 1440), (2160, 3840), (1366, 768)])
-    func h264MatchesTheNegotiatedSize(width: Int, height: Int) throws {
+          arguments: [(1920, 1080, 60), (2560, 1440, 30), (3840, 2160, 30), (1366, 768, 30),
+                      (2560, 1440, 60), (3840, 2160, 60), (3440, 1440, 60), (2160, 3840, 60)])
+    func h264MatchesTheNegotiatedSize(width: Int, height: Int, fps: Int) throws {
         let job = Process()
         let output = Pipe()
         let tool = try #require(Self.ffmpeg)
         job.executableURL = tool
-        job.arguments = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=\(width)x\(height):r=30",
+        job.arguments = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=\(width)x\(height):r=\(fps)",
                          "-frames:v", "1", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
                          "-x264-params", "aud=1:repeat-headers=1:annexb=1", "-f", "h264", "pipe:1"]
         job.standardOutput = output

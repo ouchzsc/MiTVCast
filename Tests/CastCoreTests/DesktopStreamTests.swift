@@ -1,9 +1,45 @@
 import CryptoKit
 import Foundation
+import Network
 import Testing
 @testable import CastCore
 
 @MainActor @Suite struct DesktopStreamTests {
+    @Test func fragmentedVideoDoesNotConsumeFollowingHeaderOrAcceptTruncation() async throws {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: params)
+        defer { listener.cancel() }
+        let pixels = Data(repeating: 0x35, count: 180_231) + Data([0x7f])
+        let header = Data([0, 0, 0, 5])
+        listener.newConnectionHandler = { peer in
+            peer.start(queue: .main)
+            peer.send(content: pixels.prefix(11), completion: .idempotent)
+            peer.send(content: pixels.dropFirst(11) + header + Data([1, 2, 3]),
+                      contentContext: .finalMessage, completion: .contentProcessed { _ in peer.cancel() })
+        }
+        listener.start(queue: .main)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while (listener.port?.rawValue ?? 0) == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let port = try #require(listener.port)
+        try #require(port.rawValue != 0)
+        let client = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+        client.start(queue: .main)
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            client.cancel()
+        }
+        defer { timeout.cancel(); client.cancel() }
+        #expect(await DesktopStream.readExactly(0, from: client) == nil)
+        #expect(await DesktopStream.readExactly(8_388_609, from: client) == nil)
+        let body = await DesktopStream.readExactly(pixels.count, from: client)
+        #expect(body == pixels)
+        #expect(await DesktopStream.readExactly(4, from: client) == header)
+        #expect(await DesktopStream.readExactly(5, from: client) == nil)
+    }
+
     @Test func encoderLabelIsOptionalAndRestrictedToKnownPipelines() {
         let aud = Data([0,0,0,1,9,0x10])
         let sei = Data([0,0,0,1,6,5,18]) + Data("MiTVCastEncoder1".utf8)
@@ -109,7 +145,7 @@ import Testing
         let ticket = try #require(DesktopInvitation(address: "192.168.1.18", offer: "MCD1:" + hash, identity: id))
         let nonce = PeerMessage.randomID()
         let challenge = Data(nonce.utf8)
-        for mode: UInt8 in [0, 1, 2, 3, 4, 5] {
+        for mode: UInt8 in 0...8 {
             let response = try ticket.answer(challenge, mode: mode)
             #expect(response.first == mode)
             let fields = String(decoding: response.dropFirst(), as: UTF8.self).split(separator: ".")
@@ -121,13 +157,13 @@ import Testing
             let signature = try P256.Signing.ECDSASignature(rawRepresentation: raw)
             let header = "MCD1|\(hash)|\(nonce)|\(mode)"
             #expect(key.isValidSignature(signature, for: Data(header.utf8)))
-            #expect(!key.isValidSignature(signature, for: Data("MCD1|\(hash)|\(nonce)|\((mode + 1) % 6)".utf8)))
+            #expect(!key.isValidSignature(signature, for: Data("MCD1|\(hash)|\(nonce)|\((mode + 1) % 9)".utf8)))
         }
         for malformed in [Data(), Data(nonce.dropFirst().utf8), challenge + Data([0]), Data(repeating: 255, count: 32),
                           Data(repeating: 65, count: 32)] {
             #expect(throws: PeerFailure.self) { try ticket.answer(malformed, mode: 0) }
         }
-        for mode: UInt8 in [6, 127, 255] {
+        for mode: UInt8 in [9, 127, 255] {
             #expect(throws: PeerFailure.self) { try ticket.answer(challenge, mode: mode) }
         }
     }

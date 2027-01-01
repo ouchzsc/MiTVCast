@@ -4,7 +4,8 @@ import Foundation
 @MainActor final class DesktopClient {
     private var stream: DesktopStream?
     private var receive: Task<Void, Never>?
-    private(set) var frames = 0
+    private var media: DesktopMedia?
+    var frames: Int { media?.frames ?? 0 }
     var rtt: Int? { stream?.rtt }
     var encoderLabel: String? { stream?.encoderLabel }
 
@@ -14,17 +15,18 @@ import Foundation
         stream = channel
         let size = try await channel.connect(quality: quality)
         try Task.checkCancellation()
-        receive = Task { [weak self] in
+        self.media = media
+        // Reuse one worker for the session. Process each frame in wire
+        // order before receiving the next one, with no extra frame queue.
+        receive = Task.detached(priority: .userInitiated) {
             do {
                 while !Task.isCancelled {
                     let frame = try await channel.nextFrame()
-                    let accepted = await Task.detached(priority: .userInitiated) {
-                        media.submitVideo(frame, size: size)
-                    }.value
-                    if accepted { self?.frames += 1 }
+                    try Task.checkCancellation()
+                    media.submitVideo(frame, size: size)
                 }
             } catch {
-                if !Task.isCancelled { onFailure(error.localizedDescription) }
+                if !Task.isCancelled { await onFailure(error.localizedDescription) }
             }
         }
         return size
@@ -33,6 +35,7 @@ import Foundation
     func close() {
         receive?.cancel()
         receive = nil
+        media = nil
         stream?.close()
         stream = nil
     }

@@ -11,31 +11,34 @@ internal static class DesktopVideoTests
         check(DesktopVideo.Fit(1080, 1920, 1920, 1080, 30) == (608, 1080), "Desktop portrait retains aspect");
         check(DesktopVideo.Fit(1025, 769, 1920, 1080, 30) == (1024, 768), "Desktop does not upscale odd dimensions");
         check(DesktopVideo.Fit(1600, 1200, 1280, 720, 30) == (960, 720), "Desktop 4:3 fits 720p");
-        check(DesktopVideo.Fit(3840, 2160, 2560, 1440, 30) == (2560, 1440) &&
-              DesktopVideo.Fit(7680, 4320, 3840, 2160, 30) == (3840, 2160) &&
-              DesktopVideo.Fit(1920, 1080, 3840, 2160, 30) == (1920, 1080),
-              "1440p and 4K fit a larger desktop and never upscale");
-        check(DesktopVideo.Fit(5120, 1440, 3840, 2160, 30) == (3840, 1080) &&
-              DesktopVideo.Fit(2160, 3840, 2560, 1440, 30) == (810, 1440),
-              "fixed presets retain aspect on ultrawide and rotated screens");
-        check(DesktopVideo.Fit(3440, 1440, 0, 0, 30) == (3440, 1440) &&
-              DesktopVideo.Fit(2160, 3840, 0, 0, 30) == (2160, 3840) &&
-              DesktopVideo.Fit(3001, 2001, 0, 0, 30) == (3000, 2000),
-              "native keeps primary pixels with even dimensions");
-        check(DesktopVideo.Fit(4096, 2160, 0, 0, 30) == (4096, 2160) &&
-              DesktopVideo.Fit(2160, 4096, 0, 0, 30) == (2160, 4096) &&
-              DesktopVideo.Fit(3200, 2700, 0, 0, 30) == (3200, 2700),
-              "native accepts both orientations and non-16:9 screens within the pixel budget");
-        check(DesktopVideo.Fit(4097, 1080, 0, 0, 30) == (0, 0) &&
-              DesktopVideo.Fit(1080, 4097, 0, 0, 30) == (0, 0) &&
-              DesktopVideo.Fit(4096, 2161, 0, 0, 30) == (0, 0) &&
-              DesktopVideo.Fit(3000, 3000, 0, 0, 30) == (0, 0) &&
-              DesktopVideo.Fit(7680, 4320, 0, 0, 30) == (0, 0),
-              "native refuses oversized originals before rounding instead of scaling them");
-        foreach (var size in new[] { (2560, 1440), (3840, 2160), (0, 0) })
+        foreach (int fps in new[] { 30, 60 })
         {
-            try { DesktopVideo.Fit(3840, 2160, size.Item1, size.Item2, 60); throw new Exception("Invalid 60 fps preset"); }
-            catch (ArgumentOutOfRangeException) { check(true, $"Reject 60 fps for {size}"); }
+            check(DesktopVideo.Fit(3840, 2160, 2560, 1440, fps) == (2560, 1440) &&
+                  DesktopVideo.Fit(7680, 4320, 3840, 2160, fps) == (3840, 2160) &&
+                  DesktopVideo.Fit(1920, 1080, 3840, 2160, fps) == (1920, 1080),
+                  $"1440p and 4K fit a larger desktop and never upscale at {fps} fps");
+            check(DesktopVideo.Fit(5120, 1440, 3840, 2160, fps) == (3840, 1080) &&
+                  DesktopVideo.Fit(2160, 3840, 2560, 1440, fps) == (810, 1440),
+                  $"fixed presets retain aspect on ultrawide and rotated screens at {fps} fps");
+            check(DesktopVideo.Fit(3440, 1440, 0, 0, fps) == (3440, 1440) &&
+                  DesktopVideo.Fit(2160, 3840, 0, 0, fps) == (2160, 3840) &&
+                  DesktopVideo.Fit(3001, 2001, 0, 0, fps) == (3000, 2000),
+                  $"native keeps primary pixels with even dimensions at {fps} fps");
+            check(DesktopVideo.Fit(4096, 2160, 0, 0, fps) == (4096, 2160) &&
+                  DesktopVideo.Fit(2160, 4096, 0, 0, fps) == (2160, 4096) &&
+                  DesktopVideo.Fit(3200, 2700, 0, 0, fps) == (3200, 2700),
+                  $"native accepts both orientations and non-16:9 screens within the pixel budget at {fps} fps");
+            check(DesktopVideo.Fit(4097, 1080, 0, 0, fps) == (0, 0) &&
+                  DesktopVideo.Fit(1080, 4097, 0, 0, fps) == (0, 0) &&
+                  DesktopVideo.Fit(4096, 2161, 0, 0, fps) == (0, 0) &&
+                  DesktopVideo.Fit(3000, 3000, 0, 0, fps) == (0, 0) &&
+                  DesktopVideo.Fit(7680, 4320, 0, 0, fps) == (0, 0),
+                  $"native refuses oversized originals before rounding at {fps} fps");
+        }
+        foreach (var size in new[] { (1280, 720), (3440, 1440), (3840, 0) })
+        {
+            try { DesktopVideo.Fit(3840, 2160, size.Item1, size.Item2, 60); throw new Exception("Invalid 60 fps preset accepted"); }
+            catch (ArgumentOutOfRangeException) { check(true, $"Reject unlisted 60 fps preset {size}"); }
         }
         try { DesktopVideo.Fit(1920, 1080, 3840, 2160, 120); throw new Exception("Invalid desktop quality accepted"); }
         catch (ArgumentOutOfRangeException) { check(true, "Only predefined desktop presets"); }
@@ -63,12 +66,30 @@ internal static class DesktopVideoTests
             for (int start = 0; start < stream.Length; start += chunk)
             {
                 var bytes = stream.Skip(start).Take(chunk).ToArray();
-                frames.AddRange(parser.Push(bytes, bytes.Length));
+                frames.AddRange(parser.Push(bytes, bytes.Length).Select(frame => frame.ToArray()));
             }
             if (frames.Count != 3 || !frames[0].SequenceEqual(key) || !frames[1].SequenceEqual(predicted) ||
                 !frames[2].SequenceEqual(key)) throw new Exception("Invalid desktop frame at chunk size " + chunk);
         }
         check(true, "Split AUDs, multiple slices, escaped start code and partial tail");
+        var large = Join(key, Enumerable.Repeat((byte)0x45, 125000).ToArray());
+        var batch = Join(large, predicted, aud);
+        using (var frames = new DesktopVideo.AccessUnits().Push(batch, batch.Length).GetEnumerator())
+        {
+            using var wire = new DesktopWire();
+            using var sent = new MemoryStream();
+            check(frames.MoveNext() && frames.Current.Offset == DesktopWire.HeaderSize &&
+                  frames.Current.SequenceEqual(large), "bulk copy preserves a large nonzero payload");
+            var buffer = frames.Current.Array;
+            wire.FrameAsync(sent, frames.Current, default).GetAwaiter().GetResult();
+            check(frames.MoveNext() && ReferenceEquals(frames.Current.Array, buffer) &&
+                  frames.Current.SequenceEqual(predicted),
+                  "next frame reuses storage without exposing the previous payload or trailing AUD");
+            wire.FrameAsync(sent, frames.Current, default).GetAwaiter().GetResult();
+            byte[] Size(byte[] bytes) => BitConverter.GetBytes(System.Net.IPAddress.HostToNetworkOrder(bytes.Length));
+            check(!frames.MoveNext() && sent.ToArray().SequenceEqual(Join(Size(large), large, Size(predicted), predicted)),
+                "large then small frame preserves big-endian lengths and exact bytes");
+        }
         Reject(check, "Reject non-IDR first frame", predicted, aud);
         Reject(check, "Reject missing SPS", aud, pps, idr, aud);
         Reject(check, "Reject missing PPS on later keyframe", key, aud, sps, idr, aud);
@@ -77,11 +98,13 @@ internal static class DesktopVideoTests
         Reject(check, "Reject data before AUD", sps, pps, idr, aud);
 
         var driverOutput = Join(key, predicted, smallAud, idr, aud);
-        var recovered = new DesktopVideo.AccessUnits().Push(driverOutput, driverOutput.Length).ToArray();
+        var recovered = new DesktopVideo.AccessUnits().Push(driverOutput, driverOutput.Length)
+            .Select(frame => frame.ToArray()).ToArray();
         check(recovered.Length == 3 && recovered[2].SequenceEqual(Join(smallAud, sps, pps, idr)),
             "hardware IDR without repeated headers uses the last complete SPS/PPS pair");
-        var tagged = DesktopVideo.Describe(key, DesktopCodec.Nvenc, true);
-        check(tagged.Length == key.Length + 26 &&
+        var first = new DesktopVideo.AccessUnits().Push(stream, stream.Length).First();
+        var tagged = DesktopVideo.Describe(first, DesktopCodec.Nvenc, true);
+        check(tagged.Offset == DesktopWire.HeaderSize && tagged.Count == key.Length + 26 &&
             tagged.Take(aud.Length).SequenceEqual(aud) &&
             tagged.Skip(aud.Length + 7).Take(16).SequenceEqual(System.Text.Encoding.ASCII.GetBytes("MiTVCastEncoder1")) &&
             tagged.Skip(aud.Length + 23).Take(3).SequenceEqual(new byte[] { 1, 1, 128 }) &&
@@ -100,7 +123,7 @@ internal static class DesktopVideoTests
         var padding = new byte[DesktopVideo.AccessUnits.Limit - key.Length];
         padding[padding.Length - 1] = 0x80;
         check(!parserAtLimit.Push(key, key.Length).Any() && !parserAtLimit.Push(padding, padding.Length).Any() &&
-              parserAtLimit.Push(aud, aud.Length).Single().Length == DesktopVideo.AccessUnits.Limit,
+              parserAtLimit.Push(aud, aud.Length).Single().Count == DesktopVideo.AccessUnits.Limit,
               "Allow exactly 8 MiB plus partial next AUD");
         var block = new byte[65536];
         try
@@ -111,6 +134,8 @@ internal static class DesktopVideoTests
             throw new Exception("Desktop stream without AUD grew unbounded");
         }
         catch (InvalidDataException) { check(true, "Reject unbounded data without AUD"); }
+        var tooLong = Enumerable.Repeat((byte)0x45, DesktopVideo.AccessUnits.Limit + 1 - key.Length).ToArray();
+        Reject(check, "Bulk payload cannot exceed 8 MiB even by one byte", key, tooLong, aud);
     }
 
     private static byte[] Join(params byte[][] parts) => parts.SelectMany(part => part).ToArray();

@@ -22,6 +22,10 @@ internal static class DesktopWireTests
             DesktopWire.Verify(Answer(4), mac.Id, hash, nonce) == (3840, 2160, 30) &&
             DesktopWire.Verify(Answer(5), mac.Id, hash, nonce) == (0, 0, 30),
             "signed MCD1 modes 3/4/5 select 1440p, 4K and the native primary at 30 fps");
+        check(DesktopWire.Verify(Answer(6), mac.Id, hash, nonce) == (2560, 1440, 60) &&
+            DesktopWire.Verify(Answer(7), mac.Id, hash, nonce) == (3840, 2160, 60) &&
+            DesktopWire.Verify(Answer(8), mac.Id, hash, nonce) == (0, 0, 60),
+            "signed MCD1 modes 6/7/8 select 1440p, 4K and the native primary at 60 fps");
         bool Refused(byte[] answer, string id, string pin, string challenge)
         {
             try { DesktopWire.Verify(answer, id, pin, challenge); return false; }
@@ -31,12 +35,14 @@ internal static class DesktopWireTests
         edited[0] = 2;
         check(Refused(Answer(0), other.Id, hash, nonce) && Refused(Answer(0), mac.Id, hash, PeerPacket.RandomHex()) &&
             Refused(Answer(0), mac.Id, new string('0', 64), nonce) && Refused(edited, mac.Id, hash, nonce) &&
-            Refused(Answer(6), mac.Id, hash, nonce) && Refused(Array.Empty<byte>(), mac.Id, hash, nonce),
+            Refused(Answer(9), mac.Id, hash, nonce) && Refused(Array.Empty<byte>(), mac.Id, hash, nonce),
             "desktop does not accept wrong identities, modes, tokens, certificates or damaged answers");
         var native = Answer(5);
         native[0] = 4;
-        check(Refused(native, mac.Id, hash, nonce) && Refused(Answer(9), mac.Id, hash, nonce),
-            "new quality modes are bound to the authenticated selection");
+        var native60 = Answer(8);
+        native60[0] = 5;
+        check(Refused(native, mac.Id, hash, nonce) && Refused(native60, mac.Id, hash, nonce),
+            "desktop signatures bind both resolution and frame rate");
         bool Valid(params byte[] packet) => DesktopInteraction.Valid(packet, 1280, 720);
         check(Valid(1, 4, 255, 2, 207) && !Valid(1, 5, 0, 2, 207) && !Valid(1, 4, 255, 2, 208)
             && Valid(2, 3, 1, 0, 0) && !Valid(2, 4, 0, 0, 0) && !Valid(2, 1, 2, 0, 0) &&
@@ -51,10 +57,13 @@ internal static class DesktopWireTests
             "keyboard events are limited to mapped keys and flags");
         using var ms = new MemoryStream();
         DesktopWire.SizeAsync(ms, 1280, 720, default).GetAwaiter().GetResult();
-        wire.FrameAsync(ms, new byte[] { 0, 0, 1, 5, 1 }, default).GetAwaiter().GetResult();
+        var buffer = new byte[] { 0, 0, 0, 0, 0, 0, 1, 5, 1, 97, 98 };
+        wire.FrameAsync(ms, new ArraySegment<byte>(buffer, 4, 5), default).GetAwaiter().GetResult();
         wire.PongAsync(ms, new byte[] { 0, 1, 2, 3, 4 }, default).GetAwaiter().GetResult();
         check(ms.ToArray().SequenceEqual(new byte[] { 5, 0, 2, 208, 0, 0, 0, 5, 0, 0, 1, 5, 1,
-              0, 0, 0, 0, 1, 2, 3, 4 }), "video and heartbeat boundaries");
+              0, 0, 0, 0, 1, 2, 3, 4 }), "video and heartbeat boundaries exclude unused buffer capacity");
+        try { _ = wire.FrameAsync(ms, new ArraySegment<byte>(buffer), default); throw new Exception("missing frame prefix"); }
+        catch (InvalidDataException) { check(true, "video cannot overwrite payload when header space is missing"); }
         using var sizes = new MemoryStream();
         DesktopWire.SizeAsync(sizes, 3840, 2160, default).GetAwaiter().GetResult();
         DesktopWire.SizeAsync(sizes, 2160, 4096, default).GetAwaiter().GetResult();

@@ -18,7 +18,7 @@ internal static class DesktopEncoding
         if (height < 2 || height > screenHeight || (height & 1) != 0)
             throw new ArgumentOutOfRangeException(nameof(height));
         if (!DesktopQuality.FitsFrame(width, height)) throw new ArgumentOutOfRangeException(nameof(width));
-        if (fps is not (30 or 60) || (fps == 60 && (width > 1920 || height > 1080)))
+        if (fps is not (30 or 60))
             throw new ArgumentOutOfRangeException(nameof(fps));
 
         // FFmpeg 7.1 ddagrab produces D3D11 with BGRA surfaces. NVENC can
@@ -29,14 +29,18 @@ internal static class DesktopEncoding
             width == screenWidth && height == screenHeight;
         string pixelFormat = codec == DesktopCodec.X264 ? "yuv420p" : "nv12";
         string scale = FormattableString.Invariant($"scale={width}:{height}:flags=fast_bilinear,format={pixelFormat},setsar=1");
+        // A 4K BGRA source is ~32 MiB per frame, even when downscaling.
+        // Parallelize conversion within a frame, without queuing extra frames.
+        int threads = fps == 60 && screenWidth * screenHeight > 1920 * 1080 && !(direct && dxgi)
+            ? Math.Min(8, Environment.ProcessorCount) : 2;
         string source = dxgi
             ? string.Format(CultureInfo.InvariantCulture,
-                "-filter_complex_threads 2 -filter_complex ddagrab=output_idx=0:framerate={0}:draw_mouse=1:" +
+                "-filter_complex_threads {4} -filter_complex ddagrab=output_idx=0:framerate={0}:draw_mouse=1:" +
                 "dup_frames=1:output_fmt=bgra:video_size={1}x{2}{3}[screen] -map [screen]",
-                fps, screenWidth, screenHeight, direct ? "" : ",hwdownload,format=bgra," + scale)
+                fps, screenWidth, screenHeight, direct ? "" : ",hwdownload,format=bgra," + scale, threads)
             : string.Format(CultureInfo.InvariantCulture,
                 "-f gdigrab -framerate {0} -draw_mouse 1 -offset_x 0 -offset_y 0 -video_size {1}x{2} " +
-                "-i desktop -map 0:v:0 -filter_threads 2 -vf {3}", fps, screenWidth, screenHeight, scale);
+                "-i desktop -map 0:v:0 -filter_threads {4} -vf {3}", fps, screenWidth, screenHeight, scale, threads);
 
         // Preserve the existing rates within 1080p. Beyond it, use area so a
         // wide or rotated native screen gets an appropriate bitrate.
@@ -44,9 +48,9 @@ internal static class DesktopEncoding
         {
             _ when width <= 1920 && height <= 1080 => height <= 720 ? 6000 : fps == 60 ? 18000 : 11000,
             <= 1280 * 720 => 6000,
-            <= 1920 * 1080 => 11000,
-            <= 2560 * 1440 => 20000,
-            _ => 40000
+            <= 1920 * 1080 => fps == 60 ? 18000 : 11000,
+            <= 2560 * 1440 => fps == 60 ? 30000 : 20000,
+            _ => fps == 60 ? 60000 : 40000
         };
         string bitrate = FormattableString.Invariant($" -b:v {rate}k");
         string encoder = codec switch

@@ -12,6 +12,7 @@ namespace MiTVCast;
 internal sealed class DesktopWire : IDisposable
 {
     internal const int Port = 18769;
+    internal const int HeaderSize = 4;
     private readonly X509Certificate2 certificate;
     private readonly string fingerprint;
     private readonly SemaphoreSlim writer = new(1, 1);
@@ -69,23 +70,30 @@ internal sealed class DesktopWire : IDisposable
     internal static Task SizeAsync(Stream stream, int width, int height, CancellationToken token) =>
         stream.WriteAsync(new[] { (byte)(width >> 8), (byte)width, (byte)(height >> 8), (byte)height }, 0, 4, token);
 
-    internal Task FrameAsync(Stream stream, byte[] frame, CancellationToken token)
+    internal Task FrameAsync(Stream stream, ArraySegment<byte> frame, CancellationToken token)
     {
-        if (frame.Length is < 5 or > 8388608) throw new InvalidDataException("视频帧长度无效。");
-        int n = frame.Length;
-        return WriteAsync(stream, new[] { (byte)(n >> 24), (byte)(n >> 16), (byte)(n >> 8), (byte)n }, frame, token);
+        if (frame.Offset != HeaderSize || frame.Count is < 5 or > DesktopVideo.AccessUnits.Limit)
+            throw new InvalidDataException("视频帧长度无效。");
+        // AccessUnits reserves four bytes before its borrowed payload. Send
+        // exactly this frame in one write, never the unused tail or next AUD.
+        var packet = frame.Array!;
+        int n = frame.Count;
+        packet[0] = (byte)(n >> 24);
+        packet[1] = (byte)(n >> 16);
+        packet[2] = (byte)(n >> 8);
+        packet[3] = (byte)n;
+        return WriteAsync(stream, packet, HeaderSize + n, token);
     }
 
     internal Task PongAsync(Stream stream, byte[] packet, CancellationToken token) =>
-        WriteAsync(stream, new byte[4], packet.Skip(1).ToArray(), token);
+        WriteAsync(stream, new byte[] { 0, 0, 0, 0, packet[1], packet[2], packet[3], packet[4] }, 8, token);
 
-    private async Task WriteAsync(Stream stream, byte[] header, byte[] body, CancellationToken token)
+    private async Task WriteAsync(Stream stream, byte[] packet, int count, CancellationToken token)
     {
         await writer.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            await stream.WriteAsync(header, 0, header.Length, token).ConfigureAwait(false);
-            await stream.WriteAsync(body, 0, body.Length, token).ConfigureAwait(false);
+            await stream.WriteAsync(packet, 0, count, token).ConfigureAwait(false);
         }
         finally { writer.Release(); }
     }
