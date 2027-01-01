@@ -122,10 +122,10 @@ internal class PlaybackSubtitles(context: Context) {
             .build()
     }
 
-    fun reset() {
+    fun reset(keepOff: Boolean = false) {
         tracks = emptyList()
         selected = null
-        off = false
+        if (!keepOff) off = false
         menu.reset(emptyList())
         view.setCues(emptyList())
     }

@@ -54,6 +54,15 @@ class MainActivity : Activity(), Player.Listener {
     private var url = ""
     private var title = ""
     private var live = false
+    private var liveMediaId: String? = null
+    private var liveSeek: LiveSeek? = null
+    private var followUp: Int? = null
+    private val seekTimeout = Runnable {
+        liveSeek?.clear()
+        player?.let { checkPlaybackEnd(it) }
+        publish()
+        showControls()
+    }
     private var offset = 0
     private var elapsed = 0
     private var duration = 0
@@ -198,19 +207,31 @@ class MainActivity : Activity(), Player.Listener {
         // Incoming playback has priority, including while the start sound is being prepared.
         intro?.dismiss()
         library.cancelPlaybackRequest()
-        releasePlayer()
+        val nextId = json.optString("mediaId").ifEmpty { null }
+        val continuing = live && json.optBoolean("live") && player != null &&
+            nextId != null && nextId == liveMediaId && !json.has("requestId")
+        val stayPaused = continuing && player?.playWhenReady == false
+        val queued = if (continuing) liveSeek?.followUp(json.optInt("offset")) else null
+        val fineTune = continuing && overlay.fineSeek
+        releasePlayer(continuing = continuing)
         url = rawUrl
         title = json.optString("title").ifBlank { "来自电脑的视频" }
         live = json.optBoolean("live")
         offset = json.optInt("offset", 0).coerceAtLeast(0)
-        if (json.has("mediaId")) {
-            val id = json.getString("mediaId")
+        liveMediaId = if (live) nextId else null
+        if (nextId != null) {
+            val id = nextId
             progress = history.Session(PlaybackHistory.fileKey(id), live, offset)
-            if (live && offset > 0 && offset == history.resumeSeconds(id)) {
+            if (live && !continuing && offset > 0 && offset == history.resumeSeconds(id)) {
                 overlay.resumedAt = playbackTime(offset * 1000L)
             }
         }
         duration = json.optInt("duration", 0).coerceAtLeast(0)
+        if (json.has("liveSeek")) {
+            liveSeek = LiveSeek(offset, duration)
+            followUp = queued
+            if (fineTune) enableFineSeek()
+        }
         elapsed = 0
         error = ""
         val item = MediaItem.Builder().setUri(url).apply {
@@ -219,10 +240,10 @@ class MainActivity : Activity(), Player.Listener {
         }.build()
         val source = ProgressiveMediaSource.Factory(OkHttpDataSource.Factory(client))
             .createMediaSource(item)
-        startPlayer(source)
+        startPlayer(source, stayPaused)
     }
 
-    private fun startPlayer(source: MediaSource) {
+    private fun startPlayer(source: MediaSource, paused: Boolean) {
         val exo = ExoPlayer.Builder(this).build()
         player = exo
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
@@ -237,13 +258,25 @@ class MainActivity : Activity(), Player.Listener {
         val start = progress?.startPosition(duration * 1000L) ?: 0L
         if (start > 0) overlay.resumedAt = playbackTime(start)
         exo.setMediaSource(source, start)
+        exo.playWhenReady = !paused
         exo.prepare()
-        exo.play()
     }
+
+    private fun seekable(exo: Player): Boolean =
+        if (live) liveSeek != null && server?.canSeek(url) == true else exo.isCurrentMediaItemSeekable
 
     private fun seek(position: Long) {
         val exo = player ?: return
-        if (!live && exo.isCurrentMediaItemSeekable) {
+        if (live) {
+            val stream = liveSeek ?: return
+            followUp = null
+            if (stream.request(position) { server?.requestSeek(url, it) == true }) {
+                overlay.resumedAt = null
+                handler.removeCallbacks(seekTimeout)
+                handler.postDelayed(seekTimeout, 8_000)
+                publish()
+            }
+        } else if (exo.isCurrentMediaItemSeekable) {
             val limit = exo.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
             val target = position.coerceIn(0, limit)
             progress?.manualSeek(target)
@@ -256,19 +289,27 @@ class MainActivity : Activity(), Player.Listener {
         if (event.repeatCount != 0 || remoteSeek?.keyCode == event.keyCode) return
         val fineTune = overlay.fineSeek
         finishRemoteSeek()
-        if (!live && exo.isCurrentMediaItemSeekable) {
-            val length = exo.duration.takeIf { it > 0 } ?: (duration * 1000L)
-            remoteSeek = RemoteSeek(event.keyCode, forward, event.eventTime, exo.currentPosition, length, fineTune)
+        if (seekable(exo)) {
+            val length = liveSeek?.lengthMs ?: exo.duration.takeIf { it > 0 } ?: (duration * 1000L)
+            val origin = followUp?.let { it * 1000L } ?: liveSeek?.originMs(exo.currentPosition)
+                ?: exo.currentPosition
+            remoteSeek = RemoteSeek(event.keyCode, forward, event.eventTime, origin, length, fineTune)
             overlay.resumedAt = null
             previewSeek.run()
         }
         showControls()
     }
 
+    private fun enableFineSeek() {
+        overlay.fineSeek = true
+        handler.removeCallbacks(endFineSeek)
+        handler.postDelayed(endFineSeek, 2_000)
+    }
+
     private fun finishRemoteSeek(releasedAt: Long? = null, restorePlayback: Boolean = true) {
+        val gesture = remoteSeek ?: return
         handler.removeCallbacks(endFineSeek)
         overlay.fineSeek = false
-        val gesture = remoteSeek ?: return
         remoteSeek = null
         handler.removeCallbacks(previewSeek)
         overlay.preview = null
@@ -277,10 +318,7 @@ class MainActivity : Activity(), Player.Listener {
         if (releasedAt != null) {
             val move = gesture.preview(releasedAt)
             seek(move.target)
-            if (move.speed > 0 || gesture.fineTune) {
-                overlay.fineSeek = true
-                handler.postAtTime(endFineSeek, releasedAt + 2_000L)
-            }
+            if (move.speed > 0 || gesture.fineTune) enableFineSeek()
         }
         if (resume) player?.play()
         if (restorePlayback) showControls()
@@ -292,8 +330,15 @@ class MainActivity : Activity(), Player.Listener {
         }
     }
 
-    private fun releasePlayer(completed: Boolean = false) {
+    private fun releasePlayer(completed: Boolean = false, continuing: Boolean = false) {
         finishRemoteSeek(restorePlayback = false)
+        handler.removeCallbacks(endFineSeek)
+        overlay.fineSeek = false
+        if (!continuing && liveSeek?.pending == true) server?.cancelSeek(url)
+        handler.removeCallbacks(seekTimeout)
+        liveMediaId = null
+        liveSeek = null
+        followUp = null
         player?.let { if (!completed) recordPosition(it) }
         progress?.finish(completed)
         progress = null
@@ -304,7 +349,7 @@ class MainActivity : Activity(), Player.Listener {
             it.release()
         }
         player = null
-        subtitles.reset()
+        subtitles.reset(keepOff = continuing)
         overlay.hasSubtitles = false
     }
 
@@ -323,13 +368,25 @@ class MainActivity : Activity(), Player.Listener {
         if (this.player !== player) return
         subtitles.update(player, events)
         overlay.hasSubtitles = subtitles.available
+        if (player.playbackState == Player.STATE_READY) {
+            followUp?.let { target ->
+                followUp = null
+                seek(target * 1000L)
+            }
+        }
+        checkPlaybackEnd(player)
+        publish()
+    }
+
+    private fun checkPlaybackEnd(player: Player) {
+        // Closing the old HTTP pipe can race the replacement load on the socket.
+        if (liveSeek?.pending == true) return
         if (player.playbackState == Player.STATE_ENDED || player.playerError != null) {
             // Keep the last resource and position in the terminal report until stop or load.
             readPosition(player)
             player.playerError?.let { error = describeError(it) }
             releasePlayer(completed = player.playbackState == Player.STATE_ENDED && player.playerError == null)
         }
-        publish()
     }
 
     private fun describeError(failure: PlaybackException): String {
@@ -364,7 +421,7 @@ class MainActivity : Activity(), Player.Listener {
 
     private fun readPosition(exo: Player) {
         elapsed = (exo.currentPosition.coerceAtLeast(0) / 1000).toInt()
-        if (exo.duration != C.TIME_UNSET && exo.duration >= 1000) {
+        if (!live && exo.duration != C.TIME_UNSET && exo.duration >= 1000) {
             duration = (exo.duration / 1000).toInt()
         }
     }
@@ -388,8 +445,9 @@ class MainActivity : Activity(), Player.Listener {
             .put("url", url).put("elapsed", elapsed).put("duration", duration).put("error", error))
         surface.keepScreenOn = exo != null
         // Only the TV display uses the original film timeline for a restarted stream.
-        overlay.render(state, title, elapsed + offset, if (duration > 0) duration + offset else 0,
-            error, !live && exo?.isCurrentMediaItemSeekable == true)
+        val target = liveSeek?.target
+        overlay.render(if (target != null) "TRANSITIONING" else state, title, target ?: (elapsed + offset),
+            if (duration > 0) duration + offset else 0, error, exo != null && seekable(exo))
         if (old != state || exo == null) showControls()
     }
 

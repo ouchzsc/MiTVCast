@@ -54,7 +54,7 @@ internal class SubtitleMenu(context: Context) : View(context) {
                 if (first) { choose(focus - 1); close() }
                 return true
             }
-            KeyEvent.KEYCODE_CAPTIONS -> { if (first) close(); return true }
+            KeyEvent.KEYCODE_CAPTIONS, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { if (first) close(); return true }
             else -> return false
         }
         focus = (focus + delta).coerceIn(rows.indices)
