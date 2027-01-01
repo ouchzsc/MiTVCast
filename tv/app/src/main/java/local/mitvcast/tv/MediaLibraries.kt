@@ -9,6 +9,7 @@ import org.json.JSONObject
 /** Each connected source owns its own breadcrumbs, page, focus, timeout and temporary file IDs. */
 internal class MediaLibraries(
     context: Context,
+    private val openOnline: (OnlineKind) -> Unit,
     private val browse: (LibrarySource, String, Int) -> Unit,
     private val select: (LibrarySource, String, String?) -> Unit,
     requestImage: (LibrarySource, String, String, Boolean) -> Unit
@@ -18,7 +19,8 @@ internal class MediaLibraries(
     private val pages = mutableMapOf<LibrarySource, LibraryView>()
     private val thumbnails = LibraryThumbnails(requestImage) { pages[it]?.invalidate() }
     private var grid = prefs.getBoolean("grid", true)
-    private val picker = DevicePicker(context, devices) { pages[it]?.status.orEmpty() }
+    private val focus = PickerFocus(devices)
+    private val picker = DevicePicker(context, devices, focus) { pages[it]?.status.orEmpty() }
     private val current get() = pages[devices.active]
     // The local TV always has a tile, even before the first share arrives. Only
     // an explicit choice of that tile or Back may reveal the receiver address.
@@ -127,6 +129,7 @@ internal class MediaLibraries(
         if (!opened) {
             if (!confirm) return false
             if (first) {
+                focus.reset()
                 showingReceiver = false
                 devices.open()
                 render()
@@ -141,14 +144,15 @@ internal class MediaLibraries(
         picker.finishDiscovery()
         when {
             confirm -> if (first) {
+                focus.kind?.let { openOnline(it); return true }
                 showingReceiver = devices.focused == null
                 devices.choose()
                 devices.active?.let { prefs.edit().putString("preferred", it.key).apply() }
             }
-            key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_LEFT -> devices.move(-1)
-            key == KeyEvent.KEYCODE_DPAD_DOWN || key == KeyEvent.KEYCODE_DPAD_RIGHT -> devices.move(1)
-            key == KeyEvent.KEYCODE_PAGE_UP -> devices.move(-DevicePicker.PAGE)
-            key == KeyEvent.KEYCODE_PAGE_DOWN -> devices.move(DevicePicker.PAGE)
+            key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_LEFT -> focus.move(-1)
+            key == KeyEvent.KEYCODE_DPAD_DOWN || key == KeyEvent.KEYCODE_DPAD_RIGHT -> focus.move(1)
+            key == KeyEvent.KEYCODE_PAGE_UP -> focus.move(-DevicePicker.PAGE)
+            key == KeyEvent.KEYCODE_PAGE_DOWN -> focus.move(DevicePicker.PAGE)
             else -> return false
         }
         render()

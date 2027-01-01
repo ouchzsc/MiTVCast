@@ -21,12 +21,14 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.net.Proxy
+import java.security.MessageDigest
 import kotlin.math.roundToInt
 
 @UnstableApi
@@ -35,6 +37,10 @@ class MainActivity : Activity(), Player.Listener {
     private lateinit var overlay: ReceiverOverlay
     private lateinit var subtitles: PlaybackSubtitles
     private lateinit var library: MediaLibraries
+    private val onlineHttp = OnlineHttp()
+    private lateinit var online: OnlineLibrary
+    private var onlinePlaying = false
+        set(value) { field = value; overlay.onlineSource = value }
     private var intro: StartupMark? = null
     private var skipKey: Int? = null
     private lateinit var history: PlaybackHistory
@@ -109,7 +115,8 @@ class MainActivity : Activity(), Player.Listener {
         history = PlaybackHistory(prefs.getString("positions", null)) {
             prefs.edit().putString("positions", it).apply()
         }
-        library = MediaLibraries(this, { source, id, offset -> server?.browse(source, id, offset) },
+        online = OnlineLibrary(this, onlineHttp, ::playOnline)
+        library = MediaLibraries(this, { kind -> online.open(kind); showControls() }, { source, id, offset -> server?.browse(source, id, offset) },
             { source, id, requestId -> server?.select(source, id, requestId) },
             { source, id, token, backdrop -> server?.artwork(source, id, token, backdrop) })
         val root = FrameLayout(this).apply {
@@ -119,6 +126,7 @@ class MainActivity : Activity(), Player.Listener {
             addView(subtitles.view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
             addView(subtitles.menu, FrameLayout.LayoutParams(-1, -1))
             addView(library, FrameLayout.LayoutParams(-1, -1))
+            addView(online.view, FrameLayout.LayoutParams(-1, -1))
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resizeVideo() }
         }
         if (savedInstanceState == null && motionEnabled(this)) {
@@ -173,6 +181,7 @@ class MainActivity : Activity(), Player.Listener {
     }
 
     override fun onStop() {
+        online.reset()
         library.reset()
         stopPlayback()
         val previous = server
@@ -184,8 +193,14 @@ class MainActivity : Activity(), Player.Listener {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        online.destroy()
+        super.onDestroy()
+    }
+
     private fun command(json: JSONObject) {
         val op = json.optString("op")
+        if (onlinePlaying && op != "load") return
         // A command from the computer takes precedence over an unfinished preview.
         finishRemoteSeek(restorePlayback = op == "seek")
         when (op) {
@@ -214,6 +229,8 @@ class MainActivity : Activity(), Player.Listener {
         val queued = if (continuing) liveSeek?.followUp(json.optInt("offset")) else null
         val fineTune = continuing && overlay.fineSeek
         releasePlayer(continuing = continuing)
+        onlinePlaying = false
+        overlay.onlineLive = false
         url = rawUrl
         title = json.optString("title").ifBlank { "来自电脑的视频" }
         live = json.optBoolean("live")
@@ -241,6 +258,36 @@ class MainActivity : Activity(), Player.Listener {
         val source = ProgressiveMediaSource.Factory(OkHttpDataSource.Factory(client))
             .createMediaSource(item)
         startPlayer(source, stayPaused)
+    }
+
+    private fun playOnline(entry: OnlineEntry, channel: Boolean) {
+        val address = runCatching { onlineHttp.validate(entry.url) }.getOrNull() ?: return
+        releasePlayer()
+        onlinePlaying = true
+        overlay.onlineLive = channel
+        // Private online URLs, including signed queries, never enter LAN state or history.
+        url = ""
+        offset = 0
+        elapsed = 0
+        duration = 0
+        title = entry.title.takeUnless { "://" in it || '?' in it } ?: "在线播放"
+        live = channel
+        error = ""
+        if (!channel) {
+            val key = MessageDigest.getInstance("SHA-256").digest(address.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            progress = history.Session("online:$key", false, 0)
+        }
+        val data = OkHttpDataSource.Factory(onlineHttp.client)
+        val item = MediaItem.fromUri(address)
+        val source = if (entry.hls || item.localConfiguration?.uri?.path?.endsWith(".m3u8", true) == true) {
+            HlsMediaSource.Factory(data).createMediaSource(item)
+        } else {
+            ProgressiveMediaSource.Factory(data).createMediaSource(item)
+        }
+        startPlayer(source, paused = false)
+        publish()
+        showControls()
     }
 
     private fun startPlayer(source: MediaSource, paused: Boolean) {
@@ -355,6 +402,8 @@ class MainActivity : Activity(), Player.Listener {
 
     private fun stopPlayback() {
         releasePlayer()
+        onlinePlaying = false
+        overlay.onlineLive = false
         error = ""
         url = ""
         elapsed = 0
@@ -385,11 +434,20 @@ class MainActivity : Activity(), Player.Listener {
             // Keep the last resource and position in the terminal report until stop or load.
             readPosition(player)
             player.playerError?.let { error = describeError(it) }
+            if (onlinePlaying && error.isEmpty()) {
+                onlinePlaying = false
+                overlay.onlineLive = false
+            }
             releasePlayer(completed = player.playbackState == Player.STATE_ENDED && player.playerError == null)
         }
     }
 
     private fun describeError(failure: PlaybackException): String {
+        if (onlinePlaying) return when (failure.errorCode / 1000) {
+            2 -> "无法连接在线片源，请返回重试或更换线路"
+            3, 4 -> "这台电视不支持当前格式，请返回更换片源"
+            else -> "在线播放失败，请返回重试"
+        }
         val reason = when (failure.errorCode / 1000) {
             2 -> "无法读取视频，请检查电脑的连接并重新投屏"
             3 -> "无法识别视频格式，请换一个视频试试"
@@ -441,8 +499,14 @@ class MainActivity : Activity(), Player.Listener {
             exo.isPlaying -> "PLAYING"
             else -> "TRANSITIONING"
         }
-        server?.broadcast(JSONObject().put("op", "state").put("state", state)
-            .put("url", url).put("elapsed", elapsed).put("duration", duration).put("error", error))
+        val report = JSONObject().put("op", "state")
+        if (onlinePlaying) {
+            report.put("state", "STOPPED").put("url", "").put("elapsed", 0).put("duration", 0).put("error", "")
+        } else {
+            report.put("state", state).put("url", url).put("elapsed", elapsed)
+                .put("duration", duration).put("error", error)
+        }
+        server?.broadcast(report)
         surface.keepScreenOn = exo != null
         // Only the TV display uses the original film timeline for a restarted stream.
         val target = liveSeek?.target
@@ -453,7 +517,8 @@ class MainActivity : Activity(), Player.Listener {
 
     private fun showControls() {
         val browsing = state == "STOPPED" && library.opened
-        library.display(browsing)
+        online.display(browsing)
+        library.display(browsing && !online.opened)
         overlay.canBrowse = error.isEmpty() || library.opened
         val visible = !browsing && !subtitles.menu.opened
         overlay.visibility = if (visible) View.VISIBLE else View.INVISIBLE
@@ -471,6 +536,9 @@ class MainActivity : Activity(), Player.Listener {
             return true
         }
         val first = event.repeatCount == 0
+        if (state == "STOPPED" && online.opened) {
+            return online.keyDown(keyCode, first) || super.onKeyDown(keyCode, event)
+        }
         if (state == "STOPPED" && library.keyDown(keyCode, first)) {
             showControls()
             return true
@@ -487,6 +555,17 @@ class MainActivity : Activity(), Player.Listener {
                 showControls()
             }
             return true
+        }
+        if (onlinePlaying && live) {
+            val delta = when (keyCode) {
+                KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+                KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_DPAD_LEFT -> -1
+                else -> 0
+            }
+            if (delta != 0) {
+                if (first) online.channel(delta)
+                return true
+            }
         }
         val forward = keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
         if (forward || keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
@@ -533,6 +612,7 @@ class MainActivity : Activity(), Player.Listener {
             intro != null -> intro?.dismiss()
             subtitles.menu.opened -> { subtitles.menu.close(); showControls() }
             player != null || error.isNotEmpty() -> stopPlayback()
+            online.opened -> { online.back(); showControls() }
             library.back() -> showControls()
             else -> super.onBackPressed()
         }
