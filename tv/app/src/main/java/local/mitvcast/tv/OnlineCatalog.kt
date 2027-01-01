@@ -30,6 +30,8 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
     fun load(address: String, live: Boolean): List<OnlineEntry> =
         Request().read(address, live, null)
 
+    fun localPlaylist(text: String): List<OnlineEntry> = Request().local(text)
+
     fun episodes(entry: OnlineEntry): List<OnlineEntry> {
         if (entry.detail) return Request().read(entry.url, false, entry)
         val url = resolve(null, entry.url) ?: throw Invalid("播放地址无效")
@@ -43,6 +45,16 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
         private val visited = mutableSetOf<HttpUrl>()
         private var remaining = MAX_TOTAL
         private var sites = 0
+
+        fun local(text: String): List<OnlineEntry> {
+            require(text.length <= MAX_TOTAL)
+            val raw = text.trimStart { it.isWhitespace() || it == '\uFEFF' }
+            require(raw.lineSequence().first().trim().substringBefore(' ').equals("#EXTM3U", true))
+            require(raw.lineSequence().none { it.trimStart().startsWith("#EXT-X-", true) })
+            playlist(raw, null, "")
+            if (entries.isEmpty()) throw Invalid("片单中没有可播放的绝对地址")
+            return entries.values.toList()
+        }
 
         fun read(address: String, live: Boolean, detail: OnlineEntry?): List<OnlineEntry> {
             val base = resolve(null, address) ?: throw Invalid("请输入有效的 HTTP 或 HTTPS 地址")
@@ -157,10 +169,10 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
             }
         }
 
-        private fun playlist(text: String, base: HttpUrl, site: String) {
+        private fun playlist(text: String, base: HttpUrl?, site: String) {
             val lines = text.lineSequence().map { it.trim() }
             // An HLS manifest describes one programme, not a list of selectable segments.
-            if (lines.take(64).any { it.startsWith("#EXT-X-", ignoreCase = true) }) {
+            if (base != null && lines.take(64).any { it.startsWith("#EXT-X-", ignoreCase = true) }) {
                 add(base, site.ifEmpty { "在线视频" }, "", hls = true)
                 return
             }

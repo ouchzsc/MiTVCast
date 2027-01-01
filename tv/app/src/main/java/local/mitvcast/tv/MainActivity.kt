@@ -1,6 +1,7 @@
 package local.mitvcast.tv
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
@@ -178,6 +179,15 @@ class MainActivity : Activity(), Player.Listener {
         server = current
         current.start()
         tick.run()
+    }
+
+    @Deprecated("Activity result callback for the system document picker")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (online.onFileResult(requestCode, data?.data?.takeIf { resultCode == RESULT_OK })) {
+            showControls()
+        } else {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
     }
 
     override fun onStop() {
