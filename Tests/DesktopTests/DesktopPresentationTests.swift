@@ -27,6 +27,35 @@ struct DesktopPresentationTests {
         }
     }
 
+    @Test func qualityMenuIncludesAllProfilesAndUnambiguousLabels() {
+        let menu = DesktopQuality.menuChoices
+        #expect(menu.first == .automatic)
+        #expect(menu.map(\.rawValue).sorted() == DesktopQuality.allCases.map(\.rawValue).sorted())
+        #expect(Set(menu.map(\.menuTitle)).count == menu.count)
+    }
+
+    @MainActor @Test func openSetupAdoptsQualityFromDevicePageWithoutAuthorizingConnection() throws {
+        let suite = UUID().uuidString
+        let settings = try #require(UserDefaults(suiteName: suite))
+        defer { settings.removePersistentDomain(forName: suite) }
+        let link = PeerControl(file: FileManager.default.temporaryDirectory.appendingPathComponent(suite), name: "Test")
+        let device = PeerComputer(id: suite, name: "Windows", platform: "Windows", address: nil,
+                                  allowsControl: true, allowsUpdates: false, canControl: false, canUpdate: false)
+        let session = DesktopSession(device: device, link: link, defaults: settings)
+        settings.set(DesktopQuality.uhd60.preference, forKey: DesktopSession.qualityKey(for: suite))
+        session.connect()
+        #expect(session.quality == .uhd60)
+        #expect(!session.busy)
+        #expect(session.canvas == nil)
+        guard case .failed = session.phase else {
+            Issue.record("Cannot connect without a current control grant")
+            return
+        }
+        session.selectQuality(.automatic)
+        #expect(session.phase == .idle)
+        #expect(settings.string(forKey: DesktopSession.qualityKey(for: suite)) == DesktopQuality.automatic.preference)
+    }
+
     @MainActor @Test func pointerCoordinatesUseTheRealStreamSize() throws {
         let bounds = CGRect(x: 0, y: 0, width: 960, height: 540)
         for (w, h) in [(2560, 1440), (3840, 2160), (3440, 1440), (2160, 3840)] {

@@ -23,10 +23,12 @@ public partial class MainWindow
 
     internal void PrepareForUpdateExit() => quitting = true;
 
-    private void ConfigurePeers()
+    private void ConfigurePeers(string[] args)
     {
-        peers = new PeerHost(UpgradeProfile.SettingsFile, HandlePeerAsync, acceptLanUpdate: AcceptLanUpdate);
-        var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        peers = new PeerHost(UpgradeProfile.SettingsFile, HandlePeerAsync, acceptLanUpdate: AcceptLanUpdate,
+            deviceName: localDeviceName);
+        AttachLibrary(new DesktopLibrary(this, peers));
+        peers.Changed += RefreshDevices;
         ContentRendered += FirstRender;
         void FirstRender(object? sender, EventArgs argsIgnored)
         {
@@ -37,6 +39,7 @@ public partial class MainWindow
                 peers.Restore(App.ExpectedProfile);
                 if (App.ExpectedProfile != null) UpgradeProfile.ConfirmRestored();
                 restored = true;
+                RefreshDevices();
                 RenderTray();
                 if (args.Contains("--setup-peers")) ShowPeers(this, new RoutedEventArgs());
                 else if (args.Contains("--background") && tray != null) Hide();
@@ -54,12 +57,16 @@ public partial class MainWindow
                 }
                 Message("无法恢复电脑互控。" + ex.Message);
             }
+            Intro.Begin(IsActive && ShowActivated && WindowState != WindowState.Minimized
+                && HomePage.IsVisible && !OverlayVisible && playback == null);
         }
         Closing += (_, e) =>
         {
+            Intro.Finish();
             if (quitting || tray == null || peers?.Enabled != true || Application.Current?.Dispatcher.HasShutdownStarted == true) return;
             e.Cancel = true;
             peerWindow?.Close();
+            if (localStream != null) { Viewer.Reset(); ViewerBack(); }
             Hide();
             if (!trayExplained)
             {
@@ -80,6 +87,7 @@ public partial class MainWindow
         var device = peers.Devices.FirstOrDefault(d => d.Id == sender);
         if (device?.Address == null || device.Platform != "Mac" || !peers.CanShareWith(sender, device.Address))
             throw new IOException("请在 Mac 刷新电脑列表后重试。");
+        Intro.Finish();
         var share = new DesktopShare(peers, device, () =>
         {
             desktopShare = null;
@@ -116,6 +124,7 @@ public partial class MainWindow
 
     private void Reveal()
     {
+        Intro.Finish();
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
@@ -124,6 +133,8 @@ public partial class MainWindow
     private void RenderTray()
     {
         bool enabled = peers?.Enabled == true;
+        SetLibraryPaused(!enabled);
+        RenderHomeState();
         PeersButton.Foreground = (Brush)FindResource(enabled ? "Mint" : "Muted");
         PeersButton.ToolTip = enabled ? "局域网电脑默认可控制和更新本机 MiTVCast。关闭窗口后将在系统托盘运行。" : "电脑互控已关闭";
         if (!enabled) { RemoveTray(); return; }
@@ -157,6 +168,7 @@ public partial class MainWindow
     private void DisposePeers()
     {
         StopDesktop();
+        if (peers != null) peers.Changed -= RefreshDevices;
         peers?.Dispose();
         RemoveTray();
     }
@@ -206,6 +218,7 @@ public partial class MainWindow
         switch (op)
         {
             case "play":
+                Intro.Finish();
                 if (playback != null) throw new IOException("正在投屏。暂停后请使用「继续」。");
                 if (!CastButton.IsEnabled || Target == null || libraryMovie != null)
                     throw new IOException("请先在对方电脑上选择本地视频和电视。");
@@ -230,7 +243,8 @@ public partial class MainWindow
     }
 
     private bool CanRestart(string sender) => !lifetime.IsCancellationRequested && peers?.AllowsUpdate(sender) == true &&
-        playback == null && inspecting == null && !busy && !dragging && desktopShare == null;
+        playback == null && inspecting == null && !busy && !dragging && desktopShare == null &&
+        !startingMovie && localStream == null && screening == null && desktopLibrary?.HasReaders != true;
 
     private bool CanRestartFromMac(string sender, IPAddress ip)
     {

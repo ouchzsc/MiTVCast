@@ -11,144 +11,148 @@ import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
 
-/** Artwork and captions in the same 1280 × 720 safe area as the list browser. */
+/** Cards draw from the thumbnail cache. Only the settled selection may use an HD backdrop. */
 internal class LibraryCards {
-    private val brush = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val pen = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val box = RectF()
     private val shape = Path()
-    private val mint = 0xff77f4d6.toInt()
-    private val white = 0xfff3f7ff.toInt()
-    private val ink = 0xff0b293c.toInt()
-    private fun gradient(start: Long, end: Long) = LinearGradient(0f, 0f, 235f, 150f,
-        start.toInt(), end.toInt(), Shader.TileMode.CLAMP)
-    private val folderFill = gradient(0xff504534, 0xff2b2830)
-    private val seedFill = gradient(0xff473c71, 0xff282343)
-    private val movies = arrayOf(
-        gradient(0xff176772, 0xff103249), gradient(0xff3c5383, 0xff192946),
-        gradient(0xff406168, 0xff1f3343), gradient(0xff7f4657, 0xff352537)
-    )
-    private val tab = Path().apply {
-        moveTo(-43f, -25f)
-        quadTo(-43f, -32f, -36f, -32f)
-        lineTo(-14f, -32f); lineTo(-4f, -23f); lineTo(34f, -23f)
-        quadTo(40f, -23f, 40f, -17f)
-        lineTo(40f, 26f); lineTo(-43f, 26f); close()
-    }
-    private val triangle = Path().apply {
-        moveTo(-7f, -13f); lineTo(13f, 0f); lineTo(-7f, 13f); close()
-    }
+    private val play = Path().apply { moveTo(-5f, -9f); lineTo(10f, 0f); lineTo(-5f, 9f); close() }
+    private val panel = 0xff202023.toInt()
+    private val black = TvStyle.BASE
+    private val side = LinearGradient(275f, 0f, 990f, 0f,
+        intArrayOf(black, 0xde0b0b0c.toInt(), 0x470b0b0c, 0x000b0b0c),
+        floatArrayOf(0f, 0.22f, 0.66f, 1f), Shader.TileMode.CLAMP)
+    private val fade = LinearGradient(0f, 0f, 0f, 384f,
+        intArrayOf(0xba0b0b0c.toInt(), 0x140b0b0c, 0x000b0b0c, 0x880b0b0c.toInt(), black),
+        floatArrayOf(0f, .33f, .55f, .80f, 1f), Shader.TileMode.CLAMP)
+    private val cardFade = LinearGradient(0f, 68f, 0f, 149f,
+        intArrayOf(0x00000000, 0x63000000, 0xe0000000.toInt()), floatArrayOf(0f, .44f, 1f),
+        Shader.TileMode.CLAMP)
+    private val placeholder = LinearGradient(0f, 0f, 267f, 149f,
+        intArrayOf(0xff35353a.toInt(), 0xff1b1b20.toInt()), null, Shader.TileMode.CLAMP)
+    private val backdrop = LinearGradient(330f, 0f, 1280f, 0f, black, 0xff3d1a22.toInt(), Shader.TileMode.CLAMP)
 
-    fun draw(c: Canvas, slot: Int, name: String, folder: Boolean, seed: Boolean,
-             format: String, bitmap: Bitmap?, focused: Boolean) {
-        c.save()
-        c.translate(76f + (slot % LibraryLayout.COLUMNS) * 287f, 155f + (slot / LibraryLayout.COLUMNS) * 207f)
-        brush.color = if (focused) mint else 0xff1a2a40.toInt()
-        if (focused) c.drawRoundRect(-4f, -4f, 271f, 192f, 18f, 18f, brush)
-        else c.drawRoundRect(0f, 0f, 267f, 188f, 15f, 15f, brush)
-        c.save()
-        shape.rewind()
-        shape.addRoundRect(0f, 0f, 267f, 188f, 15f, 15f, Path.Direction.CW)
-        c.clipPath(shape)
-        c.clipRect(0f, 0f, 267f, 141f)
-        if (bitmap != null) {
-            photo(c, bitmap, 267f, 141f)
-        } else {
-            brush.shader = when {
-                folder -> folderFill
-                seed -> seedFill
-                else -> movies[(name.hashCode() ushr 1) % movies.size]
-            }
-            c.drawRect(0f, 0f, 267f, 141f, brush)
-            brush.shader = null
-            c.save()
-            c.translate(133.5f, 70.5f)
-            when {
-                folder -> folder(c)
-                seed -> download(c)
-                else -> movie(c)
-            }
-            c.restore()
-        }
-        if (!folder) {
-            val badge = if (seed) "BT" else format
-            brush.typeface = Typeface.DEFAULT_BOLD
-            brush.textSize = 15f
-            val label = TextUtils.ellipsize(badge, brush, 102f, TextUtils.TruncateAt.END).toString()
-            brush.color = 0xb9091426.toInt()
-            c.drawRoundRect(12f, 11f, 30f + brush.measureText(label), 37f, 7f, 7f, brush)
-            brush.color = if (seed) 0xffdccfff.toInt() else white
-            c.drawText(label, 21f, 29.5f, brush)
-        }
-        c.restore()
-
-        val title = if (folder) name else name.substringBeforeLast('.').ifBlank { name }
-        brush.typeface = if (focused) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        brush.textSize = 21f
-        brush.color = if (focused) ink else white
-        val short = TextUtils.ellipsize(title, brush, 237f, TextUtils.TruncateAt.MIDDLE)
-        c.drawText(short.toString(), 15f, 172f, brush)
-        c.restore()
-    }
-
-    fun details(c: Canvas, image: Bitmap) {
-        c.save()
-        c.translate(885f, 190f)
-        shape.rewind()
-        shape.addRoundRect(0f, 0f, 299f, 149f, 13f, 13f, Path.Direction.CW)
-        c.clipPath(shape)
-        photo(c, image, 299f, 149f)
-        c.restore()
+    private fun shade(c: Canvas, gradient: Shader, w: Float, h: Float) {
+        pen.color = TvStyle.WHITE
+        pen.shader = gradient
+        c.drawRect(0f, 0f, w, h, pen)
+        pen.shader = null
     }
 
     private fun photo(c: Canvas, image: Bitmap, width: Float, height: Float) {
-        brush.color = 0xff101d31.toInt()
-        c.drawRect(0f, 0f, width, height, brush)
         val ratio = image.width.toFloat() / image.height
-        // Keep a portrait cover intact. Landscape frames fill the card.
         val scale = if (ratio < 1.25f) height / image.height else maxOf(width / image.width, height / image.height)
         val x = (width - image.width * scale) / 2
         val y = (height - image.height * scale) / 2
         box.set(x, y, width - x, height - y)
-        c.drawBitmap(image, null, box, brush)
+        pen.color = TvStyle.WHITE
+        c.drawBitmap(image, null, box, pen)
     }
 
-    private fun folder(c: Canvas) {
-        brush.color = 0x0cfff2c4
-        c.drawCircle(0f, 0f, 65f, brush)
-        brush.color = 0x13fff2c4
-        c.drawCircle(0f, 0f, 53f, brush)
-        brush.color = 0xffd79841.toInt()
-        c.drawPath(tab, brush)
-        brush.color = 0xfffff3cc.toInt()
-        c.drawRoundRect(-36f, -17f, 34f, 15f, 5f, 5f, brush)
-        brush.color = 0xffffd683.toInt()
-        c.drawRoundRect(-43f, -10f, 43f, 30f, 7f, 7f, brush)
+    fun backdrop(c: Canvas, image: Bitmap?) {
+        c.drawColor(black)
+        shade(c, backdrop, 1280f, 384f)
+        if (image != null) {
+            c.save()
+            c.translate(284f, 0f)
+            c.clipRect(0f, 0f, 996f, 384f)
+            // Give the photo more room beneath the fade so the top stays in frame.
+            photo(c, image, 996f, 438f)
+            c.restore()
+        }
+        shade(c, side, 1280f, 384f)
+        shade(c, fade, 1280f, 384f)
     }
 
-    private fun movie(c: Canvas) {
-        brush.color = 0x13ffffff
-        c.drawCircle(0f, 0f, 86f, brush)
-        brush.color = 0x14ffffff
-        c.drawCircle(0f, 0f, 64f, brush)
-        brush.color = 0x25ffffff
-        c.drawCircle(0f, 0f, 44f, brush)
-        brush.color = white
-        c.drawCircle(0f, 0f, 30f, brush)
-        brush.color = 0xff1d3651.toInt()
-        c.drawPath(triangle, brush)
+    /** A stacked frame represents an episode collection even if art is missing. */
+    private fun symbol(c: Canvas, group: Boolean, color: Int, scale: Float = 1f) {
+        c.save()
+        c.scale(scale, scale)
+        pen.color = color
+        if (group) {
+            c.drawRoundRect(-7f, -9f, 7f, -7f, 1f, 1f, pen)
+            c.drawRoundRect(-10f, -5f, 10f, -3f, 1f, 1f, pen)
+            c.drawRoundRect(-12f, -1f, 12f, 11f, 2f, 2f, pen)
+        } else c.drawPath(play, pen)
+        c.restore()
     }
 
-    private fun download(c: Canvas) {
-        brush.color = 0x16dbd0ff
-        c.drawCircle(0f, 0f, 59f, brush)
-        brush.color = 0x25dbd0ff
-        c.drawCircle(0f, 0f, 44f, brush)
-        brush.color = 0xffdfd1ff.toInt()
-        brush.strokeWidth = 6f
-        brush.strokeCap = Paint.Cap.ROUND
-        c.drawLine(0f, -24f, 0f, 9f, brush)
-        c.drawLine(-14f, -3f, 0f, 11f, brush)
-        c.drawLine(14f, -3f, 0f, 11f, brush)
-        c.drawLine(-20f, 23f, 20f, 23f, brush)
+    fun prompt(c: Canvas, x: Float, y: Float, group: Boolean, action: String, active: Boolean) {
+        c.save()
+        c.translate(x, y)
+        pen.color = if (active) TvStyle.WHITE else 0x38ffffff
+        c.drawRoundRect(0f, 0f, 133f, 44f, 6f, 6f, pen)
+        val color = if (active) TvStyle.INK else TvStyle.WHITE
+        c.translate(35f, 22f)
+        symbol(c, group, color, .9f)
+        pen.textSize = 22f
+        pen.typeface = Typeface.DEFAULT_BOLD
+        c.drawText(action, 24f, 8f, pen)
+        c.restore()
+    }
+
+    fun tile(c: Canvas, slot: Int, title: String, group: Boolean,
+             badge: String?, image: Bitmap?, focused: Boolean) {
+        c.save()
+        c.translate(76f + slot % LibraryLayout.COLUMNS * 286f, 332f + slot / LibraryLayout.COLUMNS * 166f)
+        if (focused) {
+            c.scale(1.025f, 1.025f, 135f, 74.5f)
+            pen.color = TvStyle.WHITE
+            c.drawRoundRect(-3f, -3f, 273f, 152f, 10f, 10f, pen)
+        }
+        shape.rewind()
+        shape.addRoundRect(0f, 0f, 270f, 149f, 7f, 7f, Path.Direction.CW)
+        c.clipPath(shape)
+        shade(c, placeholder, 270f, 149f)
+        if (image != null) photo(c, image, 270f, 149f) else {
+            c.save()
+            c.translate(135f, 65f)
+            symbol(c, group, 0x87ffffff.toInt(), 1.6f)
+            c.restore()
+        }
+        shade(c, cardFade, 270f, 149f)
+        if (badge != null) {
+            pen.typeface = Typeface.DEFAULT_BOLD
+            pen.textSize = 15f
+            val left = 241f - pen.measureText(badge)
+            pen.color = 0xc2000000.toInt()
+            c.drawRoundRect(left, 10f, 259f, 37f, 4f, 4f, pen)
+            pen.color = TvStyle.WHITE
+            c.drawText(badge, left + 9f, 29f, pen)
+        }
+        pen.typeface = if (focused) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        pen.textSize = 20f
+        pen.color = TvStyle.WHITE
+        val short = TextUtils.ellipsize(title, pen, 242f, TextUtils.TruncateAt.MIDDLE)
+        c.drawText(short.toString(), 14f, 132f, pen)
+        c.restore()
+    }
+
+    fun rowImage(c: Canvas, x: Float, y: Float, image: Bitmap?, group: Boolean) {
+        c.save()
+        c.translate(x, y)
+        shape.rewind()
+        shape.addRoundRect(0f, 0f, 86f, 47f, 4f, 4f, Path.Direction.CW)
+        c.clipPath(shape)
+        c.drawColor(panel)
+        if (image != null) photo(c, image, 86f, 47f) else {
+            c.translate(43f, 23f)
+            symbol(c, group, TvStyle.SOFT)
+        }
+        c.restore()
+    }
+
+    fun poster(c: Canvas, image: Bitmap?, group: Boolean) {
+        c.save()
+        c.translate(765f, 160f)
+        shape.rewind()
+        shape.addRoundRect(0f, 0f, 439f, 247f, 10f, 10f, Path.Direction.CW)
+        c.clipPath(shape)
+        shade(c, placeholder, 439f, 247f)
+        if (image != null) photo(c, image, 439f, 247f) else {
+            c.translate(220f, 123f)
+            symbol(c, group, TvStyle.SOFT, 2.4f)
+        }
+        c.restore()
     }
 }

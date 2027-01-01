@@ -47,9 +47,10 @@ internal sealed class PeerHost : IDisposable
     private long searchTime;
     private int generation;
     public event Action? Changed;
+    public Func<string, IPAddress, string, Task<string>>? LibraryHandler { get; set; }
     public string? Failure { get; private set; }
     public bool Enabled => settings.Enabled && identity != null;
-    public string Name { get; } = Environment.MachineName;
+    public string Name { get; }
     public string ShortId => identity?.ShortId ?? "不可用";
     public IEnumerable<PeerDevice> Devices => devices.Values.OrderByDescending(d => d.Online)
         .ThenBy(d => d.Name).ThenBy(d => d.Id, StringComparer.Ordinal);
@@ -58,13 +59,15 @@ internal sealed class PeerHost : IDisposable
     {
         internal readonly string Id;
         internal readonly IPAddress Address;
+        internal readonly bool Library;
         internal readonly TaskCompletionSource<PeerPacket> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal Pending(string id, IPAddress address) { Id = id; Address = address; }
+        internal Pending(string id, IPAddress address, bool library) { Id = id; Address = address; Library = library; }
     }
 
     public PeerHost(string file, Func<string, string, Task<string>> control, IPeerLink? transport = null,
-        Action<string, IPAddress, LanRelease>? acceptLanUpdate = null)
+        Action<string, IPAddress, LanRelease>? acceptLanUpdate = null, string? deviceName = null)
     {
+        Name = deviceName ?? LocalDeviceName.Current;
         link = transport ?? new PeerLan();
         link.Received += Receive;
         this.file = file;
@@ -115,6 +118,9 @@ internal sealed class PeerHost : IDisposable
     internal bool CanShareWith(string id, IPAddress address) =>
         Active(id, address) && devices[id].Platform == "Mac" && Granted(id) != PeerAccess.None;
 
+    public bool AllowsLibrary(string id, IPAddress address) =>
+        link.Ready && Active(id, address) && Granted(id) != PeerAccess.None;
+
     public bool AllowsUpdate(string id) => Active(id) && Granted(id) == PeerAccess.Update;
 
     internal bool AllowsLanUpdate(string id, IPAddress address) =>
@@ -136,6 +142,7 @@ internal sealed class PeerHost : IDisposable
         settings.Limits = updated;
         try { settings.Save(file); }
         catch { settings.Limits = original; throw; }
+        history.ForgetReplies(id);
         if (!device.Online && access == PeerAccess.Update) devices.Remove(id);
         Changed?.Invoke();
     }
@@ -219,7 +226,7 @@ internal sealed class PeerHost : IDisposable
         {
             // Never run a command on first contact. Ask the Mac to answer
             // our discovery challenge and wait for a signed request retry.
-            if (p.Op == "desk1" && search != null && PeerPacket.Now - searchTime is >= 0 and <= 4 &&
+            if ((p.Op is "desk1" or "lib1") && search != null && PeerPacket.Now - searchTime is >= 0 and <= 4 &&
                 desktopProbes.Count < 12 && desktopProbes.Add(ip))
                 link.Send(ip, PeerPacket.Create(identity!, "*", search, "find", Name, "", PeerPacket.Now));
             return;
@@ -245,7 +252,7 @@ internal sealed class PeerHost : IDisposable
         try
         {
             // Persist mutating nonces before execution, including across update restarts.
-            if (p.Op is not ("status" or "check"))
+            if (p.Op is not ("status" or "check") && !p.TransientLibraryRequest)
             {
                 try
                 {
@@ -265,40 +272,81 @@ internal sealed class PeerHost : IDisposable
                 acceptLanUpdate(p.From, ip, release);
                 text = "LAN1";
             }
+            else if (p.Op == "lib1")
+            {
+                if (!AllowsLibrary(p.From, ip) || LibraryHandler == null)
+                    throw new IOException("对方尚未共享视频。");
+                text = await LibraryHandler(p.From, ip, p.Value);
+                if (Encoding.UTF8.GetByteCount(text) > 480 || !PeerPacket.SafeText(text) || text.Trim() != text)
+                    throw new IOException("共享视频响应无效。");
+            }
             else text = await control(p.From, p.Op);
         }
         catch (IOException ex) { op = "err"; text = ex.Message; }
         catch { op = "err"; text = "操作失败，请在对方电脑上查看。"; }
         if (generation != sourceGeneration || Granted(p.From) == PeerAccess.None) return;
-        if (Encoding.UTF8.GetByteCount(text) > 480 || text.Any(char.IsControl)) text = op == "ok" ? "请求已处理" : "操作失败，请在对方电脑上查看。";
+        if (p.Op == "lib1" && !AllowsLibrary(p.From, ip)) return;
+        if (Encoding.UTF8.GetByteCount(text) > 480 || !PeerPacket.SafeText(text)) text = op == "ok" ? "请求已处理" : "操作失败，请在对方电脑上查看。";
         var reply = PeerPacket.Create(identity!, p.From, p.Nonce, op, Name, text, PeerPacket.Now);
         history.Complete(p, reply);
         link.Send(ip, reply);
     }
 
-    public async Task<string> RequestAsync(PeerDevice device, string op)
+    public Task<string> RequestAsync(PeerDevice device, string op) => RequestCoreAsync(device, op, "");
+
+    public Task<string> LibraryRequestAsync(PeerDevice peer, string value, CancellationToken token = default) =>
+        RequestCoreAsync(peer, "lib1", value, token);
+
+    private async Task<string> RequestCoreAsync(PeerDevice device, string op, string value,
+        CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (!Active(device.Id) || !link.Ready || device.Address == null || !devices.TryGetValue(device.Id, out var same) || same != device)
             throw new IOException("电脑已离线。");
         if (device.RemoteAccess == PeerAccess.None) throw new IOException("对方已关闭本机的控制权限。");
         if (op == "update" && device.RemoteAccess != PeerAccess.Update) throw new IOException("对方已关闭本机的更新权限。");
-        if (pending.Values.Any(r => r.Id == device.Id)) throw new IOException("正在等待对方回应。");
+        bool library = op == "lib1";
+        if (library)
+        {
+            if (!PeerPacket.ValidLibraryRequest(value)) throw new IOException("共享视频请求无效。");
+            if (pending.Values.Count(r => r.Library) >= 32) throw new IOException("共享视频请求过多，请稍后再试。");
+        }
+        else if (pending.Values.Any(r => !r.Library && r.Id == device.Id)) throw new IOException("正在等待对方回应。");
         var nonce = PeerPacket.RandomHex();
-        var packet = PeerPacket.Create(identity!, device.Id, nonce, op, Name, "", PeerPacket.Now);
-        var request = pending[nonce] = new Pending(device.Id, device.Address);
+        var packet = PeerPacket.Create(identity!, device.Id, nonce, op, Name, value, PeerPacket.Now);
+        string name = device.Name, platform = device.Platform;
+        var request = pending[nonce] = new Pending(device.Id, device.Address, library);
+        void CheckLibraryTarget()
+        {
+            if (library && (!link.Ready || !Active(device.Id, request.Address) || devices[device.Id] != device ||
+                device.Name != name || device.Platform != platform || device.RemoteAccess == PeerAccess.None))
+                throw new IOException("电脑地址或权限已变化，请重新选择。");
+        }
         try
         {
-            int attempts = op switch { "check" => 23, "play" => 15, _ => 7 };
+            int attempts = op switch
+            {
+                "check" => 23, "play" => 15,
+                "lib1" when value.StartsWith("cast,", StringComparison.Ordinal) => 15,
+                _ => 7
+            };
             for (int i = 0; i < attempts; i++)
             {
-                if (i < 5) link.Send(request.Address, packet);
-                if (await Task.WhenAny(request.Result.Task, Task.Delay(i < 2 ? 600 : 1800)) != request.Result.Task) continue;
+                token.ThrowIfCancellationRequested();
+                CheckLibraryTarget();
+                if (i < 5 || library && (i % 3 == 0 || i == attempts - 1)) link.Send(request.Address, packet);
+                var completed = await Task.WhenAny(request.Result.Task, Task.Delay(i < 2 ? 600 : 1800, token));
+                token.ThrowIfCancellationRequested();
+                if (completed != request.Result.Task) continue;
                 var reply = await request.Result.Task;
                 if (!Enabled || !devices.TryGetValue(device.Id, out same) || same != device) throw new IOException("设备已移除。");
+                CheckLibraryTarget();
+                if (library && reply.Name != name) throw new IOException("电脑名称已变化，请重新选择。");
                 if (reply.Op == "err") throw new IOException(reply.Value);
                 return reply.Value;
             }
-            throw new IOException("未收到回复，请确认双方在线、已授权且两端时间正确。");
+            throw new IOException(library ? "未收到共享视频回复，请确认对方在线且已更新 MiTVCast。" :
+                "未收到回复，请确认双方在线、已授权且两端时间正确。");
         }
         finally { pending.Remove(nonce); }
     }

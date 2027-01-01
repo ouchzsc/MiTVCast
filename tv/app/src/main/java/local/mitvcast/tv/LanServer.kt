@@ -150,16 +150,11 @@ internal class LanServer(
         sendLibrary(source, message)
     }
 
-    fun requestTorrent(source: LibrarySource, id: String) {
-        require(ID.matches(id))
-        sendLibrary(source, JSONObject().put("op", "torrent").put("id", id)
-            .put("requestId", source.beginRequest()))
-    }
-
-    fun thumbnail(source: LibrarySource, id: String, requestId: String) {
-        require(source.thumbnails && ID.matches(id) && ID.matches(requestId))
-        // A thumbnail has its own lifetime. It never supersedes a browse or selection.
-        sendLibrary(source, JSONObject().put("op", "thumbnail").put("id", id).put("requestId", requestId))
+    fun artwork(source: LibrarySource, id: String, requestId: String, backdrop: Boolean) {
+        require(source.thumbnails && (!backdrop || source.backdrops) && ID.matches(id) && ID.matches(requestId))
+        // Neither image request supersedes a directory or playback request.
+        val operation = if (backdrop) "backdrop" else "thumbnail"
+        sendLibrary(source, JSONObject().put("op", operation).put("id", id).put("requestId", requestId))
     }
 
     private fun sendLibrary(source: LibrarySource, message: JSONObject) {
@@ -241,7 +236,7 @@ internal class LanServer(
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
             conn.send(JSONObject().put("op", "hello").put("version", 1).put("name", NAME)
                 .put("receiverID", receiverID).put("library", 1).put("libraries", 1)
-                .put("torrent", 1).put("resume", 1).put("thumbnail", 1).toString())
+                .put("episodes", 1).put("resume", 1).put("thumbnail", 1).put("backdrop", 1).toString())
             main.post { if (server === this && conn.isOpen) clients[conn] = Role.NEW }
         }
 
@@ -265,7 +260,7 @@ internal class LanServer(
                     val next = LibrarySource(peer, command.getString("name"),
                         command.optString("device").trim().ifBlank { "电脑 · $peer" },
                         command.optString("platform"), command.optString("deviceId").ifEmpty { null },
-                        command.optInt("thumbnail") == 1)
+                        command.optInt("thumbnail") == 1, command.optInt("backdrop") == 1)
                     if (source != null && source.key != next.key) return reject(conn)
                     // Retire only the exact installation being replaced. Its close callback
                     // and already queued replies must not remove or update the new library.
@@ -278,11 +273,12 @@ internal class LanServer(
                     libraries[conn] = next
                     onLibrary(next, command)
                 }
-                "thumbnail" -> {
+                "thumbnail", "backdrop" -> {
                     if (source == null || !source.thumbnails) return reject(conn)
+                    if (command.getString("op") == "backdrop" && !source.backdrops) return reject(conn)
                     onLibrary(source, command)
                 }
-                "page", "torrent", "libraryError" -> {
+                "page", "libraryError" -> {
                     if (source == null) return reject(conn)
                     if (!source.acceptsReply(command.optString("requestId").ifEmpty { null })) return
                     onLibrary(source, command)
@@ -371,8 +367,8 @@ internal class LanServer(
                 "platform" -> fields.put(key, text(24))
                 "title" -> fields.put(key, text(512, allowEmpty = true))
                 "name", "error" -> fields.put(key, text(512))
-                "thumbnail" -> fields.put(key, number(1).toInt().also { require(it == 1) })
-                "data" -> fields.put(key, text(TORRENT_CHUNK_BYTES / 3 * 4, allowEmpty = true))
+                "thumbnail", "backdrop" -> fields.put(key, number(1).toInt().also { require(it == 1) })
+                "data" -> fields.put(key, text(32_768, allowEmpty = true))
                 "id" -> {
                     val id = text(36, allowEmpty = !item)
                     require(id.isEmpty() || ID.matches(id))
@@ -382,6 +378,10 @@ internal class LanServer(
                 "duration", "seconds" -> fields.put(key, number(604800).toInt())
                 "offset", "total" -> fields.put(key, number(Int.MAX_VALUE.toLong()).toInt())
                 "size" -> fields.put(key, number(Long.MAX_VALUE))
+                "episodes" -> {
+                    require(item)
+                    fields.put(key, number(Int.MAX_VALUE.toLong()).toInt())
+                }
                 "items" -> {
                     require(!item)
                     val items = JSONArray()
@@ -389,7 +389,13 @@ internal class LanServer(
                     while (hasNext()) {
                         require(items.length() < PAGE_SIZE)
                         val entry = readFields(item = true)
-                        entry.requireFields("id", "name", "folder", "size")
+                        if (entry.has("episodes")) {
+                            entry.requireFields("id", "name", "folder", "size", "episodes")
+                            require(entry.getBoolean("folder") && entry.getLong("size") == 0L)
+                        } else entry.requireFields("id", "name", "folder", "size")
+                        // Old senders only include torrent files after capability negotiation.
+                        require(entry.getBoolean("folder") ||
+                            !entry.getString("name").endsWith(".torrent", ignoreCase = true))
                         items.put(entry)
                     }
                     endArray()
@@ -424,23 +430,21 @@ internal class LanServer(
             }
             "library" -> if (command.has("deviceId")) {
                 val fields = arrayOf("op", "name", "deviceId", "device", "platform")
-                if (command.has("thumbnail")) command.requireFields(*fields, "thumbnail")
-                else command.requireFields(*fields)
+                when {
+                    command.has("backdrop") -> command.requireFields(*fields, "thumbnail", "backdrop")
+                    command.has("thumbnail") -> command.requireFields(*fields, "thumbnail")
+                    else -> command.requireFields(*fields)
+                }
             } else command.requireFields("op", "name")
             "thumbnail" -> {
                 command.requireFields("op", "id", "requestId", "data")
                 require(command.getString("id").isNotEmpty())
             }
-            "libraryError" -> command.requireReplyFields("op", "error")
-            "torrent" -> {
-                command.requireReplyFields("op", "id", "offset", "total", "data")
+            "backdrop" -> {
+                command.requireFields("op", "id", "requestId", "data", "offset", "total")
                 require(command.getString("id").isNotEmpty())
-                val total = command.getInt("total")
-                val offset = command.getInt("offset")
-                require(total in 1..TORRENT_MAX_BYTES && offset < total && offset % TORRENT_CHUNK_BYTES == 0)
-                val bytes = minOf(total - offset, TORRENT_CHUNK_BYTES)
-                require(command.getString("data").length == (bytes + 2) / 3 * 4)
             }
+            "libraryError" -> command.requireReplyFields("op", "error")
             "page" -> {
                 command.requireReplyFields("op", "id", "offset", "total", "items")
                 val remaining = command.getInt("total") - command.getInt("offset")

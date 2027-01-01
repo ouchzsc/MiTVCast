@@ -1,7 +1,6 @@
 package local.mitvcast.tv
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
@@ -12,8 +11,7 @@ internal class MediaLibraries(
     context: Context,
     private val browse: (LibrarySource, String, Int) -> Unit,
     private val select: (LibrarySource, String, String?) -> Unit,
-    private val openTorrent: (LibrarySource, String, String) -> Unit,
-    requestImage: (LibrarySource, String, String) -> Unit
+    requestImage: (LibrarySource, String, String, Boolean) -> Unit
 ) : FrameLayout(context) {
     private val prefs = context.getSharedPreferences("libraries", Context.MODE_PRIVATE)
     private val devices = LibrarySwitcher(prefs.getString("preferred", null))
@@ -22,11 +20,14 @@ internal class MediaLibraries(
     private var grid = prefs.getBoolean("grid", true)
     private val picker = DevicePicker(context, devices) { pages[it]?.status.orEmpty() }
     private val current get() = pages[devices.active]
-    val connected get() = devices.count > 0
-    val opened get() = devices.opened
+    // The local TV always has a tile, even before the first share arrives. Only
+    // an explicit choice of that tile or Back may reveal the receiver address.
+    private var showingReceiver = false
+    val opened get() = !showingReceiver
 
     init {
         addView(picker, LayoutParams(-1, -1))
+        render()
     }
 
     private fun remove(source: LibrarySource) {
@@ -45,7 +46,8 @@ internal class MediaLibraries(
 
     private fun refreshImages() {
         val active = devices.active.takeIf { visibility == View.VISIBLE }
-        thumbnails.show(active, pages[active]?.imageIds().orEmpty())
+        val page = pages[active]
+        thumbnails.show(active, page?.imageIds().orEmpty(), page?.backdropId)
     }
 
     private fun changeLayout() {
@@ -70,7 +72,6 @@ internal class MediaLibraries(
                     { id, offset -> browse(source, id, offset) },
                     { id -> select(source, id, devices.newSelection(source)) },
                     { devices.cancelSelection(source) },
-                    { id, name -> openTorrent(source, id, name) },
                     { devices.devices(); render() },
                     {
                         if (devices.active == null) picker.invalidate()
@@ -83,7 +84,7 @@ internal class MediaLibraries(
                 // connection to older desktops and makes the first switch immediate.
                 page.start()
             }
-            "thumbnail" -> thumbnails.receive(source, message)
+            "thumbnail", "backdrop" -> thumbnails.receive(source, message)
             "offline" -> {
                 remove(source)
                 devices.disconnect(source)
@@ -105,19 +106,14 @@ internal class MediaLibraries(
 
     fun acceptSelection(peer: String, requestId: String) = devices.acceptSelection(peer, requestId)
 
-    fun needsFrame(key: ThumbnailQueue.Key) = pages.containsKey(key.source) &&
-        thumbnails.image(key.source, key.id) == null
-
-    fun rememberFrame(key: ThumbnailQueue.Key, frame: Bitmap) {
-        if (needsFrame(key)) thumbnails.rememberFrame(key, frame)
-    }
-
     fun cancelPlaybackRequest() = current?.cancelPlaybackRequest()
 
     fun back(): Boolean {
         if (!opened) return false
+        picker.finishDiscovery()
         devices.interact()
         if (current?.back() != true) {
+            showingReceiver = current == null
             devices.back()
             render()
         }
@@ -125,12 +121,16 @@ internal class MediaLibraries(
     }
 
     fun keyDown(key: Int, first: Boolean): Boolean {
-        if (!connected || key == KeyEvent.KEYCODE_BACK) return false
+        if (key == KeyEvent.KEYCODE_BACK) return false
         val confirm = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER ||
             key == KeyEvent.KEYCODE_NUMPAD_ENTER || key == KeyEvent.KEYCODE_MEDIA_PLAY
         if (!opened) {
             if (!confirm) return false
-            if (first) { devices.open(); render() }
+            if (first) {
+                showingReceiver = false
+                devices.open()
+                render()
+            }
             return true
         }
         current?.let {
@@ -138,8 +138,10 @@ internal class MediaLibraries(
             devices.interact()
             return true
         }
+        picker.finishDiscovery()
         when {
             confirm -> if (first) {
+                showingReceiver = devices.focused == null
                 devices.choose()
                 devices.active?.let { prefs.edit().putString("preferred", it.key).apply() }
             }

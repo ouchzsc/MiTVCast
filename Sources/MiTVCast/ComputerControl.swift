@@ -8,6 +8,7 @@ final class ComputerControl {
     let link = PeerControl()
     var loginEnabled = false
     var loginMessage: String?
+    var desktopNotice: String?
     var updateMessage: String?
     private(set) var updating = false
     @ObservationIgnored private var lastCheck: Date?
@@ -18,18 +19,22 @@ final class ComputerControl {
     @ObservationIgnored var revealWindow: (() -> Void)?
     @ObservationIgnored private var desktop: DesktopWindow?
 
-    func showDesktop(_ target: PeerComputer) {
+    func showDesktop(_ target: PeerComputer, connect: Bool = false) {
         guard !updating else { return }
         if let desktop {
-            if desktop.matches(target) || desktop.isBusy {
-                desktop.show()
+            if desktop.matches(target) {
+                desktop.show(connect: connect)
+                return
+            }
+            guard !desktop.isBusy else {
+                desktopNotice = "另一台电脑的远程桌面仍在使用。请先断开，再连接这台电脑。"
                 return
             }
             desktop.close()
         }
         let window = DesktopWindow(device: target, link: link) { [weak self] in self?.desktop = nil }
         desktop = window
-        window.show()
+        window.show(connect: connect)
     }
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var restoring: Task<Void, Never>?
@@ -52,7 +57,10 @@ final class ComputerControl {
             for _ in 0..<6 {
                 guard let self, !Task.isCancelled, self.defaults.bool(forKey: Self.preference) else { return }
                 self.link.start()
-                if self.link.enabled { return }
+                if self.link.enabled {
+                    self.owner?.sharing.resume()
+                    return
+                }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
@@ -62,10 +70,15 @@ final class ComputerControl {
         restoring?.cancel()
         if enabled {
             link.start()
-            if link.enabled { defaults.set(true, forKey: Self.preference) }
+            if link.enabled {
+                defaults.set(true, forKey: Self.preference)
+                owner?.sharing.resume()
+            }
         } else {
             defaults.set(false, forKey: Self.preference)
             desktop?.close()
+            owner?.sharing.pause()
+            owner?.library.disconnect()
             link.stop()
         }
     }

@@ -1,30 +1,36 @@
 import SwiftUI
 import CastCore
 
-struct CastView: View {
+/// Kept for individual files, manual DLNA targets and audio compatibility.
+struct ManualCastView: View {
     let model: CastController
+    let localPage: Bool
+    let back: () -> Void
     @State private var showHelp = false
-    @State private var showComputers = false
+    @State private var settings = false
 
     var body: some View {
+        player.sheet(isPresented: $settings) { ComputerPanel(model: model.computers) }
+    }
+
+    private var player: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().frame(width: 46, height: 46).padding(.leading, -5)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("MiTVCast").font(.system(size: 23, weight: .bold, design: .rounded))
-                    AppVersionLabel()
+            HStack(spacing: 12) {
+                Button(action: back) {
+                    Label("全部设备", systemImage: "chevron.left")
                 }
+                .buttonStyle(.plain).foregroundStyle(Color.soft).keyboardShortcut(.cancelAction)
+                Divider().frame(height: 16)
+                Text(verbatim: localPage ? model.computers.link.name + " · 本机" : model.television?.displayName ?? "电视已离线")
+                    .lineLimit(1).truncationMode(.middle).font(.system(size: 18, weight: .semibold))
                 Spacer()
-                Button { showComputers = true } label: {
-                    Label("电脑互控", systemImage: "desktopcomputer.and.macbook")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(model.computers.link.enabled ? Color.sea : .soft)
+                FolderShareButton(model: model).disabled(!model.computers.link.enabled && model.sharing.root == nil)
+                if localPage {
+                    Divider().frame(height: 16).padding(.horizontal, 5)
+                    Button { settings = true } label: {
+                        Label("电脑互控", systemImage: "desktopcomputer.and.macbook")
+                    }.buttonStyle(.plain).foregroundStyle(Color.soft)
                 }
-                .buttonStyle(.plain)
-                .sheet(isPresented: $showComputers) { ComputerPanel(model: model.computers) }
-                Divider().frame(height: 16).padding(.horizontal, 5)
-                FolderShareButton(model: model)
                 Divider().frame(height: 16).padding(.horizontal, 5)
                 Button { showHelp.toggle() } label: {
                     Label("投屏帮助", systemImage: "questionmark.circle")
@@ -56,12 +62,8 @@ struct CastView: View {
             PlayerBar(model: model).padding(.top, 22)
         }
         .padding(.horizontal, 28)
-        .padding(.top, 12)
+        .padding(.top, 20)
         .padding(.bottom, 26)
-        .frame(minWidth: 750, minHeight: 494)
-        .background(Color.base.ignoresSafeArea())
-        .foregroundStyle(.white)
-        .tint(Color.sea)
     }
 }
 
@@ -127,7 +129,7 @@ private struct FolderShareButton: View {
                         guard let target else { return }
                         showDetails = false
                         DispatchQueue.main.async { share.choose(for: target) }
-                    }.disabled(target == nil || model.active)
+                    }.disabled(!model.computers.link.enabled || target == nil || model.active)
                 }
             }.frame(width: 302).padding(18)
         }
@@ -151,14 +153,15 @@ private struct MovieView: View {
         ZStack {
             if model.movie == nil {
                 VStack(spacing: 0) {
-                    StageArtwork().padding(.bottom, 14)
-                    Text("拖入本地视频").font(.system(size: 20, weight: .semibold))
-                    Text("支持 MP4、MOV、MKV 等格式")
+                    Image(systemName: "play.rectangle")
+                        .font(.system(size: 50, weight: .light)).padding(.bottom, 18).accessibilityHidden(true)
+                    Text("选择要投屏的视频").font(.system(size: 20, weight: .semibold))
+                    Text("也可以拖入 MP4、MOV、MKV 等本地视频")
                         .font(.system(size: 13)).foregroundStyle(Color.soft).padding(.top, 8)
                     Button { model.chooseMovie() } label: {
                         Label("选择视频", systemImage: "folder")
                     }
-                    .buttonStyle(KeyButton(compact: true))
+                    .buttonStyle(KeyButton(primary: true, compact: true))
                     .padding(.top, 21)
                 }
             } else {
@@ -203,14 +206,11 @@ private struct MovieView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            RadialGradient(colors: [Color.sea.opacity(target ? 0.24 : 0.085), .clear],
-                           center: UnitPoint(x: 0.5, y: 0.33), startRadius: 0, endRadius: 205)
-                .background(Color.card)
+            Color.card.overlay(Color.sea.opacity(target ? 0.16 : 0))
         }
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay(RoundedRectangle(cornerRadius: 20)
-            .strokeBorder(target ? Color.sea : Color.white.opacity(model.movie == nil ? 0.22 : 0.09),
-                          style: StrokeStyle(lineWidth: target ? 2 : 1, dash: model.movie == nil ? [6, 6] : [])))
+            .strokeBorder(target ? Color.sea : Color.edge, lineWidth: target ? 2 : 1))
         .dropDestination(for: URL.self) { files, _ in
             guard !model.active, let first = files.first else { return false }
             if files.count > 1 { model.warning = "每次请选择一个视频文件。"; return false }
@@ -299,6 +299,7 @@ private struct TelevisionList: View {
                             Label(displayName(selected), systemImage: "dot.radiowaves.left.and.right")
                         }
                         .menuStyle(.borderlessButton).menuIndicator(.visible)
+                        .tint(.white)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 11).frame(height: 38)
                         .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
@@ -320,7 +321,7 @@ private struct TelevisionList: View {
 
     private func row(_ tv: Television) -> some View {
         let checked = model.selected?.ip == tv.id
-        let name = tv.services.first { $0.model.lowercased() == "hyperdlna" }?.name ?? tv.primary.name
+        let name = tv.displayName
         return Button {
             if !checked { model.select(tv.primary) }
         } label: {
@@ -346,14 +347,17 @@ private struct TelevisionList: View {
     }
 }
 
-private struct ReceiverAddressForm: View {
+struct ReceiverAddressForm: View {
     let model: CastController
     @Environment(\.dismiss) private var dismiss
     @State private var address: String
     @State private var addressError: String?
 
-    init(model: CastController) {
+    private let added: () -> Void
+
+    init(model: CastController, added: @escaping () -> Void = {}) {
         self.model = model
+        self.added = added
         _address = State(initialValue: model.selected?.ip ?? "")
     }
 
@@ -381,6 +385,7 @@ private struct ReceiverAddressForm: View {
         do {
             try model.addReceiver(address)
             dismiss()
+            added()
         } catch { addressError = error.localizedDescription }
     }
 }
@@ -397,7 +402,7 @@ private struct PlayerBar: View {
                 } label: {
                     Image(systemName: model.paused ? "play.fill" : "pause.fill")
                         .font(.system(size: 16)).foregroundStyle(Color.ink)
-                        .frame(width: 42, height: 42).background(Color.sea, in: Circle())
+                        .frame(width: 42, height: 42).background(Color.actionRed, in: Circle())
                 }
                 .buttonStyle(.plain).help(model.paused ? "继续播放" : "暂停播放")
                 .keyboardShortcut(.space, modifiers: []).disabled(!model.playing || model.busy)
@@ -447,7 +452,7 @@ private struct HelpView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("投屏帮助").font(.headline)
-            tip("用电视选片", "在 Mac 顶部点「共享目录」选一个文件夹。电视上按上下键选择、左右键翻页、确认键打开或播放。点 Mac 顶部的文件夹名称可停止共享。")
+            tip("用电视选片", "选中电视后，点顶部的「共享目录」选一个文件夹。电视上按上下键选择、左右键翻页、确认键打开或播放。点 Mac 顶部的文件夹名称可停止共享。")
             tip("MiTVCast 电视端", "在电视上打开 MiTVCast，Mac 会自动发现它。也可以点「＋」输入电视显示的接收地址。接收端打开期间，同一子网的设备无需配对即可控制播放器。")
             tip("找不到电视", "确认两台设备在同一局域网。请在系统设置的「隐私与安全性 → 本地网络」中允许 MiTVCast 访问。使用电视自带 DLNA 时，开启投屏后按 ⌘R。")
             tip("无法播放", "如果防火墙询问，请允许 MiTVCast 接收入站连接。也可以切换接收服务，或关闭音频兼容后重试。")

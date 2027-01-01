@@ -50,6 +50,7 @@ final class DesktopSession {
     private let qualityKey: String
     private(set) var quality: DesktopQuality
     private(set) var phase = Phase.idle
+    private(set) var picture = ""
     private(set) var metrics = ""
     private(set) var legacyQuality: DesktopQuality?
     @ObservationIgnored private var sync = DesktopWindowSync()
@@ -61,7 +62,7 @@ final class DesktopSession {
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var monitor: Task<Void, Never>?
 
-    private static let changed = "设备离线、地址已变化或权限已关闭。请从「电脑互控」重新选择这台电脑。"
+    private static let changed = "设备离线、地址已变化或权限已关闭。请返回设备首页重新选择这台电脑。"
 
     var busy: Bool {
         switch phase {
@@ -70,17 +71,19 @@ final class DesktopSession {
         }
     }
 
+    static func qualityKey(for id: String) -> String { "MiTVCast.desktop.quality." + id }
+
     init(device: PeerComputer, link: PeerControl, defaults: UserDefaults = .standard) {
         self.device = device
         self.link = link
         self.defaults = defaults
-        qualityKey = "MiTVCast.desktop.quality." + device.id
+        qualityKey = Self.qualityKey(for: device.id)
         quality = DesktopQuality(preference: defaults.string(forKey: qualityKey))
     }
 
     // Preserve the user's choice across DHCP changes and encoder fallbacks.
     func selectQuality(_ choice: DesktopQuality) {
-        guard !busy, choice != quality else { return }
+        guard !busy else { return }
         quality = choice
         defaults.set(choice.preference, forKey: qualityKey)
         phase = .idle
@@ -109,6 +112,9 @@ final class DesktopSession {
 
     func connect() {
         guard !busy else { return }
+        // A setup window may already be open when the user changes the
+        // preference on the computer's page. Only a fresh request adopts it.
+        quality = DesktopQuality(preference: defaults.string(forKey: qualityKey))
         guard let target = link.desktopDestination(for: device) else {
             phase = .failed(Self.changed)
             return
@@ -197,7 +203,8 @@ final class DesktopSession {
                 }
                 let fps = Int((Double(frames - lastFrames) / ((now - lastSample) / .seconds(1))).rounded())
                 let size = canvas.videoSize
-                self.metrics = "\(Int(size.width)) × \(Int(size.height)) · \(fps) FPS" +
+                self.picture = "\(Int(size.width)) × \(Int(size.height)) · \(fps) 帧/秒"
+                self.metrics = self.picture +
                     (client.encoderLabel.map { " · " + $0 } ?? "") +
                     (client.rtt.map { " · 往返 \($0) ms" } ?? "")
                 lastSample = now
@@ -222,6 +229,7 @@ final class DesktopSession {
         previous?.close()
         media?.stop()
         media = nil
+        picture = ""
         metrics = ""
         phase = reason.map(Phase.failed) ?? .idle
     }

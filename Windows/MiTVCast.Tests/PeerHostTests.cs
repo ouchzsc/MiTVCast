@@ -49,8 +49,9 @@ internal static class PeerHostTests
         }
         try
         {
-            using var a = new PeerHost(aFile, Dispatch, one, Accept);
-            using var b = new PeerHost(bFile, Dispatch, two);
+            const string studio = "Mira's Studio", laptop = "Leo's Laptop";
+            using var a = new PeerHost(aFile, Dispatch, one, Accept, deviceName: studio);
+            using var b = new PeerHost(bFile, Dispatch, two, deviceName: laptop);
             a.Restore();
             b.Restore();
             var legacy = PeerSettings.Decode("{\"Enabled\":false,\"Trust\":{\"old\":{\"Updates\":true}}}");
@@ -66,6 +67,8 @@ internal static class PeerHostTests
             check(!calls.Any() && !received.Any(), "signed command without prior challenge response does not execute");
             a.Discover();
             var sender = a.Devices.Single();
+            check(a.Name == studio && target.Name == studio && b.Name == laptop && sender.Name == laptop,
+                "signed discovery preserves each computer's exact device name including spaces and apostrophes");
             two.Send(one.Address, Signed("desk1"));
             check(!calls.Any() && !a.CanShareWith(sender.Id, two.Address),
                 "a Windows peer cannot start a Mac desktop session");
@@ -131,7 +134,7 @@ internal static class PeerHostTests
             var replay = two.Last;
             check(calls.SequenceEqual(new[] { "show", "update" }), "lost reply does not cause duplicate installation");
             a.Dispose();
-            using var restored = new PeerHost(aFile, Dispatch, one);
+            using var restored = new PeerHost(aFile, Dispatch, one, deviceName: studio);
             restored.Restore();
             two.Send(one.Address, replay);
             check(calls.Count == 2 && restored.AllowsUpdate(sender.Id) && restored.ShortId == target.ShortId,

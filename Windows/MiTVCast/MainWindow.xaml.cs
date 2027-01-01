@@ -16,6 +16,7 @@ public partial class MainWindow : Window
     internal static string VersionLabel => "v" + VersionNumber;
 
     private readonly Func<CancellationToken, Task<Renderer[]>> discover;
+    private readonly string localDeviceName;
     private readonly CancellationTokenSource lifetime = new();
     private readonly DispatcherTimer refreshTimer = new();
     private CancellationTokenSource? inspecting;
@@ -30,7 +31,7 @@ public partial class MainWindow : Window
     private string? movie;
     private long size;
     private Preview preview = new();
-    private bool searching, updating, busy, dragging;
+    private bool firstSearch = true, searching, updating, busy, dragging;
     private string? note;
     private Renderer? Target => Services.SelectedItem as Renderer;
 
@@ -43,23 +44,34 @@ public partial class MainWindow : Window
     public MainWindow() : this(Discovery.SearchAllAsync, Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MiTVCast", "share.json"))
     {
-        ConfigurePeers();
+        var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if (StartupIntro.Eligible(args, SystemParameters.ClientAreaAnimation, SystemParameters.HighContrast,
+                System.Windows.Forms.SystemInformation.TerminalServerSession))
+        {
+            Intro.Prepare();
+            Deactivated += (_, _) => Intro.Finish();
+            StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) Intro.Finish(); };
+        }
+        if (args.Contains("--background")) ShowActivated = false;
+        ConfigurePeers(args);
     }
 
-    internal MainWindow(Func<CancellationToken, Task<Renderer[]>> discover, string settings)
+    internal MainWindow(Func<CancellationToken, Task<Renderer[]>> discover, string settings, string? deviceName = null)
     {
+        localDeviceName = deviceName ?? LocalDeviceName.Current;
         this.discover = discover;
-        Sharing = new FolderShare(settings, PlayFromLibraryAsync);
+        Sharing = new FolderShare(settings, PlayFromLibraryAsync, localDeviceName);
         Sharing.Changed += () =>
         {
             if (playback == null && !lifetime.IsCancellationRequested) UpdateDevices();
             Render();
         };
         InitializeComponent();
+        BindLibraryPages();
         VersionText.Text = VersionLabel;
         var icon = BitmapFrame.Create(new Uri("pack://application:,,,/MiTVCast;component/MiTVCast.ico"));
         Icon = icon;
-        Logo.Source = icon.Decoder.Frames.OrderBy(f => Math.Abs(f.PixelWidth - 64)).First();
+        RefreshDevices();
         refreshTimer.Tick += Refresh;
         Render();
     }
@@ -70,13 +82,14 @@ public partial class MainWindow : Window
         DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref dark, sizeof(int));
         await RefreshAsync();
         if (lifetime.IsCancellationRequested) return;
-        try { Sharing.Restore(); }
-        catch (Exception ex) { Message(ex.Message); }
+        SetLibraryPaused(peers?.Enabled == false);
     }
 
     private void WindowClosed(object? sender, EventArgs e)
     {
+        Intro.Finish();
         lifetime.Cancel();
+        CloseLibraryPages();
         DisposePeers();
         Sharing.Dispose();
         inspecting?.Cancel();
@@ -118,6 +131,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            firstSearch = false;
             searching = false;
             if (!lifetime.IsCancellationRequested)
             {
@@ -149,6 +163,7 @@ public partial class MainWindow : Window
         TVs.SelectedItem = rows.FirstOrDefault(r => r.IP == selected?.IP);
         ShowServices(selected);
         updating = false;
+        RefreshDevices();
     }
 
     private void ShowServices(Renderer? renderer)
@@ -190,13 +205,15 @@ public partial class MainWindow : Window
 
     private void DragFiles(object sender, DragEventArgs e)
     {
-        bool valid = playback == null && e.Data.GetDataPresent(DataFormats.FileDrop);
+        bool valid = !Intro.IsVisible && !OverlayVisible && !Viewer.IsVisible && !startingMovie && playback == null && e.Data.GetDataPresent(DataFormats.FileDrop);
         e.Effects = valid ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
     }
 
     private async void DropFiles(object sender, DragEventArgs e)
     {
+        if (Intro.IsVisible || OverlayVisible || Viewer.IsVisible || startingMovie || playback != null) return;
+        OpenCast(sender, e);
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length == 1)
             await LoadAsync(files[0]);
         else Message("请一次拖入一个本地视频文件。");
@@ -217,6 +234,7 @@ public partial class MainWindow : Window
 
     internal async Task LoadAsync(string path, LibraryVideo? selection = null)
     {
+        if (selection == null) ShowPage(CastPage);
         if (playback != null) { Message("请先停止当前投屏，再更换视频。"); return; }
         try
         {
@@ -236,7 +254,7 @@ public partial class MainWindow : Window
         inspecting = cancel;
         Render();
         var info = await Task.Run(() => MediaTools.Inspect(path, cancel.Token));
-        if (cancel.IsCancellationRequested) return;
+        if (cancel.IsCancellationRequested || inspecting != cancel || libraryMovie != selection) return;
         inspecting = null;
         preview = info;
         Audio.IsChecked = preview.Recommended;
@@ -257,12 +275,14 @@ public partial class MainWindow : Window
     private async Task BeginAsync(Renderer target)
     {
         if (movie == null || playback != null || busy) return;
+        if (libraryMovie == null && !Viewer.IsVisible && !OverlayVisible) ShowPage(CastPage);
         busy = true;
         note = null;
         Message(null);
+        Playback? current = null;
         try
         {
-            var current = new Playback(target, movie, preview.Duration, Audio.IsChecked == true ? 0 : null, libraryMovie);
+            current = new Playback(target, movie, preview.Duration, Audio.IsChecked == true ? 0 : null, libraryMovie);
             playback = current;
             Render();
             await current.StartAsync();
@@ -274,7 +294,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            if (lifetime.IsCancellationRequested) return;
+            if (lifetime.IsCancellationRequested || current != playback) return;
             Finish(null, ex.Message);
         }
     }
@@ -373,9 +393,34 @@ public partial class MainWindow : Window
 
     private void KeyPressed(object sender, KeyEventArgs e)
     {
+        if (Intro.IsVisible)
+        {
+            Intro.Finish();
+            e.Handled = e.SystemKey != Key.F4;
+            return;
+        }
+        if (OverlayVisible)
+        {
+            if (e.Key != Key.Escape) return;
+            if (DialogShade.IsVisible) CloseDialog();
+            else LocalSettings.Back();
+            e.Handled = true;
+            return;
+        }
+        if (Viewer.IsVisible || startingMovie) return;
+        if (Shelf.IsVisible)
+        {
+            if (e.Key == Key.Escape) ShelfBack();
+            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) RetryShelf();
+            else return;
+            e.Handled = true;
+            return;
+        }
         if (Services.IsDropDownOpen || AddressPopup.IsOpen || SharePopup.IsOpen) return;
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.O) Choose(this, e);
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) Refresh(this, e);
+        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) RefreshHome(this, e);
+        else if (e.Key == Key.Escape && !HomePage.IsVisible) GoHome(this, e);
+        else if (!CastPage.IsVisible || e.OriginalSource is Button) return;
         else if (e.Key == Key.Return && CastButton.IsEnabled) Cast(this, e);
         else if (e.Key == Key.Space && playback != null && PauseButton.IsEnabled) Toggle(this, e);
         else return;
@@ -386,6 +431,8 @@ public partial class MainWindow : Window
     {
         Warning.Text = text;
         Warning.Visibility = Show(!string.IsNullOrEmpty(text));
+        HomeNotice.Text = text;
+        HomeNotice.Visibility = Warning.Visibility;
     }
 
     private static Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
@@ -401,6 +448,7 @@ public partial class MainWindow : Window
         bool live = Audio.IsChecked == true;
 
         RenderSharing();
+        RenderHomeState();
         AddTVButton.IsEnabled = !active;
         TVs.IsEnabled = Services.IsEnabled = Audio.IsEnabled = !active;
         RefreshButton.IsEnabled = !active && !searching;

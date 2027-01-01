@@ -15,12 +15,12 @@ class ThumbnailQueueTest {
     private fun next() = queue.next { false }!!
 
     @Test fun visibleItemsOnlyOneAtATimeSkippingCachedImagesAndMisses() {
-        queue.show(mac, listOf("video", "video", "seed", "other"))
+        queue.show(mac, listOf("video", "video", "episode", "other"))
         val first = next()
         assertEquals("video", first.key.id)
         assertNull(queue.next { false })
         assertTrue(queue.finish(first))
-        val second = queue.next { it.id in setOf("video", "seed") }!!
+        val second = queue.next { it.id in setOf("video", "episode") }!!
         assertEquals("other", second.key.id)
         assertTrue(queue.finish(second))
         assertNull(queue.next { true })

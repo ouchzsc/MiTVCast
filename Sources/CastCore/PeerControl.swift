@@ -55,6 +55,10 @@ public final class PeerControl {
         let data: Data
         let expires: Int64
     }
+    private struct LibraryQuery {
+        let id, address: String
+        var reply: PeerMessage?
+    }
 
     public private(set) var enabled = false
     public private(set) var messages = [String: String]()
@@ -79,6 +83,8 @@ public final class PeerControl {
 
     public typealias Handler = @MainActor (PeerCommand, String) async throws -> String
     @ObservationIgnored public var handler: Handler?
+    @ObservationIgnored public var libraryAccessChanged: (@MainActor () -> Void)?
+    @ObservationIgnored public var libraryHandler: (@MainActor (_ sender: String, _ address: String, _ value: String) async throws -> String)?
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let now: () -> Int64
     @ObservationIgnored private var network: PeerDatagram?
@@ -89,6 +95,8 @@ public final class PeerControl {
     @ObservationIgnored private var searches = [String: (time: Int64, number: UInt64)]()
     @ObservationIgnored private var replies = [String: Reply]()
     @ObservationIgnored private var readReceipts = [String: Int64]()
+    @ObservationIgnored private var libraryReceipts = [String: Int64]()
+    @ObservationIgnored private var libraryQueries = [String: LibraryQuery]()
     @ObservationIgnored private var challenges = [String: Int64]()
     @ObservationIgnored private var nextDiscovery: Int64 = 0
     @ObservationIgnored private var desktopRequest: (nonce: String, id: String, address: String)?
@@ -175,7 +183,9 @@ public final class PeerControl {
         transfer = nil
         desktopRequest = nil
         desktopReply = nil
+        libraryQueries.removeAll()
         enabled = false
+        libraryAccessChanged?()
         generation += 1
         timer?.cancel()
         timer = nil
@@ -217,6 +227,50 @@ public final class PeerControl {
 
     public func allowsUpdate(from id: String) -> Bool {
         enabled && access(id) == 2 && active(id, at: now()) != nil
+    }
+
+    public func allowsLibrary(from id: String, address: String) -> Bool {
+        enabled && access(id) > 0 && active(id, at: now())?.address == address
+    }
+
+    /// Page artwork may arrive out of order. Keep these requests independent
+    /// of the status button, desktop invitations and each other.
+    public func libraryRequest(_ peer: PeerComputer, value: String) async throws -> String {
+        try Task.checkCancellation()
+        guard let address = peer.address, peer.canControl else { throw PeerFailure("电脑离线或未授权访问。") }
+        guard libraryQueries.count < 32 else { throw PeerFailure("共享视频请求过多，请稍后再试。") }
+        let nonce = PeerMessage.randomID()
+        let wire = PeerMessage.encode(from: identity, to: peer.id, at: now(), nonce: nonce,
+                                      op: "lib1", name: name, value: value)
+        guard !wire.isEmpty else { throw PeerFailure("共享视频请求无效。") }
+        libraryQueries[nonce] = LibraryQuery(id: peer.id, address: address)
+        defer { libraryQueries[nonce] = nil }
+        let start = ContinuousClock.now
+        let cast = value.hasPrefix("cast,")
+        let timeout = Duration.seconds(cast ? 24 : 10)
+        // Retrieve the cached reply even if a slow cast completed after the
+        // first few retries and the single completion packet was dropped.
+        let delays = cast ? [0, 1, 3, 6, 10, 15, 20, 23] : [0, 1, 3, 6, 9]
+        var attempt = 0
+        while ContinuousClock.now - start < timeout {
+            try Task.checkCancellation()
+            guard enabled, let query = libraryQueries[nonce] else { throw CancellationError() }
+            guard let current = active(peer.id, at: now()), current.address == address,
+                  current.name == peer.name, current.platform == peer.platform, current.access > 0 else {
+                throw PeerFailure("电脑地址或权限已变化，请重新选择。")
+            }
+            if let reply = query.reply {
+                guard reply.name == peer.name else { throw PeerFailure("电脑名称已变化，请重新选择。") }
+                guard reply.op == "ok" else { throw PeerFailure(reply.value) }
+                return reply.value
+            }
+            if attempt < delays.count, ContinuousClock.now - start >= .seconds(delays[attempt]) {
+                send(wire, address)
+                attempt += 1
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw PeerFailure("未收到共享视频回复，请确认对方在线且已更新 MiTVCast。")
     }
 
     /// Only a local click can hand off to a desktop client. Do not let a new
@@ -444,7 +498,10 @@ public final class PeerControl {
             }
             next.restrictions[id] = Restriction(name: peer.name, platform: peer.platform, control: level == 1)
         }
-        if save(next) { replies = replies.filter { !$0.key.hasPrefix(id) } }
+        if save(next) {
+            replies = replies.filter { !$0.key.hasPrefix(id) }
+            libraryAccessChanged?()
+        }
     }
 
     public func waiting(_ id: String) -> Bool { pending.values.contains { $0.target == id } }
@@ -469,6 +526,7 @@ public final class PeerControl {
         challenges = challenges.filter { (0...3).contains(time - $0.value) }
         replies = replies.filter { $0.value.expires >= time }
         readReceipts = readReceipts.filter { $0.value >= time }
+        libraryReceipts = libraryReceipts.filter { $0.value >= time }
         for (id, peer) in nearby where time - peer.lastSeen > 15 || peer.lastSeen > time {
             nearby[id] = nil
             messages[id] = nil
@@ -505,12 +563,18 @@ public final class PeerControl {
                   nearby.count < 64 || nearby[id] != nil || state.restrictions[id] != nil else { return }
             let parts = msg.value.split(separator: ",")
             guard parts.count == 2, let access = Int(parts[1]), (0...2).contains(access) else { return }
+            let changedIP = nearby[id].map { $0.address != ip } ?? false
             if let old = nearby[id], old.access != access { messages[id] = nil }
             nearby[id] = Nearby(name: msg.name, address: ip, platform: String(parts[0]),
                                 access: access, lastSeen: time, searchNumber: search.number)
+            if changedIP { libraryAccessChanged?() }
             return
         }
         if msg.op == "ok" || msg.op == "err" {
+            if let query = libraryQueries[msg.nonce], query.id == id, query.address == ip {
+                if query.reply == nil { libraryQueries[msg.nonce]?.reply = msg }
+                return
+            }
             if let job = transfer, job.id == id, job.address == ip {
                 if job.nonce == msg.nonce {
                     if job.reply == nil { job.reply = msg }
@@ -532,7 +596,8 @@ public final class PeerControl {
             messages[id] = msg.value
             return
         }
-        guard let command = PeerCommand(rawValue: msg.op),
+        let command = PeerCommand(rawValue: msg.op)
+        guard command != nil || msg.op == "lib1",
               active(id, at: time)?.address == ip else { return }
         let permission = access(id)
         if permission == 0 || (command == .update && permission < 2) {
@@ -546,8 +611,13 @@ public final class PeerControl {
             send(cached.data, ip)
             return
         }
-        guard (state.seen[receipt] ?? 0) < time, (readReceipts[receipt] ?? 0) < time else { return }
-        if command == .status || command == .check {
+        guard (state.seen[receipt] ?? 0) < time, (readReceipts[receipt] ?? 0) < time,
+              (libraryReceipts[receipt] ?? 0) < time else { return }
+        if msg.transientLibraryRequest {
+            // Keep preview traffic out of the regular status/command quota.
+            guard libraryReceipts.count < 4096 else { return }
+            libraryReceipts[receipt] = time + 250
+        } else if command == .status || command == .check {
             guard readReceipts.count < 512 else { return }
             readReceipts[receipt] = time + 250
         } else {
@@ -564,14 +634,24 @@ public final class PeerControl {
             do {
                 guard command != .update || self.allowsUpdate(from: id)
                 else { throw PeerFailure("对方未授权远程更新。") }
-                guard let handler = self.handler else { throw PeerFailure("暂时无法控制。") }
-                text = try await handler(command, id)
+                if let command {
+                    guard let handler = self.handler else { throw PeerFailure("暂时无法控制。") }
+                    text = try await handler(command, id)
+                } else {
+                    guard self.allowsLibrary(from: id, address: ip), let handler = self.libraryHandler
+                    else { throw PeerFailure("对方尚未共享视频。") }
+                    let result = try await handler(id, ip, msg.value)
+                    guard result.utf8.count <= 480, PeerMessage.clean(result, limit: 480) == result
+                    else { throw PeerFailure("共享视频响应无效。") }
+                    text = result
+                }
                 success = true
             } catch {
                 success = false
                 text = (error as? PeerFailure)?.errorDescription ?? "请求未完成，请查看对方电脑的提示。"
             }
             guard self.enabled, self.generation == epoch, self.access(id) > 0 else { return }
+            if msg.op == "lib1", !self.allowsLibrary(from: id, address: ip) { return }
             let response = PeerMessage.encode(from: self.identity, to: id, at: self.now(), nonce: msg.nonce,
                                               op: success ? "ok" : "err", name: self.name, value: text)
             self.replies[receipt] = Reply(data: response, expires: time + 250)

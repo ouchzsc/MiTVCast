@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using FILETIME = System.Runtime.InteropServices.ComTypes.FILETIME;
 
 namespace MiTVCast;
@@ -14,13 +15,18 @@ internal sealed class LibraryItem
     public string Name { get; }
     public bool Folder { get; }
     public long Size { get; }
+    public int? Episodes { get; }
 
     internal LibraryItem(string id, LibraryEntry entry)
+        : this(id, entry.DisplayName, entry.Folder, entry.Size, entry.Episodes) { }
+
+    internal LibraryItem(string id, string name, bool folder, long size, int? episodes = null)
     {
         Id = id;
-        Name = entry.Name;
-        Folder = entry.Folder;
-        Size = entry.Size;
+        Name = name;
+        Folder = folder;
+        Size = size;
+        Episodes = episodes;
     }
 }
 
@@ -30,9 +36,14 @@ internal sealed class LibraryPage
     public int Offset { get; }
     public int Total { get; }
     public IReadOnlyList<LibraryItem> Items { get; }
+    public bool SupportsBackdrop { get; }
 
-    internal LibraryPage(string id, int offset, int total, IReadOnlyList<LibraryItem> items)
+    internal bool OffersBackdrop(string id) => SupportsBackdrop &&
+        Items.Any(i => i.Id == id && (!i.Folder || i.Episodes != null));
+
+    internal LibraryPage(string id, int offset, int total, IReadOnlyList<LibraryItem> items, bool supportsBackdrop = false)
     {
+        SupportsBackdrop = supportsBackdrop;
         Id = id;
         Offset = offset;
         Total = total;
@@ -65,8 +76,10 @@ internal sealed class LibraryVideo
 internal sealed class VideoLibrary
 {
     public const int PageSize = 32;
-    public const int MaxTorrentSize = 4 * 1024 * 1024;
     private readonly LibraryEntry root;
+    // Only page scans acquire this gate. Playback and artwork resolve an already published ID
+    // under the short entries lock, even while the next page is being enumerated.
+    private readonly object pageGate = new();
     private readonly Dictionary<string, string> ids = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LibraryEntry> entries = new(StringComparer.Ordinal);
     public string Root => root.Path;
@@ -87,7 +100,7 @@ internal sealed class VideoLibrary
         catch (Exception e) when (IsFileError(e)) { throw Unavailable(); }
     }
 
-    private static bool IsFileError(Exception e) =>
+    internal static bool IsFileError(Exception e) =>
         e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException;
 
     private static IOException Unavailable() => new("无法访问共享目录，请在电脑上重新选择。");
@@ -102,79 +115,85 @@ internal sealed class VideoLibrary
 
     public LibraryVideo Video(string id, string? requestId = null)
     {
-        lock (entries)
-        {
-            var entry = Resolve(id, false);
-            if (entry.IsTorrent) throw Invalid();
-            using var pin = entry.Pin();
-            return new LibraryVideo(entry, requestId);
-        }
-    }
-
-    internal byte[]? Thumbnail(string id, CancellationToken token)
-    {
         LibraryEntry entry;
         lock (entries) entry = Resolve(id, false);
-        token.ThrowIfCancellationRequested();
-        return entry.Thumbnail(token);
+        using var pin = entry.Pin();
+        // A concurrent refresh may have retired this ID while the handles were opening.
+        lock (entries) if (!entries.ContainsKey(id)) throw Invalid();
+        return new LibraryVideo(entry, requestId);
     }
 
-    // The TV requests a listed metadata ID. Never open a path supplied by the peer.
-    public byte[] ReadTorrent(string id, CancellationToken token)
+    internal bool IsCollection(string id)
     {
+        lock (entries) return id != null && entries.TryGetValue(id, out var entry) && entry.Cover != null;
+    }
+
+    internal byte[]? Thumbnail(string id, CancellationToken token, ThumbnailProfile profile = ThumbnailProfile.Legacy)
+    {
+        token.ThrowIfCancellationRequested();
+        LibraryEntry entry;
         lock (entries)
         {
-            token.ThrowIfCancellationRequested();
-            var entry = Resolve(id, false);
-            if (!entry.IsTorrent || entry.Size is <= 0 or > MaxTorrentSize) throw Invalid();
-            using var pin = entry.Pin();
-            using var file = new FileStream(entry.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (!entry.Matches(file.SafeFileHandle) || file.Length != entry.Size) throw LibraryEntry.Changed();
-            var bytes = new byte[(int)entry.Size];
-            for (int offset = 0; offset < bytes.Length;)
-            {
-                token.ThrowIfCancellationRequested();
-                int read = file.Read(bytes, offset, bytes.Length - offset);
-                if (read == 0) throw LibraryEntry.Changed();
-                offset += read;
-            }
-            return bytes;
+            if (id == null || !entries.TryGetValue(id, out var listed)) throw Invalid();
+            entry = listed.Folder ? listed.Cover ?? throw Invalid() : listed;
         }
+        return entry.Thumbnail(token, profile);
     }
 
-    public LibraryPage Page(string id, int offset, CancellationToken token, bool includeTorrents = false)
+    public LibraryPage Page(string id, int offset, CancellationToken token)
     {
         if (offset < 0 || offset % PageSize != 0) throw Invalid();
-        lock (entries)
+        lock (pageGate)
         {
             token.ThrowIfCancellationRequested();
-            var parent = Resolve(id, true);
+            LibraryEntry parent;
+            lock (entries) parent = Resolve(id, true);
             using var pin = parent.Pin();
             var children = new List<LibraryEntry>();
+            var promotedFolders = new List<(string Id, LibraryEntry Entry)>();
+            bool sortFilms;
             try
             {
-                foreach (var path in Directory.EnumerateFileSystemEntries(parent.Path))
+                var direct = parent.Children(token);
+                LibraryEntry.MergeSeason(direct, token);
+                bool season = direct.Any(x => x.IsEpisode);
+                sortFilms = !parent.IsRecordingFolder && (id == "" || !season);
+                foreach (var child in direct)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (parent.Child(path, includeTorrents) is LibraryEntry child) children.Add(child);
+                    if (child.Folder && child.PromotedChildren(token, !season) is { } promoted)
+                    {
+                        children.AddRange(promoted);
+                        // An earlier page might have shown this as a collection.
+                        if (ids.TryGetValue(child.Path, out var old)) promotedFolders.Add((old, child));
+                    }
+                    else children.Add(child);
                 }
             }
             catch (Exception e) when (IsFileError(e)) { throw Unavailable(); }
-            children.Sort(LibraryEntry.Compare);
+            // Sort the merged list once at the source. TV and computer clients receive
+            // the same page boundaries, including films lifted out of their folders.
+            children.Sort(sortFilms ? LibraryEntry.CompareFilms : LibraryEntry.Compare);
             token.ThrowIfCancellationRequested();
             int start = Math.Min(offset, Math.Max(0, children.Count - 1) / PageSize * PageSize);
             var items = new List<LibraryItem>();
-            foreach (var child in children.Skip(start).Take(PageSize))
+            lock (entries)
             {
-                if (!ids.TryGetValue(child.Path, out var key) || !entries[key].SameObject(child))
+                foreach (var (old, folder) in promotedFolders)
+                    if (entries[old].SameObject(folder)) entries[old] = folder;
+                for (int i = start; i < children.Count && items.Count < PageSize; i++)
                 {
-                    if (key != null) entries.Remove(key);
-                    ids[child.Path] = key = Guid.NewGuid().ToString("D");
+                    var child = children[i];
+                    if (!ids.TryGetValue(child.Path, out var key) || !entries[key].SameObject(child))
+                    {
+                        if (key != null) entries.Remove(key);
+                        ids[child.Path] = key = Guid.NewGuid().ToString("D");
+                    }
+                    entries[key] = child;
+                    items.Add(new LibraryItem(key, child));
                 }
-                entries[key] = child;
-                items.Add(new LibraryItem(key, child));
             }
-            return new LibraryPage(id, start, children.Count, items);
+            return new LibraryPage(id, start, children.Count, items, supportsBackdrop: true);
         }
     }
 }
@@ -187,10 +206,72 @@ internal sealed class LibraryEntry
     private readonly bool inside;
     internal string Path { get; }
     internal string Name => System.IO.Path.GetFileName(Path);
+    internal string DisplayName => label ?? Name;
     internal bool Folder { get; }
-    internal bool IsTorrent => !Folder && Name.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase);
+    internal bool IsEpisode => series != null;
+    internal int? Episodes { get; private set; }
+    internal LibraryEntry? Cover { get; private set; }
     internal string Identity { get; }
     internal long Size { get; }
+
+    // Require an explicit episode marker. Years, dates, resolution and part numbers alone are not episodes.
+    private static readonly Regex Episode = new(
+        @"(?<![a-z0-9])(?:(?:s(?:eason)?[\s._-]*(?<s>[0-9]{1,2})[\s._-]*)?e(?:p(?:isode)?)?[\s._-]*(?<e>[0-9]{1,3})(?:v[0-9]+)?|(?<s>[0-9]{1,2})x(?<e>[0-9]{2}))(?![a-z0-9])" +
+        @"|第\s*(?<e>[0-9]{1,4}|[零〇一二三四五六七八九十百两]{1,6})\s*[集话話回期]",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex Extra = new(
+        @"(?<![\p{L}0-9])(?:广告|廣告|预告片?|預告片?|样片|樣片|花絮)(?!\p{L})|(?<![a-z0-9])(?:ads?|sample|trailer|featurette|ncop|nced)(?![a-z0-9])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    internal static bool IsExtraTitle(string title) => Extra.IsMatch(title);
+    private static readonly Regex MovieYear = new(@"\((?:18|19|20)[0-9]{2}\)|（(?:18|19|20)[0-9]{2}）");
+    private static readonly Regex ExtrasFolder = new(
+        @"^(?:trailers?|extras?|samples?|featurettes?|附片|花絮|预告片?|預告片?|样片|樣片)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private readonly bool extra;
+    private int releaseYear;
+    internal bool IsRecordingFolder => Name.Equals("Captures", StringComparison.OrdinalIgnoreCase)
+        || Name is "捕获" or "录屏" or "屏幕录制";
+
+    // Year inference is separate from the rules for flattening a directory. A bare
+    // number in a title must never cause a previously grouped folder to disappear.
+    private const string YearDigits = @"(?:188[89]|189[0-9]|(?:19|20)[0-9]{2})";
+    private static readonly Regex TaggedYear = new(
+        @"(?:\(\s*(?<year>" + YearDigits + @")\s*\)|（\s*(?<year>" + YearDigits + @")\s*）|" +
+        @"\[\s*(?<year>" + YearDigits + @")\s*\]|【\s*(?<year>" + YearDigits + @")\s*】)");
+    private static readonly Regex BareYear = new(
+        @"(?<=[\s._-])" + YearDigits + @"(?=$|[\s._-])");
+    private static readonly Regex DimensionsOrDate = new(
+        @"\d{3,5}\s*[xX×*]\s*\d{3,5}|\d{4}[-_. /年]\d{1,2}[-_. /月]\d{1,2}(?!\d)|\d{1,2}[-_. /]\d{1,2}[-_. /]\d{4}");
+
+    internal static int FilmYear(string title)
+    {
+        var tag = TaggedYear.Match(title);
+        if (tag.Success) return int.Parse(tag.Groups["year"].Value);
+        // "2001 太空漫游" is a title, whereas "Film.2025.1080p" has a release year.
+        if (!BareYear.IsMatch(title)) return 0;
+        string clean = DimensionsOrDate.Replace(title, " ").Trim(' ', '.', '_', '-');
+        var year = BareYear.Match(clean);
+        return year.Success ? int.Parse(year.Value) : 0;
+    }
+    private readonly int episodeOrder = int.MaxValue;
+    private readonly string? series;
+    private string? label;
+
+    private static int Number(string digits)
+    {
+        if (int.TryParse(digits, out int number)) return number;
+        int result = 0, current = 0;
+        foreach (char c in digits)
+        {
+            if (c is '十' or '百')
+            {
+                result += Math.Max(1, current) * (c == '十' ? 10 : 100);
+                current = 0;
+            }
+            else current = c == '两' ? 2 : Math.Max(0, "零一二三四五六七八九".IndexOf(c));
+        }
+        return result + current;
+    }
 
     private LibraryEntry(LibraryEntry? parent, string path, Info info, bool inside)
     {
@@ -200,6 +281,120 @@ internal sealed class LibraryEntry
         Folder = info.IsFolder;
         Size = Folder ? 0 : info.Length;
         Identity = info.Identity;
+        if (!Folder && VideoServer.Formats.ContainsKey(System.IO.Path.GetExtension(path)))
+        {
+            string stem = System.IO.Path.GetFileNameWithoutExtension(path);
+            extra = IsExtraTitle(stem);
+            var match = Episode.Match(stem);
+            if (!extra && match.Success)
+            {
+                episodeOrder = (match.Groups["s"].Success ? Number(match.Groups["s"].Value) : 1) * 10000
+                    + Number(match.Groups["e"].Value);
+                series = stem.Substring(0, match.Index).Trim(' ', '.', '-', '_', '[', '(');
+            }
+            else if (!extra) releaseYear = FilmYear(stem);
+        }
+    }
+
+    // The caller holds a pin for this directory. Inspect real children, never a projection of a child page.
+    internal List<LibraryEntry> Children(CancellationToken token)
+    {
+        var result = new List<LibraryEntry>();
+        try
+        {
+            foreach (var candidate in new DirectoryInfo(Path).EnumerateFileSystemInfos())
+            {
+                token.ThrowIfCancellationRequested();
+                // Skip non-video files using the enumeration hint. Never grant access from it:
+                // Child still opens the entry and checks its real type, attributes and extension.
+                if (candidate is FileInfo && !VideoServer.Formats.ContainsKey(candidate.Extension)) continue;
+                if (Child(candidate.FullName) is { } child) result.Add(child);
+            }
+        }
+        catch (Exception ex) when (ex is PathTooLongException or ArgumentException or NotSupportedException)
+        {
+            // Some names can be enumerated as strings but not materialized as FileSystemInfo on .NET 4.8.
+            result.Clear();
+            foreach (string path in Directory.EnumerateFileSystemEntries(Path))
+            {
+                token.ThrowIfCancellationRequested();
+                if (Child(path) is { } child) result.Add(child);
+            }
+        }
+        return result;
+    }
+
+    private List<LibraryEntry>? Inspect(CancellationToken token)
+    {
+        try
+        {
+            using var pin = Pin();
+            return Children(token);
+        }
+        catch (Exception ex) when (VideoLibrary.IsFileError(ex))
+        {
+            // Keep an inaccessible folder opaque. Never infer its contents from a partial scan.
+            return null;
+        }
+    }
+
+    // A split season may have one more directory. Merge only unambiguous, unique episodes.
+    // Called both for the parent card and for the page inside it, never recursively.
+    internal static void MergeSeason(List<LibraryEntry> items, CancellationToken token)
+    {
+        var first = items.FirstOrDefault(x => x.series != null);
+        if (first == null || string.IsNullOrEmpty(first.series)) return;
+        var folders = items.Where(x => x.Folder).Take(2).ToArray();
+        if (folders.Length != 1 || items.Any(x => !x.Folder && !x.extra && x.series == null)) return;
+        var more = folders[0].Inspect(token);
+        if (more == null || more.Count == 0 || more.Any(x => x.series == null)) return;
+        var numbers = new HashSet<int>();
+        foreach (var item in items.Where(x => x.series != null).Concat(more))
+        {
+            if (!string.Equals(first.series, item.series, StringComparison.OrdinalIgnoreCase) ||
+                item.episodeOrder / 10000 != first.episodeOrder / 10000 || !numbers.Add(item.episodeOrder)) return;
+        }
+        items.Remove(folders[0]);
+        items.AddRange(more);
+    }
+
+    private void SetCover(List<LibraryEntry> videos)
+    {
+        if (videos.Count == 0) return;
+        Episodes = videos.Count(item => item.series != null);
+        Cover = videos.Aggregate((a, b) => Compare(a, b) <= 0 ? a : b);
+    }
+
+    internal List<LibraryEntry>? PromotedChildren(CancellationToken token, bool allowPromotion)
+    {
+        var items = Inspect(token);
+        if (items == null) return null;
+        MergeSeason(items, token);
+        var videos = items.Where(x => !x.Folder).ToList();
+        if (videos.Count == 0) return null;
+        if (allowPromotion && !IsRecordingFolder && videos.All(x => x.series == null))
+        {
+            bool feature = videos.Any(x => !x.extra && MovieYear.IsMatch(x.Name));
+            if (videos.Count == items.Count && (videos.Count == 1 || feature))
+            {
+                if (videos.Count == 1 && !videos[0].extra && videos[0].releaseYear == 0)
+                    videos[0].releaseYear = FilmYear(Name);
+                return videos;
+            }
+            if (feature && videos.Count == 1 && items.Count == 2)
+            {
+                var extras = items.Single(x => x.Folder);
+                if (ExtrasFolder.IsMatch(extras.Name) && extras.Inspect(token) is { } clips &&
+                    clips.All(x => !x.Folder && x.series == null))
+                {
+                    extras.label = System.IO.Path.GetFileNameWithoutExtension(videos[0].Name) + " · 附片";
+                    extras.SetCover(clips);
+                    return items;
+                }
+            }
+        }
+        SetCover(videos);
+        return null;
     }
 
     internal static IOException Changed() => new("文件或文件夹已更改，请刷新后重试。");
@@ -230,7 +425,7 @@ internal sealed class LibraryEntry
         return entry!;
     }
 
-    internal LibraryEntry? Child(string path, bool includeTorrents)
+    private LibraryEntry? Child(string path)
     {
         string name = System.IO.Path.GetFileName(path);
         if (name.StartsWith(".", StringComparison.Ordinal) || name.EndsWith(".", StringComparison.Ordinal) ||
@@ -238,16 +433,26 @@ internal sealed class LibraryEntry
         using var handle = Open(path);
         if (!Read(handle, true, out var info)) return null;
         var entry = new LibraryEntry(this, path, info, true);
-        if (entry.IsTorrent) return includeTorrents && entry.Size <= VideoLibrary.MaxTorrentSize ? entry : null;
         return info.IsFolder || VideoServer.Formats.ContainsKey(System.IO.Path.GetExtension(name)) ? entry : null;
     }
 
-    internal bool SameObject(LibraryEntry other) => Identity == other.Identity && Folder == other.Folder;
+    internal bool SameObject(LibraryEntry other)
+    {
+        // A promoted video can retain its own file ID across a move into a replaced parent.
+        LibraryEntry? a = this, b = other;
+        while (!ReferenceEquals(a, b))
+        {
+            if (a == null || b == null || a.Identity != b.Identity || a.Folder != b.Folder) return false;
+            a = a.parent;
+            b = b.parent;
+        }
+        return true;
+    }
 
     internal bool Matches(SafeFileHandle handle) => Read(handle, inside, out var info) &&
         info.IsFolder == Folder && info.Identity == Identity;
 
-    internal byte[]? Thumbnail(CancellationToken token)
+    internal byte[]? Thumbnail(CancellationToken token, ThumbnailProfile profile)
     {
         if (Folder || parent == null) return null;
         // Pin the media and every ancestor throughout decoding, including when a local tool
@@ -267,13 +472,12 @@ internal sealed class LibraryEntry
                 if (!Read(image, true, out var info) || info.IsFolder || info.Links != 1 ||
                     info.Length > ThumbnailImage.MaxCoverBytes) continue;
                 using var stream = new FileStream(image, FileAccess.Read);
-                var jpeg = ThumbnailImage.Cover(stream, ext == ".png", token);
+                var jpeg = ThumbnailImage.Cover(stream, ext == ".png", token, profile);
                 if (jpeg != null) return jpeg;
             }
         }
-        if (IsTorrent) return null;
         using var video = new FileStream(media, FileAccess.Read);
-        return ThumbnailImage.Video(Path, video, token);
+        return ThumbnailImage.Video(Path, video, token, profile);
     }
 
     internal IDisposable Pin()
@@ -305,11 +509,20 @@ internal sealed class LibraryEntry
         }
     }
 
+    internal static int CompareFilms(LibraryEntry a, LibraryEntry b)
+    {
+        int year = b.releaseYear.CompareTo(a.releaseYear);
+        return year != 0 ? year : Compare(a, b);
+    }
+
     internal static int Compare(LibraryEntry a, LibraryEntry b)
     {
         if (a.Folder != b.Folder) return a.Folder ? -1 : 1;
-        int order = StrCmpLogicalW(a.Name, b.Name);
-        return order != 0 ? order : string.CompareOrdinal(a.Name, b.Name);
+        int order = a.episodeOrder.CompareTo(b.episodeOrder);
+        if (order == 0) order = a.extra.CompareTo(b.extra);
+        if (order == 0) order = StrCmpLogicalW(a.DisplayName, b.DisplayName);
+        if (order == 0) order = string.CompareOrdinal(a.DisplayName, b.DisplayName);
+        return order != 0 ? order : string.CompareOrdinal(a.Path, b.Path);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -329,7 +542,7 @@ internal sealed class LibraryEntry
         if (handle.IsInvalid || !GetFileInformationByHandle(handle, out info)) return false;
         const FileAttributes ignored = FileAttributes.Hidden | FileAttributes.System | FileAttributes.Offline;
         return (info.Attributes & FileAttributes.ReparsePoint) == 0 &&
-            (!inside || (info.Attributes & ignored) == 0) && (info.IsFolder || info.Length > 0);
+            (!inside || (info.Attributes & ignored) == 0) && (info.IsFolder || info.Length > 0 && info.Links == 1);
     }
 
     private static SafeFileHandle Open(string path)

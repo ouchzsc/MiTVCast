@@ -1,15 +1,16 @@
 <Window x:Class="MiTVCast.MainWindow" Title="MiTVCast"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Width="956" Height="624" MinWidth="784" MinHeight="540" WindowStartupLocation="CenterScreen"
-        Background="#11151B" Foreground="#F3F6FA" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14"
+        xmlns:local="clr-namespace:MiTVCast"
+        Width="952" Height="633" MinWidth="784" MinHeight="540" WindowStartupLocation="CenterScreen"
+        Background="#0B0B0C" Foreground="#F8F8FA" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14"
         UseLayoutRounding="True" AllowDrop="True" DragOver="DragFiles" Drop="DropFiles"
         PreviewKeyDown="KeyPressed" Loaded="WindowLoaded" Closed="WindowClosed">
     <Window.Resources>
-        <SolidColorBrush x:Key="Mint" Color="#62EDCF"/>
-        <SolidColorBrush x:Key="Muted" Color="#A5B1C0"/>
-        <SolidColorBrush x:Key="Border" Color="#303943"/>
-        <SolidColorBrush x:Key="Ink" Color="#0B242B"/>
+        <SolidColorBrush x:Key="Mint" Color="#FF6374"/>
+        <SolidColorBrush x:Key="Muted" Color="#A3A3AC"/>
+        <SolidColorBrush x:Key="Border" Color="#36363A"/>
+        <SolidColorBrush x:Key="Ink" Color="#19070A"/>
         <Style x:Key="TimeBar" TargetType="RepeatButton">
             <Setter Property="Focusable" Value="False"/>
             <Setter Property="Template">
@@ -25,7 +26,7 @@
         <Style TargetType="Button">
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Foreground" Value="White"/>
-            <Setter Property="Background" Value="#303940"/>
+            <Setter Property="Background" Value="#29292D"/>
             <Setter Property="Padding" Value="17,9"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -58,7 +59,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
-                        <Border x:Name="Card" CornerRadius="10" Background="#242B34" BorderBrush="{StaticResource Border}"
+                        <Border x:Name="Card" CornerRadius="10" Background="#222225" BorderBrush="{StaticResource Border}"
                                 BorderThickness="1" Padding="12,11" ToolTip="{Binding Name}">
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -71,16 +72,16 @@
                                     <TextBlock Text="{Binding IP}" FontFamily="Consolas" FontSize="13" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/>
                                 </StackPanel>
                                 <Grid Grid.Column="2" Width="18" Height="18">
-                                    <Ellipse x:Name="Radio" Stroke="#6A7785"/>
+                                    <Ellipse x:Name="Radio" Stroke="#717179"/>
                                     <Path x:Name="Check" Data="M4 9 L8 13 L14 5" StrokeThickness="2" Stroke="{StaticResource Ink}" Visibility="Hidden"/>
                                 </Grid>
                             </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Card" Property="Background" Value="#303943"/></Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Card" Property="Background" Value="#36363A"/></Trigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="Card" Property="Background" Value="#1D3335"/>
-                                <Setter TargetName="Card" Property="BorderBrush" Value="#459F90"/>
+                                <Setter TargetName="Card" Property="Background" Value="#30171C"/>
+                                <Setter TargetName="Card" Property="BorderBrush" Value="#D52B41"/>
                                 <Setter TargetName="Radio" Property="Fill" Value="{StaticResource Mint}"/>
                                 <Setter TargetName="Radio" Property="Stroke" Value="{StaticResource Mint}"/>
                                 <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
@@ -91,8 +92,127 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="DeviceTile" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid Width="284" Height="260" Background="Transparent">
+                            <Border x:Name="FocusRing" Margin="4" BorderBrush="Transparent" BorderThickness="2" CornerRadius="12"/>
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,8,0,0">
+                                <Image x:Name="Artwork" Source="{Binding Art}" Width="256" Height="160"
+                                       RenderOptions.BitmapScalingMode="HighQuality" RenderTransformOrigin="0.5,0.5"/>
+                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="19" Margin="0,21,0,4"
+                                           TextAlignment="Center" MaxWidth="250" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Caption}" Foreground="#A3A3AC" FontSize="14" TextAlignment="Center"/>
+                                <Border x:Name="Line" Width="27" Height="3" Margin="0,10,0,0" CornerRadius="1.5" Background="#F11B30" Opacity="0"/>
+                            </StackPanel>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Artwork" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="1.045" ScaleY="1.045"/></Setter.Value></Setter>
+                                <Setter TargetName="Line" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="FocusRing" Property="BorderBrush" Value="#F9F9FA"/>
+                                <Setter TargetName="Line" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Artwork" Property="Opacity" Value="0.78"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="BackButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
+            <Setter Property="Content" Value="‹  全部设备"/>
+            <Setter Property="ToolTip" Value="返回全部设备  Esc"/>
+            <Setter Property="Foreground" Value="#EBEBEE"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="PrimaryAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#E50914"/>
+            <Setter Property="Padding" Value="22,11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#B00611"/></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#83040D"/></Trigger>
+            </Style.Triggers>
+        </Style>
     </Window.Resources>
-    <Grid Margin="26,14,26,24">
+    <Grid>
+        <Grid x:Name="PageStack">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Visibility, ElementName=Intro}" Value="Visible"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+                        <DataTrigger Binding="{Binding Visibility, ElementName=LocalSettings}" Value="Visible"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+                        <DataTrigger Binding="{Binding Visibility, ElementName=DialogShade}" Value="Visible"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
+        <Grid x:Name="HomePage">
+            <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition/><RowDefinition Height="82"/></Grid.RowDefinitions>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Image x:Name="HomeMark" Source="/MiTVCast;component/DeviceArt/mark.png" Width="25" Height="21" RenderOptions.BitmapScalingMode="HighQuality"/>
+                <TextBlock Text="MiTVCast" FontWeight="Bold" FontSize="18" Margin="7,0,0,0"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="24,0">
+                <Button x:Name="ResumeCast" Visibility="Collapsed" Style="{StaticResource IconButton}" Click="OpenCast" Foreground="White"/>
+                <Button x:Name="HomeSharing" Visibility="Collapsed" Style="{StaticResource IconButton}" Click="DevicePreferences"
+                        Foreground="#FF7886" Content="管理共享"/>
+            </StackPanel>
+            <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Margin="0,0,24,0">
+                <Button x:Name="HomeRefresh" Style="{StaticResource IconButton}" Click="RefreshHome" ToolTip="重新查找设备  Ctrl+R"
+                        Content="&#xE72C;" AutomationProperties.Name="重新查找设备" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#EAEAEF"/>
+                <Button Style="{StaticResource IconButton}" Click="DevicePreferences" ToolTip="本机设置" Margin="8,0,0,0"
+                        Content="&#xE713;" AutomationProperties.Name="本机设置" FontFamily="Segoe MDL2 Assets" FontSize="17" Foreground="#EAEAEF"/>
+            </StackPanel>
+            <ScrollViewer x:Name="DeviceScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          VerticalContentAlignment="Center" Focusable="False" Padding="12,0">
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="选择设备" HorizontalAlignment="Center" FontSize="31" FontWeight="SemiBold" Margin="0,10,0,30"/>
+                    <ItemsControl x:Name="DeviceList" KeyboardNavigation.DirectionalNavigation="Contained">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><local:DevicePanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Button Style="{StaticResource DeviceTile}" Click="DeviceClicked" ToolTip="{Binding Name}"
+                                        AutomationProperties.Name="{Binding Name}" AutomationProperties.HelpText="{Binding Caption}"/>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </ScrollViewer>
+            <StackPanel Grid.Row="1" x:Name="FirstSearch" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center">
+                <TextBlock Text="选择设备" FontSize="31" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,16"/>
+                <TextBlock Text="正在查找设备…" FontSize="15" Foreground="{StaticResource Muted}" HorizontalAlignment="Center"/>
+            </StackPanel>
+            <StackPanel x:Name="SingleDevice" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Image Width="248" Height="155" Source="/MiTVCast;component/DeviceArt/win.png" RenderOptions.BitmapScalingMode="HighQuality"/>
+                <TextBlock x:Name="SingleTitle" FontWeight="SemiBold" FontSize="25" Margin="0,18,0,8" TextAlignment="Center"/>
+                <TextBlock x:Name="SingleHint" Foreground="{StaticResource Muted}" FontSize="15" TextAlignment="Center"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0">
+                    <Button Content="查看帮助" Click="FindDevices" Margin="0,0,12,0"/>
+                    <Button x:Name="SingleRetry" Style="{StaticResource PrimaryAction}" Click="SingleClicked"/>
+                </StackPanel>
+            </StackPanel>
+            <StackPanel Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center">
+                <TextBlock x:Name="HomeNotice" Visibility="Collapsed" TextAlignment="Center" Foreground="#FFB5A7" FontSize="13"
+                           TextTrimming="CharacterEllipsis" MaxWidth="720" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                <Button x:Name="FindButton" Style="{StaticResource IconButton}" Click="FindDevices" HorizontalAlignment="Center" AutomationProperties.Name="找不到设备？">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE897;" Margin="0,0,7,0" FontSize="15" VerticalAlignment="Center"/>
+                        <TextBlock Text="找不到设备？" FontSize="13"/>
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+        <local:LibraryShelf x:Name="Shelf" Visibility="Collapsed"/>
+        <local:PlaybackSurface x:Name="Viewer" Visibility="Collapsed"/>
+    <Grid x:Name="CastPage" Visibility="Collapsed" Margin="26,14,26,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -123,56 +243,22 @@
                     <TextBlock Text="电脑互控"/>
                 </StackPanel>
             </Button>
-            <Image x:Name="Logo" Width="40" Height="40" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
-            <TextBlock Text="MiTVCast" FontWeight="Bold" FontSize="24" VerticalAlignment="Center"/>
-            <TextBlock x:Name="VersionText" FontSize="13" Foreground="{StaticResource Muted}"
-                       HorizontalAlignment="Left" VerticalAlignment="Center" Margin="9,4,0,0"/>
+            <Button x:Name="CastBack" Style="{StaticResource BackButton}" Click="GoHome" Margin="-6,0,0,0"/>
+            <TextBlock x:Name="VersionText" FontSize="12" Foreground="{StaticResource Muted}"
+                       HorizontalAlignment="Left" VerticalAlignment="Center" Margin="10,2,0,0"/>
         </DockPanel>
 
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="18"/><ColumnDefinition Width="286"/></Grid.ColumnDefinitions>
             <Grid>
-                <Border CornerRadius="18">
-                    <Border.Background>
-                        <RadialGradientBrush Center="0.5,0.34" GradientOrigin="0.5,0.34" RadiusX="0.55" RadiusY="0.62">
-                            <GradientStop Color="#20383C" Offset="0"/><GradientStop Color="#1A2027" Offset="0.91"/>
-                        </RadialGradientBrush>
-                    </Border.Background>
-                </Border>
-                <Rectangle x:Name="Outline" Stroke="#52606C" RadiusX="18" RadiusY="18" StrokeDashArray="6 5"/>
+                <Border x:Name="Outline" Background="#171719" BorderBrush="{StaticResource Border}" BorderThickness="1" CornerRadius="18"/>
                 <StackPanel x:Name="EmptyStage" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Canvas Width="308" Height="142" Margin="0,0,0,10">
-                        <Canvas Width="308" Height="142" RenderTransformOrigin="0.5,0.5">
-                            <Canvas.RenderTransform><RotateTransform Angle="-13"/></Canvas.RenderTransform>
-                            <Ellipse Width="294" Height="113" Canvas.Left="7" Canvas.Top="15" Stroke="#205DEDD0"/>
-                            <Ellipse Width="242" Height="93" Canvas.Left="33" Canvas.Top="25" Stroke="#285DEDD0"/>
-                            <Ellipse Width="190" Height="73" Canvas.Left="59" Canvas.Top="35" Stroke="#305DEDD0"/>
-                            <Rectangle Width="104" Height="72" RadiusX="14" RadiusY="14" Canvas.Left="91" Canvas.Top="20" Stroke="#55FFFFFF">
-                                <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                    <GradientStop Color="#27C6CC" Offset="0"/><GradientStop Color="#5141A8" Offset="1"/>
-                                </LinearGradientBrush></Rectangle.Fill>
-                            </Rectangle>
-                        </Canvas>
-                        <Grid Width="108" Height="76" Canvas.Left="109" Canvas.Top="39" RenderTransformOrigin="0.5,0.5">
-                            <Grid.RenderTransform><RotateTransform Angle="7"/></Grid.RenderTransform>
-                            <Rectangle RadiusX="16" RadiusY="16" Stroke="#99FFFFFF">
-                                <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                    <GradientStop Color="#B9FFE9" Offset="0"/><GradientStop Color="#62EDCF" Offset="0.47"/>
-                                    <GradientStop Color="#21A8BA" Offset="1"/>
-                                </LinearGradientBrush></Rectangle.Fill>
-                                <Rectangle.Effect><DropShadowEffect Color="#0B171C" BlurRadius="16" ShadowDepth="8" Opacity="0.4"/></Rectangle.Effect>
-                            </Rectangle>
-                            <Path Data="M46 24 L68 38 L46 52 Z" Fill="{StaticResource Ink}" StrokeThickness="4"
-                                  StrokeLineJoin="Round" Stroke="{StaticResource Ink}"/>
-                        </Grid>
-                        <Ellipse Fill="{StaticResource Mint}" Canvas.Left="55" Canvas.Top="109" Width="6" Height="6"/>
-                        <Ellipse Fill="#52CFE5" Canvas.Left="264" Canvas.Top="28" Width="4" Height="4"/>
-                        <Path Canvas.Left="226" Canvas.Top="12" Data="M8,0 Q9,7 16,8 Q9,9 8,16 Q7,9 0,8 Q7,7 8,0" Fill="{StaticResource Mint}"/>
-                    </Canvas>
-                    <TextBlock Text="拖入本地视频" FontSize="21" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-                    <TextBlock Text="支持 MP4、MOV、MKV 等格式" Foreground="{StaticResource Muted}" FontSize="13"
+                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8B2;" FontSize="45" HorizontalAlignment="Center"
+                               Foreground="#A3A3AC" Margin="0,0,0,20"/>
+                    <TextBlock Text="选择要投屏的视频" FontSize="21" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                    <TextBlock Text="也可以拖入 MP4、MOV、MKV 等本地视频" Foreground="{StaticResource Muted}" FontSize="13"
                                HorizontalAlignment="Center" Margin="0,8,0,21"/>
-                    <Button Click="Choose" ToolTip="选择视频  Ctrl+O" HorizontalAlignment="Center">
+                    <Button Style="{StaticResource PrimaryAction}" Click="Choose" ToolTip="选择视频  Ctrl+O" HorizontalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
                             <Path Data="M1,3 H7 L9,5 H17 V16 H1 Z M1,7 H17" Stroke="White" StrokeThickness="1.3"
                                   StrokeLineJoin="Round" Margin="0,0,8,0" VerticalAlignment="Center"/>
@@ -185,17 +271,17 @@
                                FontSize="64" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     <Image x:Name="Poster" Margin="8" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
                     <StackPanel x:Name="Replace" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10">
-                        <Button Content="更换视频" Click="Choose" Background="#DB11151B" FontSize="13" Padding="13,7"/>
+                        <Button Content="更换视频" Click="Choose" Background="#E31A1A1C" FontSize="13" Padding="13,7"/>
                         <Button Content="&#xE711;" ToolTip="移除视频" FontFamily="Segoe MDL2 Assets" Click="Clear" Margin="7,0,0,0"
-                                Background="#DB11151B" Padding="10,8" FontSize="12"/>
+                                Background="#E31A1A1C" Padding="10,8" FontSize="12"/>
                     </StackPanel>
-                    <Border x:Name="Badge" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed" Background="#DB11151B"
+                    <Border x:Name="Badge" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed" Background="#E31A1A1C"
                             CornerRadius="15" Padding="13,7" Margin="12">
                         <TextBlock x:Name="Status" FontSize="13" Foreground="{StaticResource Mint}"/>
                     </Border>
                 </Grid>
             </Grid>
-            <Border Grid.Column="2" Background="#1A2027" BorderBrush="{StaticResource Border}" BorderThickness="1"
+            <Border Grid.Column="2" Background="#171719" BorderBrush="{StaticResource Border}" BorderThickness="1"
                     CornerRadius="18" Padding="18,14,18,18">
                 <Grid>
                     <Grid.RowDefinitions>
@@ -237,7 +323,7 @@
                                         <ToggleButton Focusable="False" Cursor="Hand" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
                                             <ToggleButton.Template>
                                                 <ControlTemplate TargetType="ToggleButton">
-                                                    <Border Background="#29313B" CornerRadius="8" Height="39" BorderBrush="#414A56" BorderThickness="1"/>
+                                                    <Border Background="#29292D" CornerRadius="8" Height="39" BorderBrush="#414145" BorderThickness="1"/>
                                                 </ControlTemplate>
                                             </ToggleButton.Template>
                                         </ToggleButton>
@@ -246,7 +332,7 @@
                                         <Path Data="M0 0 L5 5 L10 0" Stroke="White" StrokeThickness="1.5" HorizontalAlignment="Right"
                                               VerticalAlignment="Center" Margin="0,0,15,0" IsHitTestVisible="False"/>
                                         <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True">
-                                            <Border CornerRadius="8" Padding="5" Background="#29313B" BorderBrush="#414A56" BorderThickness="1"
+                                            <Border CornerRadius="8" Padding="5" Background="#29292D" BorderBrush="#414145" BorderThickness="1"
                                                     Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
                                                 <ScrollViewer MaxHeight="240"><ItemsPresenter/></ScrollViewer>
                                             </Border>
@@ -263,7 +349,7 @@
                                                     <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" Foreground="White"/>
                                                 </Border>
                                                 <ControlTemplate.Triggers>
-                                                    <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="#375D5B"/></Trigger>
+                                                    <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="#5D232D"/></Trigger>
                                                 </ControlTemplate.Triggers>
                                             </ControlTemplate>
                                         </Setter.Value>
@@ -277,12 +363,12 @@
         </Grid>
         <Popup x:Name="AddressPopup" PlacementTarget="{Binding ElementName=AddTVButton}" Placement="Bottom"
                StaysOpen="False" AllowsTransparency="True" VerticalOffset="5" Opened="FocusAddress">
-            <Border Width="326" Background="#222B35" BorderBrush="#465360" BorderThickness="1" Padding="18" CornerRadius="14">
+            <Border Width="326" Background="#222225" BorderBrush="#48484D" BorderThickness="1" Padding="18" CornerRadius="14">
                 <StackPanel TextElement.Foreground="White" KeyboardNavigation.TabNavigation="Cycle">
                     <TextBlock Text="添加 MiTVCast 电视端" FontWeight="SemiBold" FontSize="16"/>
                     <TextBlock Text="输入电视等待界面上的 IPv4 地址，可带端口号。例如 192.168.1.100:18765"
                                Margin="0,10,0,14" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="21"/>
-                    <TextBox x:Name="AddressBox" FontSize="15" Background="#10161C" Foreground="White" CaretBrush="White"
+                    <TextBox x:Name="AddressBox" FontSize="15" Background="#0C0C0D" Foreground="White" CaretBrush="White"
                              Padding="8" BorderBrush="{StaticResource Mint}" KeyDown="AddressKey" AutomationProperties.Name="接收地址"/>
                     <TextBlock x:Name="AddressError" Foreground="#FFC586" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,17,0,0">
@@ -293,10 +379,10 @@
             </Border>
         </Popup>
         <Popup x:Name="SharePopup" PlacementTarget="{Binding ElementName=ShareButton}" Placement="Bottom"
-               StaysOpen="False" AllowsTransparency="True" VerticalOffset="5">
-            <Border Width="355" Background="#222B35" BorderBrush="#465360" BorderThickness="1" Padding="18" CornerRadius="14">
-                <StackPanel TextElement.Foreground="White">
-                    <TextBlock Text="共享目录" FontWeight="SemiBold" FontSize="16"/>
+               StaysOpen="False" AllowsTransparency="True" VerticalOffset="5" Opened="FocusSharing">
+            <Border Width="355" Background="#222225" BorderBrush="#48484D" BorderThickness="1" Padding="18" CornerRadius="14">
+                <StackPanel TextElement.Foreground="White" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="SharingKey">
+                    <TextBlock x:Name="SharingTitle" Text="共享目录" Focusable="True" FontWeight="SemiBold" FontSize="16"/>
                     <TextBlock x:Name="SharePath" Foreground="{StaticResource Mint}" TextWrapping="Wrap" Margin="0,10,0,0"/>
                     <TextBlock x:Name="ShareStatus" TextWrapping="Wrap" Margin="0,7,0,0"/>
                     <TextBlock x:Name="ShareHint" TextWrapping="Wrap" Margin="0,12,0,18" Foreground="{StaticResource Muted}" FontSize="13" LineHeight="21"/>
@@ -346,7 +432,7 @@
                     </Slider.Template>
                 </Slider>
             </Grid>
-            <Button x:Name="CastButton" Grid.Column="2" Click="Cast" Background="{StaticResource Mint}" Foreground="{StaticResource Ink}"
+            <Button x:Name="CastButton" Grid.Column="2" Click="Cast" Style="{StaticResource PrimaryAction}"
                     Height="44" Width="148" FontSize="15" FontWeight="SemiBold" IsEnabled="False" ToolTip="开始投屏  Enter">
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="&#xE704;" FontFamily="Segoe MDL2 Assets" FontSize="18" Margin="0,0,9,0" VerticalAlignment="Center"/>
@@ -355,5 +441,41 @@
             </Button>
             <Button x:Name="StopButton" Grid.Column="2" Click="Stop" Height="44" Width="140" Content="停止投屏" Visibility="Collapsed"/>
         </Grid>
+    </Grid>
+        </Grid>
+        <local:DeviceSettings x:Name="LocalSettings" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+            <local:DeviceSettings.Style>
+                <Style TargetType="local:DeviceSettings">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Visibility, ElementName=DialogShade}" Value="Visible"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </local:DeviceSettings.Style>
+        </local:DeviceSettings>
+        <Grid x:Name="DialogShade" Visibility="Collapsed" Background="#A0000000" MouseLeftButtonDown="DismissShade"
+              KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained">
+            <Border Background="#1D1D20" BorderBrush="#39393E" BorderThickness="1" Width="428" Padding="24" CornerRadius="16"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{Binding Text, ElementName=DialogTitle}">
+                <StackPanel>
+                    <DockPanel LastChildFill="True" Margin="0,0,0,16">
+                        <Button x:Name="Dismiss" DockPanel.Dock="Right" Style="{StaticResource IconButton}" FontFamily="Segoe MDL2 Assets"
+                                Content="&#xE711;" AutomationProperties.Name="关闭" Click="DismissDialog"/>
+                        <TextBlock x:Name="DialogTitle" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    </DockPanel>
+                    <ScrollViewer MaxHeight="135" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                        <TextBlock x:Name="DialogCopy" Foreground="#C7C7CF" TextWrapping="Wrap" LineHeight="23" Margin="0,0,0,16"/>
+                    </ScrollViewer>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="218" Focusable="False">
+                        <StackPanel x:Name="DialogOptions"/>
+                    </ScrollViewer>
+                    <StackPanel x:Name="DialogActions" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                        <Button Content="取消" Click="DismissDialog" Margin="0,0,10,0"/>
+                        <Button x:Name="DialogAccept" Style="{StaticResource PrimaryAction}" Click="AcceptDialog"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+        <local:StartupIntro x:Name="Intro" Visibility="Collapsed" AutomationProperties.Name="MiTVCast，按任意键或点击跳过"/>
     </Grid>
 </Window>

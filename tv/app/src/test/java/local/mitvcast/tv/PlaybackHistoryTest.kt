@@ -9,7 +9,7 @@ class PlaybackHistoryTest {
     private var saved: String? = null
     private fun open() = PlaybackHistory(saved) { saved = it }
     private val movie = PlaybackHistory.fileKey("a".repeat(64))
-    private val episode = PlaybackHistory.torrentKey("same-seed", 3)
+    private val episode = PlaybackHistory.fileKey("b".repeat(64))
 
     @Test fun checkpointPauseAndExitSurviveRestart() {
         val session = open().Session(movie, false, 0)
@@ -26,15 +26,26 @@ class PlaybackHistoryTest {
         assertEquals(6732L, resumed.startPosition(60_000))
     }
 
-    @Test fun episodesAndDifferentTorrentsDoNotShareProgress() {
+    @Test fun episodesAndMoviesDoNotShareProgress() {
+        val nextEpisode = PlaybackHistory.fileKey("c".repeat(64))
         val history = open()
         history.Session(episode, false, 0).manualSeek(450_000)
-        history.Session(PlaybackHistory.torrentKey("same-seed", 4), false, 0).manualSeek(20_000)
+        history.Session(nextEpisode, false, 0).manualSeek(20_000)
         assertEquals(450_000L, open().position(episode))
-        assertEquals(0L, open().position(PlaybackHistory.torrentKey("other", 3)))
+        assertEquals(0L, open().position(movie))
         history.Session(episode, false, 0).finish(true)
         assertEquals(0L, open().position(episode))
-        assertEquals(20_000L, open().position(PlaybackHistory.torrentKey("same-seed", 4)))
+        assertEquals(20_000L, open().position(nextEpisode))
+    }
+
+    @Test fun savingNewPositionKeepsOlderOpaqueMarks() {
+        val oldMark = "legacy:saved:3"
+        saved = "$oldMark 41500\n$movie 7500"
+        val history = open()
+        assertEquals(7500L, history.Session(movie, false, 0).startPosition(60_000))
+        history.Session(movie, false, 0).manualSeek(12_000)
+        assertEquals(41_500L, open().position(oldMark))
+        assertEquals(12_000L, open().position(movie))
     }
 
     @Test fun interruptedOpenDoesNotOverwritePosition() {
@@ -82,11 +93,12 @@ class PlaybackHistoryTest {
 
     @Test fun recentlyWatchedItemsSurvivePruning() {
         val h = open()
-        repeat(256) { h.Session("bt:seed:$it", false, 0).manualSeek(5000) }
-        h.Session("bt:seed:0", false, 0).manualSeek(9999)
+        fun item(index: Int) = PlaybackHistory.fileKey(index.toString(16).padStart(64, '0'))
+        repeat(256) { h.Session(item(it), false, 0).manualSeek(5000) }
+        h.Session(item(0), false, 0).manualSeek(9999)
         h.Session(movie, false, 0).manualSeek(2000)
-        assertEquals(9999L, open().position("bt:seed:0"))
-        assertEquals(0L, open().position("bt:seed:1"))
+        assertEquals(9999L, open().position(item(0)))
+        assertEquals(0L, open().position(item(1)))
         assertTrue(saved!!.lines().size <= 256)
     }
 }

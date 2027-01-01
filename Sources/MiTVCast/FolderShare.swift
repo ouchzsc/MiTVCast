@@ -18,6 +18,8 @@ final class FolderShare {
     private(set) var online = false
     private(set) var status = ""
     @ObservationIgnored private var destination: Destination?
+    @ObservationIgnored private var paused = false
+    @ObservationIgnored private var current: VideoLibrary?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var available: [Renderer] = []
@@ -30,7 +32,7 @@ final class FolderShare {
     func choose(for tv: Renderer) {
         let picker = NSOpenPanel()
         picker.prompt = "共享此目录"
-        picker.message = "允许电视 \(tv.ip) 浏览此目录及子目录、播放视频并读取 .torrent 文件。缩略图取自同名 JPG、PNG 封面或视频画面。种子可能含私有 Tracker 令牌，请只与可信电视共享。下次打开应用自动恢复，可随时停止。"
+        picker.message = "允许电视 \(tv.ip) 浏览此目录及子目录、播放视频。封面取自同名 JPG、PNG 或视频画面。请只与可信电视共享。下次打开应用自动恢复，可随时停止。"
         picker.canChooseFiles = false
         picker.canChooseDirectories = true
         picker.allowsMultipleSelection = false
@@ -71,11 +73,27 @@ final class FolderShare {
         }
     }
 
+    // Preserve the selected folder and paired TV while the LAN switch is off.
+    func pause() {
+        paused = true
+        task?.cancel()
+        task = nil
+        online = false
+        if root != nil { status = "局域网互联已关闭，共享已暂停" }
+    }
+
+    func resume() {
+        guard paused else { return }
+        paused = false
+        if let current { connect(current) } else { restore() }
+    }
+
     func stop() {
         task?.cancel()
         task = nil
         online = false
         root = nil
+        current = nil
         destination = nil
         defaults.removeObject(forKey: Self.key)
         ip = ""
@@ -102,8 +120,10 @@ final class FolderShare {
 
     private func connect(_ library: VideoLibrary) {
         guard let destination else { return }
+        current = library
         root = library.root
         ip = destination.ip
+        guard !paused else { status = "局域网互联已关闭，共享已暂停"; return }
         status = "正在连接电视…"
         let client = LibraryClient(defaults: defaults)
         task = Task { [weak self] in
@@ -112,19 +132,17 @@ final class FolderShare {
                     guard let tv = try self?.target() else { return }
                     try await client.run(tv: tv, name: library.root.lastPathComponent,
                         onConnected: { [weak self] id in
-                            guard let self else { throw CancellationError() }
+                            guard let self, !Task.isCancelled, !self.paused, self.current === library else { throw CancellationError() }
                             try self.accept(id: id, tv: tv)
-                        }, browse: { [weak self] id, offset, includeTorrents in
-                            let page = try await library.page(id: id, offset: offset, includeTorrents: includeTorrents)
+                        }, browse: { [weak self] id, offset, _ in
+                            let page = try await library.page(id: id, offset: offset)
                             try Task.checkCancellation()
                             self?.online = true
                             self?.status = "电视已连接"
                             return page
-                        }, torrent: { id in
-                            try await library.torrent(id: id)
-                        }, thumbnail: { [weak self] id in
+                        }, thumbnail: { [weak self] id, profile in
                             guard self?.owner?.active == false else { return nil }
-                            return await library.thumbnail(id: id)
+                            return await library.thumbnail(id: id, profile: profile)
                         }, select: { [weak self] id, requestID in
                             let video = try await library.video(id: id)
                             try Task.checkCancellation()

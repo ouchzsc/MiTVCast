@@ -9,7 +9,6 @@ internal class PlaybackHistory(snapshot: String?, private val persist: (String) 
         private const val CHECKPOINT_MS = 5_000L
 
         fun fileKey(mediaId: String) = "file:$mediaId"
-        fun torrentKey(seedId: String, index: Int) = "bt:$seedId:$index"
     }
 
     private val marks = linkedMapOf<String, Long>()

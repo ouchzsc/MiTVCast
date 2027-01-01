@@ -37,6 +37,16 @@ import SystemConfiguration
                     torrent: @escaping @MainActor (String) async throws -> Data = { _ in throw LibraryError.invalid },
                     thumbnail: @escaping @MainActor (String) async -> Data? = { _ in nil },
                     select: @escaping @MainActor (String, String?) async throws -> Void) async throws {
+        try await run(tv: tv, name: name, onConnected: onConnected, browse: browse, torrent: torrent,
+                      thumbnail: { id, _ in await thumbnail(id) }, select: select)
+    }
+
+    public func run(tv: Renderer, name: String,
+                    onConnected: @escaping @MainActor (String) throws -> Void,
+                    browse: @escaping @MainActor (String, Int, Bool) async throws -> LibraryPage,
+                    torrent: @escaping @MainActor (String) async throws -> Data = { _ in throw LibraryError.invalid },
+                    thumbnail: @escaping @MainActor (String, LibraryThumbnailProfile) async -> Data?,
+                    select: @escaping @MainActor (String, String?) async throws -> Void) async throws {
         try Task.checkCancellation()
         guard tv.isReceiver, tv.controlURL.scheme == "ws", tv.controlURL.host == tv.ip,
               tv.controlURL.path == "/player" else { throw Failure("请选择 MiTVCast TV 接收端。") }
@@ -57,11 +67,14 @@ import SystemConfiguration
                 let hello = try await announce(socket, name: name, onConnected: onConnected)
                 let supportsTorrents = hello.torrent == 1
                 let supportsThumbnails = hello.libraries == 1 && hello.thumbnail == 1
+                // Receivers up to 1.11 reject unknown keys in a page entry.
+                let supportsEpisodes = hello.episodes == 1
                 var listedTorrents = Set<String>()
                 var currentFiles = Set<String>()
                 let pictures = ThumbnailQueue()
+                var backdrop: Task<Void, Never>?
                 let pinger = Self.keepAlive(socket)
-                defer { pinger.cancel(); pictures.cancel() }
+                defer { pinger.cancel(); pictures.cancel(); backdrop?.cancel() }
                 while true {
                     let request = try await receive(socket)
                     try Task.checkCancellation()
@@ -72,7 +85,12 @@ import SystemConfiguration
                     } : nil
                     let reply: URLSessionWebSocketTask.Message
                     var nextFiles: Set<String>?
-                    if request.op != "thumbnail" { pictures.cancel() }
+                    // The newest focused item supersedes the previous background,
+                    // but neither image channel invalidates the other.
+                    if request.op != "thumbnail" {
+                        backdrop?.cancel()
+                        if request.op != "backdrop" { pictures.cancel() }
+                    }
                     do {
                         guard let id = request.id else { throw Failure("电视端请求无效。") }
                         switch request.op {
@@ -83,9 +101,11 @@ import SystemConfiguration
                                 throw Failure("文件夹或页码无效。")
                             }
                             let page = try await browse(id, offset, supportsTorrents)
-                            reply = try encodePage(page, id: id, requestID: requestID)
+                            reply = try encodePage(page, id: id, requestID: requestID, episodes: supportsEpisodes)
                             if supportsThumbnails {
-                                nextFiles = Set(page.items.filter { !$0.folder }.map(\.id))
+                                nextFiles = Set(page.items.filter {
+                                    !$0.folder || (supportsEpisodes && $0.episodes != nil)
+                                }.map(\.id))
                             }
                             if supportsTorrents {
                                 for item in page.items where !item.folder && item.name.lowercased().hasSuffix(".torrent") {
@@ -97,15 +117,28 @@ import SystemConfiguration
                                 throw Failure("缩略图请求无效。")
                             }
                             if currentFiles.contains(id), pictures.enqueue({
-                                let data = await thumbnail(id)
+                                let data = await thumbnail(id, supportsEpisodes ? .television : .legacyTV)
                                 guard !Task.isCancelled else { return }
                                 try? await socket.send(self.picture(id, requestID, data))
                             }) { continue }
                             reply = try picture(id, requestID, nil)
+                        case "backdrop":
+                            guard supportsThumbnails, hello.backdrop == 1, Self.validID(id), let requestID else {
+                                throw Failure("背景图请求无效。")
+                            }
+                            let granted = currentFiles.contains(id)
+                            backdrop = Task {
+                                guard !Task.isCancelled else { return }
+                                let image = granted ? await thumbnail(id, .backdrop) : nil
+                                let bytes = image.flatMap { $0.count <= LibraryThumbnailProfile.backdrop.byteLimit ? $0 : nil }
+                                try? await self.sendChunks(bytes ?? Data(), op: "backdrop", id: id, requestID: requestID, to: socket)
+                            }
+                            continue
                         case "torrent":
                             guard supportsTorrents, listedTorrents.contains(id) else { throw LibraryError.invalid }
                             let bytes = try await torrent(id)
-                            try await sendTorrent(bytes, id: id, requestID: requestID, to: socket)
+                            guard (1...VideoLibrary.torrentLimit).contains(bytes.count) else { throw LibraryError.invalid }
+                            try await sendChunks(bytes, op: "torrent", id: id, requestID: requestID, to: socket)
                             continue
                         case "select":
                             guard Self.validID(id), !listedTorrents.contains(id) else { throw Failure("视频编号无效。") }
@@ -155,14 +188,17 @@ import SystemConfiguration
             fields["deviceId"] = deviceID
             fields["device"] = Self.clean(computer, fallback: "Mac", maxLength: 96)
             fields["platform"] = "macOS"
-            if hello.thumbnail == 1 { fields["thumbnail"] = 1 }
+            if hello.thumbnail == 1 {
+                fields["thumbnail"] = 1
+                if hello.backdrop == 1 { fields["backdrop"] = 1 }
+            }
         }
         try await socket.send(try encode(fields))
         return hello
     }
 
     private func picture(_ id: String, _ requestID: String, _ data: Data?) throws -> URLSessionWebSocketTask.Message {
-        let jpeg = data.flatMap { $0.count <= LibraryThumbnail.maxBytes ? $0.base64EncodedString() : nil }
+        let jpeg = data.flatMap { $0.count <= LibraryThumbnailProfile.television.byteLimit ? $0.base64EncodedString() : nil }
         return try encode(["op": "thumbnail", "id": id, "data": jpeg ?? ""], requestID: requestID)
     }
 
@@ -194,14 +230,15 @@ import SystemConfiguration
         }
     }
 
-    private func sendTorrent(_ bytes: Data, id: String, requestID: String?, to socket: URLSessionWebSocketTask) async throws {
-        guard (1...VideoLibrary.torrentLimit).contains(bytes.count) else { throw LibraryError.invalid }
+    private func sendChunks(_ bytes: Data, op: String, id: String, requestID: String?,
+                            to socket: URLSessionWebSocketTask) async throws {
         let chunkSize = 24 * 1024
-        for offset in stride(from: 0, to: bytes.count, by: chunkSize) {
+        // Missing backgrounds still complete the request with one empty chunk.
+        for offset in stride(from: 0, to: max(1, bytes.count), by: chunkSize) {
             try Task.checkCancellation()
             let start = bytes.startIndex + offset
             let chunk = bytes[start..<min(start + chunkSize, bytes.endIndex)]
-            let message = try encode(["op": "torrent", "id": id, "offset": offset,
+            let message = try encode(["op": op, "id": id, "offset": offset,
                                       "total": bytes.count, "data": chunk.base64EncodedString()], requestID: requestID)
             try await socket.send(message)
         }
@@ -229,7 +266,7 @@ import SystemConfiguration
 
     private struct Request: Decodable {
         let op: String
-        let version, library, libraries, torrent, thumbnail: Int?
+        let version, library, libraries, torrent, thumbnail, episodes, backdrop: Int?
         let receiverID, id, requestId: String?
         let offset: Int?
     }
@@ -245,7 +282,8 @@ import SystemConfiguration
         }
     }
 
-    private func encodePage(_ page: LibraryPage, id: String, requestID: String?) throws -> URLSessionWebSocketTask.Message {
+    private func encodePage(_ page: LibraryPage, id: String, requestID: String?,
+                            episodes: Bool) throws -> URLSessionWebSocketTask.Message {
         // A directory may have shrunk. Send the actual page returned by the index.
         let offset = page.offset
         guard page.id == id, offset >= 0, page.total <= Int(Int32.max), page.total >= offset,
@@ -255,8 +293,12 @@ import SystemConfiguration
         }
         let items: [[String: Any]] = try page.items.map { item in
             guard Self.validID(item.id), item.size >= 0 else { throw Failure("文件信息无效。") }
-            return ["id": item.id, "name": Self.clean(item.name, fallback: "未命名"),
-                    "folder": item.folder, "size": item.size]
+            var fields: [String: Any] = ["id": item.id, "name": Self.clean(item.name, fallback: "未命名"),
+                                         "folder": item.folder, "size": item.size]
+            if episodes, item.folder, let count = item.episodes, (0...Int(Int32.max)).contains(count) {
+                fields["episodes"] = count
+            }
+            return fields
         }
         return try encode(["op": "page", "id": id, "offset": offset, "total": page.total, "items": items],
                           requestID: requestID)

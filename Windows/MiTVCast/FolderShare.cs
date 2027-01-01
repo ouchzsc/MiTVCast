@@ -8,10 +8,12 @@ namespace MiTVCast;
 internal sealed class FolderShare : IDisposable
 {
     private readonly string settings;
+    private readonly string device;
     private readonly Func<LibraryVideo, Renderer, CancellationToken, Task> play;
     private Renderer[] available = Array.Empty<Renderer>();
     private CancellationTokenSource? session;
     private VideoLibrary? library;
+    private bool paused;
     private string? receiverID;
     public string? Root => library?.Root;
     public string Address { get; private set; } = "";
@@ -22,8 +24,10 @@ internal sealed class FolderShare : IDisposable
 
     private static string Endpoint(Renderer tv) => $"{tv.IP}:{tv.Control.Port}";
 
-    public FolderShare(string settings, Func<LibraryVideo, Renderer, CancellationToken, Task> play)
+    public FolderShare(string settings, Func<LibraryVideo, Renderer, CancellationToken, Task> play,
+        string? deviceName = null)
     {
+        device = deviceName ?? LocalDeviceName.Current;
         this.settings = settings;
         this.play = play;
     }
@@ -106,6 +110,11 @@ internal sealed class FolderShare : IDisposable
     private void Connect(VideoLibrary folder)
     {
         library = folder;
+        if (paused)
+        {
+            SetStatus("局域网互联已关闭，共享已暂停");
+            return;
+        }
         session = new CancellationTokenSource();
         SetStatus("正在连接电视…");
         _ = ReconnectAsync(folder, session.Token);
@@ -136,9 +145,10 @@ internal sealed class FolderShare : IDisposable
                 if (socket.SupportsMultipleLibraries)
                 {
                     announcement["deviceId"] = InstallationId();
-                    announcement["device"] = TVMessage.Clean(Environment.MachineName, "Windows 电脑", 96);
+                    announcement["device"] = TVMessage.Clean(device, "Windows 电脑", 96);
                     announcement["platform"] = "Windows";
                     if (socket.SupportsThumbnails) announcement["thumbnail"] = 1;
+                    if (socket.SupportsBackdrop) announcement["backdrop"] = 1;
                 }
                 await socket.SendAsync(announcement, token);
                 token.ThrowIfCancellationRequested();
@@ -166,17 +176,17 @@ internal sealed class FolderShare : IDisposable
             token.ThrowIfCancellationRequested();
             if (request.Operation is "state" or "heartbeat") continue;
             string? id = request.Text("id");
-            if (request.Operation == "thumbnail" && socket.SupportsThumbnails && id != null && TVMessage.IsID(id)
+            bool backdrop = request.Operation == "backdrop" && socket.SupportsBackdrop;
+            if ((backdrop || request.Operation == "thumbnail" && socket.SupportsThumbnails) && id != null && TVMessage.IsID(id)
                 && request.Text("requestId") is string thumbnailId && TVMessage.IsID(thumbnailId))
             {
-                await thumbnails.RequestAsync(id, thumbnailId);
+                await thumbnails.RequestAsync(id, thumbnailId, backdrop);
                 continue;
             }
-            if (request.Operation is "browse" or "select" or "torrent") thumbnails.Cancel();
+            if (request.Operation is "browse" or "select") thumbnails.Cancel(clearPage: request.Operation == "browse");
             LibraryPage? listed = null;
             // A new visit to the same folder or file has a different request ID.
-            string? requestId = socket.SupportsMultipleLibraries && request.Operation is ("browse" or "select" or "torrent")
-                ? request.Text("requestId") : null;
+            string? requestId = socket.SupportsMultipleLibraries ? request.Text("requestId") : null;
             if (!TVMessage.IsID(requestId)) requestId = null;
             Dictionary<string, object> reply;
             try
@@ -184,23 +194,15 @@ internal sealed class FolderShare : IDisposable
                 if (request.Operation == "browse" && id != null && (id == "" || TVMessage.IsID(id)) &&
                     request.Number("offset") is int offset)
                 {
-                    var page = await Task.Run(() => folder.Page(id, offset, token, socket.SupportsTorrents), token);
+                    var page = await Task.Run(() => folder.Page(id, offset, token), token);
                     token.ThrowIfCancellationRequested();
                     if (!Online) SetStatus("电视已连接", true);
                     reply = new()
                     {
                         ["op"] = "page", ["id"] = page.Id, ["offset"] = page.Offset, ["total"] = page.Total,
-                        ["items"] = page.Items.Select(i => new
-                        {
-                            id = i.Id, name = TVMessage.Clean(i.Name, "未命名"), folder = i.Folder, size = i.Size
-                        }).ToArray()
+                        ["items"] = page.Items.Select(i => DesktopLibraryWire.Item(i, socket.SupportsEpisodes)).ToArray()
                     };
                     listed = page;
-                }
-                else if (request.Operation == "torrent" && socket.SupportsTorrents && id != null && TVMessage.IsID(id))
-                {
-                    await SendTorrentAsync(socket, folder, id, requestId, token);
-                    continue;
                 }
                 else if (request.Operation == "select" && id != null && TVMessage.IsID(id))
                 {
@@ -226,23 +228,20 @@ internal sealed class FolderShare : IDisposable
         }
     }
 
-    private static async Task SendTorrentAsync(ReceiverSocket socket, VideoLibrary folder, string id, string? requestId,
-        CancellationToken token)
+    // Pausing is reversible and also applies when Restore runs after a slow discovery.
+    public void Pause()
     {
-        // Offsets count raw bytes. Base64 expands each full chunk to 32 KiB before JSON framing.
-        const int chunk = 24 * 1024;
-        byte[] metadata = await Task.Run(() => folder.ReadTorrent(id, token), token).ConfigureAwait(false);
-        for (int offset = 0; offset < metadata.Length; offset += chunk)
-        {
-            token.ThrowIfCancellationRequested();
-            string data = Convert.ToBase64String(metadata, offset, Math.Min(chunk, metadata.Length - offset));
-            var reply = new Dictionary<string, object>
-            {
-                ["op"] = "torrent", ["id"] = id, ["offset"] = offset, ["total"] = metadata.Length, ["data"] = data
-            };
-            if (requestId != null) reply["requestId"] = requestId;
-            await socket.SendAsync(reply, token).ConfigureAwait(false);
-        }
+        paused = true;
+        Dispose();
+        ConnectedReceiver = null;
+        if (library != null) SetStatus("局域网互联已关闭，共享已暂停");
+    }
+
+    public void Resume()
+    {
+        if (!paused) return;
+        paused = false;
+        if (library != null) Connect(library);
     }
 
     public void Stop()

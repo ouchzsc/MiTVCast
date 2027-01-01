@@ -9,7 +9,7 @@
         android:banner="@drawable/banner"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="false"
-        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+        android:theme="@style/ReceiverTheme"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"

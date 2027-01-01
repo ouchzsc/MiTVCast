@@ -1,16 +1,13 @@
 package local.mitvcast.tv
 
 import android.app.Activity
-import android.graphics.Bitmap
 import android.graphics.Color
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
@@ -23,12 +20,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
-import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.json.JSONObject
@@ -40,11 +34,10 @@ class MainActivity : Activity(), Player.Listener {
     private lateinit var surface: SurfaceView
     private lateinit var overlay: ReceiverOverlay
     private lateinit var library: MediaLibraries
-    private lateinit var torrents: TorrentBrowser
+    private var intro: StartupMark? = null
+    private var skipKey: Int? = null
     private lateinit var history: PlaybackHistory
     private var progress: PlaybackHistory.Session? = null
-    private var download: TorrentSession? = null
-    private var frameScheduled = false
     private val handler = Handler(Looper.getMainLooper())
     private var server: LanServer? = null
     private var player: ExoPlayer? = null
@@ -70,7 +63,6 @@ class MainActivity : Activity(), Player.Listener {
         override fun run() {
             if (server == null) return
             publish()
-            download?.poll(player?.totalBufferedDuration ?: 0L) { overlay.torrentStatus = it }
             handler.postDelayed(this, 900)
         }
     }
@@ -88,7 +80,7 @@ class MainActivity : Activity(), Player.Listener {
             val preview = gesture.preview(SystemClock.uptimeMillis())
             overlay.preview = preview
             // Keep taps responsive. Freeze the picture during a hold, but don't
-            // restart the decoder or request new torrent pieces until key-up.
+            // restart the decoder until key-up.
             if (preview.speed > 0 && exo.playWhenReady) {
                 pausedForSeek = true
                 exo.pause()
@@ -100,26 +92,27 @@ class MainActivity : Activity(), Player.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         surface = SurfaceView(this)
-        overlay = ReceiverOverlay(this)
-        TorrentSession.cleanStale(cacheDir)
+        overlay = ReceiverOverlay(this).apply { visibility = View.INVISIBLE }
         val prefs = getSharedPreferences("playback", MODE_PRIVATE)
         history = PlaybackHistory(prefs.getString("positions", null)) {
             prefs.edit().putString("positions", it).apply()
         }
-        torrents = TorrentBrowser(this, history, { source, id -> server?.requestTorrent(source, id) },
-            ::playTorrent, ::showControls)
-        torrents.view.visibility = View.INVISIBLE
         library = MediaLibraries(this, { source, id, offset -> server?.browse(source, id, offset) },
-            { source, id, requestId -> server?.select(source, id, requestId) }, torrents::open,
-            { source, id, token -> server?.thumbnail(source, id, token) })
-            .apply { visibility = View.INVISIBLE }
+            { source, id, requestId -> server?.select(source, id, requestId) },
+            { source, id, token, backdrop -> server?.artwork(source, id, token, backdrop) })
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(surface, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
             addView(this@MainActivity.overlay, FrameLayout.LayoutParams(-1, -1))
             addView(library, FrameLayout.LayoutParams(-1, -1))
-            addView(torrents.view, FrameLayout.LayoutParams(-1, -1))
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resizeVideo() }
+        }
+        if (savedInstanceState == null && motionEnabled(this)) {
+            intro = StartupMark(this) { mark ->
+                if (intro === mark) intro = null
+                root.removeView(mark)
+            }
+            root.addView(intro, FrameLayout.LayoutParams(-1, -1))
         }
         setContentView(root)
     }
@@ -127,13 +120,23 @@ class MainActivity : Activity(), Player.Listener {
     @Suppress("DEPRECATION")
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) finishRemoteSeek()
-        if (hasFocus) {
+        if (!hasFocus) {
+            intro?.dismiss()
+            skipKey = null
+            finishRemoteSeek()
+        } else {
             window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
                 View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            intro?.start()
         }
+    }
+
+    override fun onPause() {
+        intro?.dismiss()
+        skipKey = null
+        super.onPause()
     }
 
     override fun onStart() {
@@ -143,11 +146,11 @@ class MainActivity : Activity(), Player.Listener {
         current = LanServer(this, { if (server === current) command(it) }, {
             if (server === current) overlay.endpoint = it
         }, history::resumeSeconds, { peer, id ->
-            server === current && state == "STOPPED" && !torrents.opened && library.acceptSelection(peer, id)
+            server === current && state == "STOPPED" && library.acceptSelection(peer, id)
         }) { source, message ->
             if (server === current) {
-                if (!torrents.receive(source, message)) library.receive(source, message)
-                if (player == null) showControls()
+                library.receive(source, message)
+                if (player == null && message.optString("op") != "backdrop") showControls()
             }
         }
         server = current
@@ -157,7 +160,6 @@ class MainActivity : Activity(), Player.Listener {
 
     override fun onStop() {
         library.reset()
-        torrents.reset()
         stopPlayback()
         val previous = server
         server = null
@@ -184,12 +186,13 @@ class MainActivity : Activity(), Player.Listener {
     }
 
     private fun load(json: JSONObject) {
-        // LanServer pins this URL to the sending Mac. Do not resolve manifests or redirects.
+        // LanServer pins this URL to the sending computer. Do not resolve manifests or redirects.
         val rawUrl = json.optString("url")
         val parsed = rawUrl.toHttpUrlOrNull() ?: return
         if (parsed.scheme != "http" || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return
+        // Incoming playback has priority, including while the start sound is being prepared.
+        intro?.dismiss()
         library.cancelPlaybackRequest()
-        torrents.reset()
         releasePlayer()
         url = rawUrl
         title = json.optString("title").ifBlank { "来自电脑的视频" }
@@ -213,47 +216,14 @@ class MainActivity : Activity(), Player.Listener {
         startPlayer(source)
     }
 
-    private fun playTorrent(bytes: ByteArray, video: TorrentVideo) {
-        releasePlayer()
-        url = ""
-        title = video.name
-        live = false
-        offset = 0
-        elapsed = 0
-        duration = 0
-        error = ""
-        val session = TorrentSession(cacheDir, bytes, video)
-        download = session
-        progress = history.Session(video.progressKey, live = false, offsetSeconds = 0)
-        overlay.torrentStatus = "BT    正在连接下载节点…"
-        // Only the extension is used for extractor selection. No HTTP server or local URI is exposed.
-        val ext = video.name.substringAfterLast('.').lowercase()
-        val source = ProgressiveMediaSource.Factory { TorrentDataSource(session) }
-            .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(0) {
-                // The session has already retried the read for 90 seconds.
-                // A Media3 retry would start a fresh timeout and hide the failure.
-                override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-                    if (session.failure.isNotEmpty()) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
-            })
-            .createMediaSource(MediaItem.fromUri("btstream:///video.$ext"))
-        startPlayer(source)
-        publish()
-    }
-
     private fun startPlayer(source: MediaSource) {
-        val builder = ExoPlayer.Builder(this)
-        if (download != null) {
-            builder.setLoadControl(DefaultLoadControl.Builder()
-                .setBufferDurationsMs(10_000, 30_000, 2_000, 4_000)
-                .setTargetBufferBytes(32 * 1024 * 1024).build())
-        }
-        val exo = builder.build()
+        val exo = ExoPlayer.Builder(this).build()
         player = exo
         exo.addListener(this)
         exo.setVideoSurfaceView(surface)
         exo.setAudioAttributes(AudioAttributes.DEFAULT, true)
         // Give the extractor the saved position before preparation. An early seek from a
-        // timeline callback can interrupt initial buffering, especially for torrent readers.
+        // timeline callback can interrupt initial buffering.
         val start = progress?.startPosition(duration * 1000L) ?: 0L
         if (start > 0) overlay.resumedAt = playbackTime(start)
         exo.setMediaSource(source, start)
@@ -314,14 +284,10 @@ class MainActivity : Activity(), Player.Listener {
 
     private fun releasePlayer(completed: Boolean = false) {
         finishRemoteSeek(restorePlayback = false)
-        frameScheduled = false
         player?.let { if (!completed) recordPosition(it) }
         progress?.finish(completed)
         progress = null
         overlay.resumedAt = null
-        download?.stop()
-        download = null
-        overlay.torrentStatus = ""
         player?.let {
             it.removeListener(this)
             it.clearVideoSurfaceView(surface)
@@ -353,15 +319,6 @@ class MainActivity : Activity(), Player.Listener {
     }
 
     private fun describeError(failure: PlaybackException): String {
-        download?.let {
-            if (it.failure.isNotEmpty()) return it.failure
-            return when (failure.errorCode / 1000) {
-                2 -> "读取分片失败，请检查网络或电视存储空间"
-                3 -> "无法识别视频格式，请换一个文件"
-                4, 5 -> "电视无法直接解码此视频或音轨"
-                else -> "BT 播放失败，请返回后重试"
-            } + "（" + failure.errorCode + "）"
-        }
         val reason = when (failure.errorCode / 1000) {
             2 -> "无法读取视频，请检查电脑的连接并重新投屏"
             3 -> "无法识别视频格式，请换一个视频试试"
@@ -370,33 +327,6 @@ class MainActivity : Activity(), Player.Listener {
             else -> "播放失败，请在电脑上重新投屏"
         }
         return reason + "（" + failure.errorCode + "）"
-    }
-
-    override fun onRenderedFirstFrame() {
-        // The TV already decoded this video at the viewer's request. Copy only the
-        // video surface, never the display. A supplied cover always takes priority.
-        if (Build.VERSION.SDK_INT < 24 || frameScheduled || download == null) return
-        val key = torrents.libraryItem ?: return
-        val active = player ?: return
-        if (!library.needsFrame(key)) return
-        frameScheduled = true
-        handler.postDelayed({
-            if (player !== active || !library.needsFrame(key) || !surface.holder.surface.isValid) {
-                return@postDelayed
-            }
-            val w = minOf(384f, 216f * aspectRatio).roundToInt().coerceAtLeast(1)
-            val h = minOf(216f, 384f / aspectRatio).roundToInt().coerceAtLeast(1)
-            val frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            try {
-                PixelCopy.request(surface, frame, { status ->
-                    if (status == PixelCopy.SUCCESS && player === active && torrents.libraryItem == key) {
-                        library.rememberFrame(key, frame)
-                    }
-                }, handler)
-            } catch (_: IllegalArgumentException) {
-                // Surface was destroyed between the validity check and the request.
-            }
-        }, 1500)
     }
 
     override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -449,32 +379,26 @@ class MainActivity : Activity(), Player.Listener {
     }
 
     private fun showControls() {
-        val choosing = state == "STOPPED" && torrents.opened
-        torrents.view.visibility = if (choosing) View.VISIBLE else View.INVISIBLE
-        val browsing = state == "STOPPED" && !choosing && library.opened
+        val browsing = state == "STOPPED" && library.opened
         library.display(browsing)
-        overlay.canBrowse = library.connected && (error.isEmpty() || library.opened)
-        overlay.torrentError = torrents.opened && error.isNotEmpty()
-        overlay.visibility = if (browsing || choosing) View.INVISIBLE else View.VISIBLE
+        overlay.canBrowse = error.isEmpty() || library.opened
+        overlay.visibility = if (browsing) View.INVISIBLE else View.VISIBLE
         handler.removeCallbacks(hide)
         if (state == "PLAYING" && remoteSeek == null) handler.postDelayed(hide, 3500)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (skipKey == keyCode && event.repeatCount > 0) return true
+        if (intro != null && keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
+            keyCode != KeyEvent.KEYCODE_VOLUME_DOWN && keyCode != KeyEvent.KEYCODE_VOLUME_MUTE) {
+            skipKey = keyCode
+            intro?.dismiss()
+            return true
+        }
         val first = event.repeatCount == 0
-        if (state == "STOPPED") {
-            if (torrents.opened) return torrents.view.keyDown(keyCode, first) || super.onKeyDown(keyCode, event)
-            if (keyCode == KeyEvent.KEYCODE_MENU || (!library.opened && keyCode == KeyEvent.KEYCODE_DPAD_UP)) {
-                if (first) {
-                    library.cancelPlaybackRequest()
-                    torrents.favorites()
-                }
-                return true
-            }
-            if (library.keyDown(keyCode, first)) {
-                showControls()
-                return true
-            }
+        if (state == "STOPPED" && library.keyDown(keyCode, first)) {
+            showControls()
+            return true
         }
         val exo = player ?: return super.onKeyDown(keyCode, event)
         val forward = keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
@@ -506,6 +430,10 @@ class MainActivity : Activity(), Player.Listener {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (skipKey == keyCode) {
+            skipKey = null
+            return true
+        }
         if (remoteSeek?.keyCode != keyCode) return super.onKeyUp(keyCode, event)
         finishRemoteSeek(if (event.isCanceled) null else event.eventTime)
         return true
@@ -515,8 +443,8 @@ class MainActivity : Activity(), Player.Listener {
     @Deprecated("Required for TV remotes on older Android releases")
     override fun onBackPressed() {
         when {
+            intro != null -> intro?.dismiss()
             player != null || error.isNotEmpty() -> stopPlayback()
-            torrents.back() -> showControls()
             library.back() -> showControls()
             else -> super.onBackPressed()
         }

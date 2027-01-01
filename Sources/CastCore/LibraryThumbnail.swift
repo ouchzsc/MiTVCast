@@ -3,14 +3,40 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+/// Grid thumbnails stay small. Only the featured image uses a segmented
+/// transfer to the TV or a signed binary transfer to a desktop.
+public enum LibraryThumbnailProfile: Sendable {
+    case legacyTV, television, desktop, backdrop
+
+    public var width: Int {
+        switch self {
+        case .legacyTV: return 384
+        case .television, .desktop: return 768
+        case .backdrop: return 1920
+        }
+    }
+    public var height: Int { width * 9 / 16 }
+    public var byteLimit: Int {
+        switch self {
+        case .legacyTV, .television: return 24 * 1024
+        case .desktop: return 64 * 1024
+        case .backdrop: return 320 * 1024
+        }
+    }
+}
+
 /// One low-priority job at a time, including across socket reconnects. No
 /// decoder ever receives a path, network URL or untrusted playback command.
 final class LibraryThumbnail: @unchecked Sendable {
-    static let maxBytes = 24 * 1024
+    private let profile: LibraryThumbnailProfile
     private static let queue = DispatchQueue(label: "MiTVCast.Thumbnail", qos: .utility)
     private let lock = NSLock()
     private var cancelled = false
     private var process: Process?
+
+    init(profile: LibraryThumbnailProfile) {
+        self.profile = profile
+    }
 
     private func cancel() {
         lock.withLock {
@@ -29,7 +55,7 @@ final class LibraryThumbnail: @unchecked Sendable {
                         let stem = url.deletingPathExtension()
                         for ext in ["jpg", "jpeg", "png", "JPG", "JPEG", "PNG"] {
                             guard !lock.withLock({ cancelled }) else { return nil }
-                            if let cover = Self.cover(stem.appendingPathExtension(ext)) {
+                            if let cover = cover(stem.appendingPathExtension(ext)) {
                                 return validate(nil) ? cover : nil
                             }
                         }
@@ -42,7 +68,7 @@ final class LibraryThumbnail: @unchecked Sendable {
         } onCancel: { self.cancel() }
     }
 
-    private static func cover(_ url: URL) -> Data? {
+    private func cover(_ url: URL) -> Data? {
         var before = stat()
         guard !url.lastPathComponent.hasPrefix("."),
               fstatat(AT_FDCWD, url.path, &before, AT_SYMLINK_NOFOLLOW_ANY) == 0,
@@ -97,7 +123,7 @@ final class LibraryThumbnail: @unchecked Sendable {
                          "-threads", "1", "-max_pixels", "33554432", "-probesize", "2097152",
                          "-analyzeduration", "1000000", "-ss", "1", "-noaccurate_seek", "-i", "fd:",
                          "-map", "0:V:0", "-frames:v", "1", "-map_metadata", "-1", "-filter_threads", "1",
-                         "-vf", "scale=384:216:force_original_aspect_ratio=decrease",
+                         "-vf", "scale='min(iw,\(profile.width))':'min(ih,\(profile.height))':force_original_aspect_ratio=decrease",
                          "-threads", "1", "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe", "pipe:1"]
         do {
             try lock.withLock {
@@ -113,18 +139,20 @@ final class LibraryThumbnail: @unchecked Sendable {
             }
             var bytes = Data()
             while let part = try pipe.fileHandleForReading.read(upToCount: 64 << 10), !part.isEmpty {
-                guard bytes.count + part.count <= 512 << 10 else { return nil }
+                // Preserve detail in the intermediate FFmpeg frame; enforce the
+                // smaller wire budget after stripping metadata and re-encoding.
+                guard bytes.count + part.count <= (profile == .backdrop ? 4 << 20 : 512 << 10) else { return nil }
                 bytes.append(part)
             }
             job.waitUntilExit()
             guard job.terminationStatus == 0, !lock.withLock({ cancelled }), validate(fd) else { return nil }
-            return Self.jpeg(bytes)
+            return jpeg(bytes)
         } catch { return nil }
     }
 
     // Decode only JPEG/PNG bytes, never a URL. Draw a clean raster so EXIF,
     // GPS data and embedded previews from a sidecar cannot reach the TV.
-    private static func jpeg(_ bytes: Data) -> Data? {
+    private func jpeg(_ bytes: Data) -> Data? {
         guard bytes.starts(with: [0xff, 0xd8, 0xff]) || bytes.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]),
               let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let type = CGImageSourceGetType(source) as String?,
@@ -135,21 +163,43 @@ final class LibraryThumbnail: @unchecked Sendable {
               (1...32768).contains(width), (1...32768).contains(height), width * height <= 32 << 20 else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                        kCGImageSourceCreateThumbnailWithTransform: true,
-                                       kCGImageSourceThumbnailMaxPixelSize: 384]
+                                       kCGImageSourceThumbnailMaxPixelSize: min(profile.width, max(width, height))]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        let h = min(image.height, 216)
-        let w = max(1, image.width * h / image.height)
+        // Keep high-contrast detail at native resolution when possible. For
+        // noisy footage step down gradually before resorting to grid size.
+        if profile == .backdrop {
+            for w in [profile.width, 1600, 1280, 960] {
+                if let data = encode(image, width: w, height: w * 9 / 16, qualities: [0.91, 0.81, 0.71, 0.58]) {
+                    return data
+                }
+            }
+        }
+        // On detailed scenes prefer a clean smaller image to an overcompressed backdrop.
+        if profile != .legacyTV, image.width > 384 || image.height > 216,
+           let data = encode(image, width: 768, height: 432, qualities: [0.88, 0.70, 0.54, 0.40]) {
+            return data
+        }
+        return encode(image, width: 384, height: 216, qualities: [0.84, 0.65, 0.48, 0.32, 0.16])
+            ?? encode(image, width: 256, height: 144, qualities: [0.46, 0.24])
+    }
+
+    private func encode(_ image: CGImage, width: Int, height: Int, qualities: [Double]) -> Data? {
+        let scale = min(1.0, Double(width) / Double(image.width), Double(height) / Double(image.height))
+        let w = max(1, Int((Double(image.width) * scale).rounded()))
+        let h = max(1, Int((Double(image.height) * scale).rounded()))
         guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { return nil }
+        context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let pixels = context.makeImage() else { return nil }
-        for quality in [0.78, 0.55, 0.32, 0.16] {
+        for quality in qualities {
+            guard !lock.withLock({ cancelled }) else { return nil }
             let output = NSMutableData()
             guard let dest = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
             else { return nil }
             CGImageDestinationAddImage(dest, pixels, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-            if CGImageDestinationFinalize(dest), output.length <= maxBytes { return output as Data }
+            if CGImageDestinationFinalize(dest), output.length <= profile.byteLimit { return output as Data }
         }
         return nil
     }
