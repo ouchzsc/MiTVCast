@@ -142,7 +142,7 @@ internal sealed partial class DesktopLibrary : IDisposable
                 var video = session.Files.Video(id);
                 using var pin = video.Pin();
                 byte[]? jpeg = session.Files.Thumbnail(id, token);
-                var duration = MediaTools.Inspect(video.Path, token).Duration;
+                var duration = MediaTools.Inspect(video.Path, token, metadataOnly: true).Duration;
                 return (jpeg, duration);
             }, token);
             token.ThrowIfCancellationRequested();

@@ -97,18 +97,21 @@ internal static class MediaTools
         }
     }
 
-    public static Preview Inspect(string path, CancellationToken token)
+    public static Preview Inspect(string path, CancellationToken token, bool metadataOnly = false)
     {
         var preview = new Preview();
         if (!Available || token.IsCancellationRequested) return preview;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(10000);
+        timeout.CancelAfter(metadataOnly ? 2200 : 10000);
         try
         {
             using var pinned = VideoServer.Open(path);
             string extension = Path.GetExtension(path).ToLowerInvariant();
-            using var proc = Start($"-f {Demuxer(extension)} -i \"{path}\" -map 0:V:0 -frames:v 1 -an -sn " +
-                "-vf \"thumbnail=8,scale=960:600:force_original_aspect_ratio=decrease\" -c:v mjpeg -f image2pipe pipe:1");
+            // A thumbnail request already decoded its image. FFmpeg prints the
+            // container metadata before looking for an output, even with none.
+            string output = metadataOnly ? "" : " -map 0:V:0 -frames:v 1 -an -sn " +
+                "-vf \"thumbnail=8,scale=960:600:force_original_aspect_ratio=decrease\" -c:v mjpeg -f image2pipe pipe:1";
+            using var proc = Start($"-f {Demuxer(extension)} -i \"{path}\"" + output);
             using var registration = timeout.Token.Register(() => Kill(proc));
             var log = new StringBuilder();
             proc.ErrorDataReceived += (_, e) =>

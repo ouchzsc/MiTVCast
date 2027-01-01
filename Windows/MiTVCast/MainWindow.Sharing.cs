@@ -119,7 +119,7 @@ public partial class MainWindow
         string? error = null;
         try { Sharing.Stop(); }
         catch (Exception ex) { error = "无法删除已保存的共享设置。" + ex.Message; }
-        if (libraryMovie != null)
+        if (libraryMovie != null && libraryMovie != desktopSelection)
         {
             if (playback != null) await ControlAsync(p => p.StopAsync(), true);
             Clear(this, e);
