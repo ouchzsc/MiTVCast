@@ -10,8 +10,8 @@ android {
         applicationId 'local.mitvcast.tv'
         minSdk 23
         targetSdk 35
-        versionCode 15
-        versionName '1.14'
+        versionCode 16
+        versionName '1.15'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -36,6 +36,7 @@ tasks.named('preBuild').configure { dependsOn deviceArt, startup }
 
 dependencies {
     testImplementation 'junit:junit:4.13.2'
+    implementation 'androidx.media3:media3-ui:1.4.1'
     implementation 'androidx.media3:media3-exoplayer:1.4.1'
     implementation 'androidx.media3:media3-datasource-okhttp:1.4.1'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'

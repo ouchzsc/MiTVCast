@@ -29,6 +29,12 @@ internal class ReceiverOverlay(context: Context) : View(context) {
     private var duration = 0
     private var error = ""
     private var seekable = false
+    var hasSubtitles = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var fineSeek = false
         set(value) {
             if (field == value) return
@@ -208,6 +214,7 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         }
         c.label(arrows, 325f, 635f, 21f, if (fineSeek) white else secondary)
         if (seekable) c.label("菜单  从头播放", 664f, 635f, 21f, secondary)
+        if (hasSubtitles) c.label("下键  字幕", 894f, 635f, 21f, white)
         c.label("返回  结束投屏", 1204f, 635f, 21f, secondary, right = true)
     }
 

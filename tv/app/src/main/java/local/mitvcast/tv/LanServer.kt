@@ -236,7 +236,8 @@ internal class LanServer(
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
             conn.send(JSONObject().put("op", "hello").put("version", 1).put("name", NAME)
                 .put("receiverID", receiverID).put("library", 1).put("libraries", 1)
-                .put("episodes", 1).put("resume", 1).put("thumbnail", 1).put("backdrop", 1).toString())
+                .put("episodes", 1).put("resume", 1).put("thumbnail", 1).put("backdrop", 1)
+                .put("subtitleMkv", 1).toString())
             main.post { if (server === this && conn.isOpen) clients[conn] = Role.NEW }
         }
 

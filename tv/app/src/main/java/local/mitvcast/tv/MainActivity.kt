@@ -33,6 +33,7 @@ import kotlin.math.roundToInt
 class MainActivity : Activity(), Player.Listener {
     private lateinit var surface: SurfaceView
     private lateinit var overlay: ReceiverOverlay
+    private lateinit var subtitles: PlaybackSubtitles
     private lateinit var library: MediaLibraries
     private var intro: StartupMark? = null
     private var skipKey: Int? = null
@@ -69,6 +70,7 @@ class MainActivity : Activity(), Player.Listener {
     private val hide = Runnable {
         if (state == "PLAYING" && remoteSeek == null) {
             overlay.visibility = View.INVISIBLE
+            subtitles.setControlsVisible(false)
             overlay.resumedAt = null
         }
     }
@@ -92,6 +94,7 @@ class MainActivity : Activity(), Player.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         surface = SurfaceView(this)
+        subtitles = PlaybackSubtitles(this)
         overlay = ReceiverOverlay(this).apply { visibility = View.INVISIBLE }
         val prefs = getSharedPreferences("playback", MODE_PRIVATE)
         history = PlaybackHistory(prefs.getString("positions", null)) {
@@ -104,6 +107,8 @@ class MainActivity : Activity(), Player.Listener {
             setBackgroundColor(Color.BLACK)
             addView(surface, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
             addView(this@MainActivity.overlay, FrameLayout.LayoutParams(-1, -1))
+            addView(subtitles.view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+            addView(subtitles.menu, FrameLayout.LayoutParams(-1, -1))
             addView(library, FrameLayout.LayoutParams(-1, -1))
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resizeVideo() }
         }
@@ -209,7 +214,8 @@ class MainActivity : Activity(), Player.Listener {
         elapsed = 0
         error = ""
         val item = MediaItem.Builder().setUri(url).apply {
-            if (live) setMimeType(MimeTypes.VIDEO_MP2T)
+            if (live) setMimeType(if (parsed.encodedPath.endsWith("/video.mkv"))
+                MimeTypes.VIDEO_MATROSKA else MimeTypes.VIDEO_MP2T)
         }.build()
         val source = ProgressiveMediaSource.Factory(OkHttpDataSource.Factory(client))
             .createMediaSource(item)
@@ -219,6 +225,10 @@ class MainActivity : Activity(), Player.Listener {
     private fun startPlayer(source: MediaSource) {
         val exo = ExoPlayer.Builder(this).build()
         player = exo
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setPreferredTextLanguages("zh-Hans", "zh", "zh-Hant")
+            .setSelectUndeterminedTextLanguage(true)
+            .build()
         exo.addListener(this)
         exo.setVideoSurfaceView(surface)
         exo.setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -294,6 +304,8 @@ class MainActivity : Activity(), Player.Listener {
             it.release()
         }
         player = null
+        subtitles.reset()
+        overlay.hasSubtitles = false
     }
 
     private fun stopPlayback() {
@@ -309,6 +321,8 @@ class MainActivity : Activity(), Player.Listener {
 
     override fun onEvents(player: Player, events: Player.Events) {
         if (this.player !== player) return
+        subtitles.update(player, events)
+        overlay.hasSubtitles = subtitles.available
         if (player.playbackState == Player.STATE_ENDED || player.playerError != null) {
             // Keep the last resource and position in the terminal report until stop or load.
             readPosition(player)
@@ -342,6 +356,7 @@ class MainActivity : Activity(), Player.Listener {
         if (w <= 0 || h <= 0 || !aspectRatio.isFinite() || aspectRatio <= 0f) return
         val width = minOf(w, (h * aspectRatio).roundToInt()).coerceAtLeast(1)
         val height = minOf(h, (w / aspectRatio).roundToInt()).coerceAtLeast(1)
+        subtitles.resize(width, height, h)
         if (surface.layoutParams.width != width || surface.layoutParams.height != height) {
             surface.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.CENTER)
         }
@@ -382,7 +397,9 @@ class MainActivity : Activity(), Player.Listener {
         val browsing = state == "STOPPED" && library.opened
         library.display(browsing)
         overlay.canBrowse = error.isEmpty() || library.opened
-        overlay.visibility = if (browsing) View.INVISIBLE else View.VISIBLE
+        val visible = !browsing && !subtitles.menu.opened
+        overlay.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        subtitles.setControlsVisible(visible && player != null)
         handler.removeCallbacks(hide)
         if (state == "PLAYING" && remoteSeek == null) handler.postDelayed(hide, 3500)
     }
@@ -401,6 +418,18 @@ class MainActivity : Activity(), Player.Listener {
             return true
         }
         val exo = player ?: return super.onKeyDown(keyCode, event)
+        if (subtitles.menu.key(keyCode, first) { subtitles.choose(exo, it) }) {
+            showControls()
+            return true
+        }
+        if (subtitles.available && (keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_CAPTIONS)) {
+            if (first) {
+                finishRemoteSeek()
+                subtitles.open()
+                showControls()
+            }
+            return true
+        }
         val forward = keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
         if (forward || keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
             beginRemoteSeek(exo, event, forward)
@@ -444,6 +473,7 @@ class MainActivity : Activity(), Player.Listener {
     override fun onBackPressed() {
         when {
             intro != null -> intro?.dismiss()
+            subtitles.menu.opened -> { subtitles.menu.close(); showControls() }
             player != null || error.isNotEmpty() -> stopPlayback()
             library.back() -> showControls()
             else -> super.onBackPressed()
