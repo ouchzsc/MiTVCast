@@ -84,7 +84,7 @@ final class CastController {
     }
 
     func discoverContinuously() async {
-        if !computers.interconnectionRequested { sharing.pause() }
+        if !computers.link.enabled { sharing.pause() }
         sharing.restore()
         browser.start { [weak self] results in
             self?.receivers = results

@@ -53,6 +53,14 @@ struct CastView: View {
         .background(Color.base.ignoresSafeArea())
         .foregroundStyle(.white)
         .tint(Color.sea)
+        .onChange(of: current?.peer) { previous, next in
+            guard previous != nil, previous?.address != next?.address || next?.canControl != true else { return }
+            browser.reset()
+            if case .confirm = dialog { closePopup() }
+        }
+        .onChange(of: model.library.root) { _, _ in
+            if source?.id == "local" { browser.reset() }
+        }
         .onChange(of: model.movie) { _, url in
             // An incoming TV or peer library request changes the same movie
             // property as ⌘O. Only a user-opened file enters manual casting.
@@ -160,7 +168,7 @@ struct CastView: View {
         switch route {
         case .settings:
             DeviceIdentity(device: localDevice, status: "本机", compact: true)
-            DeviceSettings(model: model, setLink: setLink, televisionSettings: { route = .manual(true) },
+            DeviceSettings(model: model, setLink: setLink, televisionSettings: { preferences = .television },
                            advanced: { advanced = Advanced(id: nil) }, dialog: $preferences)
         case .sources(let device):
             if let tv = devices.first(where: { $0.id == device.id }) {
@@ -230,7 +238,9 @@ struct CastView: View {
                              button: "重新搜索", action: search)
                 }
             } else if visible, let error = browser.problem {
-                inactive(error, button: "重新加载") { browser.path.refresh = UUID() }
+                inactive(error, button: browser.path.parents.isEmpty ? "重新加载" : "返回共享目录") {
+                    browser.reset()
+                }
             } else if visible, let page = browser.page {
                 if page.items.isEmpty {
                     inactive("这个文件夹里还没有视频。", button: "刷新目录") { browser.path.refresh = UUID() }
@@ -360,8 +370,8 @@ struct CastView: View {
         guard !item.folder else { browser.path.enter(item); return }
         let movie = MovieChoice(source: source, item: item, preview: browser.previews[item.id])
         if let output {
-            guard viewing.television == nil else {
-                problem = "请先回到当前投屏，结束播放后再选择新视频。"
+            if let session = viewing.television, session.device.id != output.id {
+                problem = "请先结束另一台电视上的投屏，再切换电视。"
                 return
             }
             dialog = .confirm(movie, output)

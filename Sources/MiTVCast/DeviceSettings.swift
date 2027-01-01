@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 enum SettingsDialog {
     case sharing
+    case television
     case confirmShare(URL)
     case disableLink
     case error(String)
@@ -117,6 +118,8 @@ struct SettingsPopup: View {
         switch dialog {
         case .sharing:
             PagePanel("管理共享", close: close) { sharing }
+        case .television:
+            PagePanel("电视共享", close: close) { television }
         case .confirmShare(let url):
             PagePanel("共享给局域网电脑？", close: close) {
                 folder(url)
@@ -149,6 +152,44 @@ struct SettingsPopup: View {
             }
         case nil:
             EmptyView()
+        }
+    }
+
+    @ViewBuilder private var television: some View {
+        let share = model.sharing
+        let targets = model.televisions.compactMap { $0.services.first(where: { $0.isReceiver }) }
+        if let root = share.root {
+            folder(root)
+            let name = targets.first(where: { $0.ip == share.ip })?.name ?? share.ip
+            SettingsText(name + "  ·  " + share.status)
+            Button("停止电视共享") {
+                close()
+                Task { await model.stopSharing() }
+            }.buttonStyle(KeyButton(compact: true)).disabled(model.busy)
+            Divider()
+        }
+        if !model.computers.link.enabled {
+            SettingsText("开启局域网互联后，可以选择要共享给电视的文件夹。")
+        } else if targets.isEmpty {
+            SettingsText("请在同一网络的电视上打开 MiTVCast，然后重新搜索。")
+            Button("重新搜索") { model.refreshDevices() }
+                .buttonStyle(KeyButton(compact: true)).disabled(model.searching || model.active)
+        } else {
+            SettingsText("选择电视，再选择供这台电视浏览的文件夹。电脑共享设置保持不变。")
+            ForEach(targets) { tv in
+                Button {
+                    close()
+                    DispatchQueue.main.async { share.choose(for: tv) }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "tv")
+                        Text(verbatim: tv.name).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(share.root == nil ? "选择文件夹" : "重新选择").foregroundStyle(Color.soft)
+                        Image(systemName: "chevron.right")
+                    }.frame(minHeight: 34).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(model.active || model.busy)
+            }
         }
     }
 

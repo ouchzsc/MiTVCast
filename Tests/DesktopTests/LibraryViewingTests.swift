@@ -47,6 +47,30 @@ import Testing
                                       "one/file/seek", "one/file/stop"])
     }
 
+    @Test func confirmedReplacementRetainsControlsOnFailureAndIgnoresOldPoll() async throws {
+        try await start()
+        let old = try #require(viewer.television?.id)
+        let selection = try movie()
+        let renderer = Renderer(name: screen.name, manufacturer: "", model: "TV", ip: "192.0.2.15",
+                                localIP: "192.0.2.3", controlURL: try #require(URL(string: "http://192.0.2.15/render")),
+                                serviceType: "MiTVCast/1")
+        viewer.showTV = false
+        transport.offline = true
+        await viewer.cast(selection, to: screen, renderer: renderer, on: transport)
+        #expect(viewer.television?.id == old && !viewer.showTV && viewer.problem != nil)
+        transport.offline = false
+        let other = HomeDevice(id: "tv:192.0.2.18", name: "另一台电视", subtitle: "TV", kind: .tv)
+        await viewer.cast(selection, to: other, renderer: renderer, on: transport)
+        #expect(viewer.television?.id == old && transport.actions.count == 2)
+        transport.onState = { [viewer, screen, transport] in
+            await viewer.cast(selection, to: screen, renderer: renderer, on: transport)
+            await viewer.control("seek", seconds: 6, on: transport)
+        }
+        await viewer.control("state", on: transport)
+        #expect(viewer.television?.id != old && viewer.showTV)
+        #expect(viewer.television?.state.elapsed == 6)
+    }
+
     @Test func stopTakesPrecedenceDuringSlowPoll() async throws {
         try await start()
         transport.onState = { [viewer, transport] in
@@ -93,6 +117,7 @@ import Testing
 
     func cast(_ peer: PeerComputer?, id: String, to tv: Renderer) async throws -> LibraryPlayback {
         actions.append((peer?.id ?? "local") + "/" + id + "/cast")
+        if offline { throw LibraryError.unavailable }
         return LibraryPlayback(active: true, paused: false, elapsed: 0, duration: 60)
     }
 

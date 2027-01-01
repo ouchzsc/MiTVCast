@@ -38,7 +38,7 @@ final class LibraryViewing {
     var showTV = false
     var problem: String?
     private var revision = UUID()
-    private var sending = false
+    private var sending: UUID?
     private var missedPolls = 0
     private var pending: (action: String, seconds: Int)?
 
@@ -79,12 +79,20 @@ final class LibraryViewing {
     }
 
     func cast(_ movie: MovieChoice, to device: HomeDevice, renderer: Renderer, on library: LibraryTransport) async {
-        guard !opening, television == nil else { return }
+        guard !opening else { return }
+        if let previous = television, previous.device.id != device.id {
+            problem = "请先结束另一台电视上的投屏，再切换电视。"
+            return
+        }
         opening = true
         defer { opening = false }
         do {
             let result = try await library.cast(movie.source.peer, id: movie.item.id, to: renderer)
             guard result.active else { throw LibraryError.playback }
+            // Keep the old controls until the target accepts this replacement.
+            pending = nil
+            missedPolls = 0
+            sending = nil
             television = OnTV(movie: movie, device: device, state: result)
             showTV = true
         } catch {
@@ -96,12 +104,12 @@ final class LibraryViewing {
         guard let current = television else { return }
         // A user action arriving during a status poll must not be dropped.
         // Coalesce repeated seeks and never let a pending Stop be replaced.
-        guard !sending else {
+        guard sending != current.id else {
             if action != "state", pending?.action != "stop" { pending = (action, seconds) }
             return
         }
-        sending = true
-        defer { sending = false }
+        sending = current.id
+        defer { if sending == current.id { sending = nil } }
         var next = (action: action, seconds: seconds)
         repeat {
             pending = nil

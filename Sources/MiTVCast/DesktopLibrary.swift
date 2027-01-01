@@ -278,10 +278,16 @@ final class DesktopLibrary {
 
     private func inspect(_ library: VideoLibrary, id: String) async throws -> Art {
         let selection = try await library.video(id: id)
-        let asset = AVURLAsset(url: selection.url)
         async let cover = library.thumbnail(id: id, executable: executable)
-        let time = (try? await asset.load(.duration))?.seconds ?? 0
-        let duration = time.isFinite && time > 0 && time < 1e8 ? Int(time.rounded(.up)) : 0
+        var time = 0.0
+        if ["mp4", "mov", "m4v", "3gp"].contains(selection.url.pathExtension.lowercased()) {
+            let asset = AVURLAsset(url: selection.url)
+            time = (try? await asset.load(.duration))?.seconds ?? 0
+        }
+        if !time.isFinite || time <= 0 || time >= 1e8 {
+            time = await selection.probeDuration(executable: executable) ?? 0
+        }
+        let duration = time > 0 && time < 1e8 ? Int(time.rounded(.up)) : 0
         let image = await cover
         _ = try await library.video(id: id)
         return Art(image: image, duration: duration)

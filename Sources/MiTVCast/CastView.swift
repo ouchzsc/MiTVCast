@@ -24,7 +24,7 @@ struct ManualCastView: View {
                 Text(verbatim: localPage ? model.computers.link.name + " · 本机" : model.television?.displayName ?? "电视已离线")
                     .lineLimit(1).truncationMode(.middle).font(.system(size: 18, weight: .semibold))
                 Spacer()
-                FolderShareButton(model: model).disabled(!model.computers.link.enabled)
+                FolderShareButton(model: model).disabled(!model.computers.link.enabled && model.sharing.root == nil)
                 if localPage {
                     Divider().frame(height: 16).padding(.horizontal, 5)
                     Button { settings = true } label: {
@@ -129,7 +129,7 @@ private struct FolderShareButton: View {
                         guard let target else { return }
                         showDetails = false
                         DispatchQueue.main.async { share.choose(for: target) }
-                    }.disabled(target == nil || model.active)
+                    }.disabled(!model.computers.link.enabled || target == nil || model.active)
                 }
             }.frame(width: 302).padding(18)
         }

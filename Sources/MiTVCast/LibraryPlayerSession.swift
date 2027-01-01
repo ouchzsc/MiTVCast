@@ -222,26 +222,17 @@ final class PlayerRemux {
             job.standardOutput = FileHandle.nullDevice
             job.standardError = log
             try job.run()
+            let parser = FFmpegDurationParser()
             log.fileHandleForReading.readabilityHandler = { [weak self] reader in
                 let bytes = reader.availableData
                 guard !bytes.isEmpty else { reader.readabilityHandler = nil; return }
-                guard let seconds = Self.seconds(in: bytes) else { return }
+                guard let seconds = parser.append(bytes) else { return }
                 Task { @MainActor in self?.duration = seconds }
             }
         } catch {
             try? manager.removeItem(at: directory)
             throw error
         }
-    }
-
-    nonisolated private static func seconds(in bytes: Data) -> Double? {
-        let text = String(decoding: bytes.prefix(32 * 1024), as: UTF8.self)
-        guard let range = text.range(of: #"(?m)^  Duration: [0-9]+:\d\d:\d\d\.\d+"#, options: .regularExpression)
-        else { return nil }
-        let value = text[range].dropFirst("  Duration: ".count).split(separator: ":").compactMap { Double($0) }
-        guard value.count == 3 else { return nil }
-        let seconds = 3600 * value[0] + 60 * value[1] + value[2]
-        return (0...Double(Int32.max)).contains(seconds) ? seconds : nil
     }
 
     func offset(for item: AVPlayerItem) -> Double? { parts[item]?.start }
