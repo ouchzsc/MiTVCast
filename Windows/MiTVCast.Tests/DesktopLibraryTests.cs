@@ -41,7 +41,10 @@ internal static class DesktopLibraryTests
     {
         var sandbox = Path.Combine(Path.GetFullPath(folder), "desktop-library-" + Guid.NewGuid().ToString("N"));
         string shared = Path.Combine(sandbox, "共享视频"), television = Path.Combine(sandbox, "仅电视");
-        string settings = Path.Combine(sandbox, "library.bin"), tvSettings = Path.Combine(sandbox, "tv.json");
+        // An open video pins every ancestor. Keep atomic profile replacements outside that chain.
+        string profiles = Path.Combine(sandbox, "profiles");
+        string settings = Path.Combine(profiles, "library.bin"), tvSettings = Path.Combine(profiles, "tv.json");
+        Directory.CreateDirectory(profiles);
         Directory.CreateDirectory(shared);
         Directory.CreateDirectory(television);
         var movie = Path.Combine(shared, "示例.mp4");
@@ -52,8 +55,8 @@ internal static class DesktopLibraryTests
         var first = new Link();
         var second = new Link { Other = first };
         first.Other = second;
-        using var peers = new PeerHost(Path.Combine(sandbox, "first.bin"), (_, _) => Task.FromResult(""), first);
-        using var client = new PeerHost(Path.Combine(sandbox, "second.bin"), (_, _) => Task.FromResult(""), second);
+        using var peers = new PeerHost(Path.Combine(profiles, "first.bin"), (_, _) => Task.FromResult(""), first);
+        using var client = new PeerHost(Path.Combine(profiles, "second.bin"), (_, _) => Task.FromResult(""), second);
         peers.Restore();
         client.Restore();
         peers.Discover();
@@ -77,7 +80,7 @@ internal static class DesktopLibraryTests
             using var resumed = await connect;
             check(new TVMessage(await resumed.ReadAsync()).Text("name") == "仅电视", "resuming uses the verified TV folder");
 
-            using var reader = new DesktopLibrary(window, client, Path.Combine(sandbox, "reader.bin"));
+            using var reader = new DesktopLibrary(window, client, Path.Combine(profiles, "reader.bin"));
             var source = client.Devices.Single();
             var caller = peers.Devices.Single();
             string id;
@@ -128,6 +131,14 @@ internal static class DesktopLibraryTests
                 check(closed && await DeniedAsync(() => reader.PageAsync(source, "", 0)),
                     "revoking control closes the HTTP stream and denies new browsing");
                 peers.Grant(caller, PeerAccess.Control);
+                client.Discover();
+                var fresh = await reader.PageAsync(source, "", 0);
+                var freshId = fresh.Items.Single(i => !i.Folder).Id;
+                var freshUrl = await reader.PlayURLAsync(source, freshId);
+                check(source.RemoteAccess == PeerAccess.Control && freshId != remoteId &&
+                    (await http.GetByteArrayAsync(freshUrl)).SequenceEqual(File.ReadAllBytes(movie)),
+                    "regranting control lets the same client browse and stream a fresh selection");
+                await reader.CloseAsync(source, freshId);
                 check(await DeniedAsync(() => reader.PlayURLAsync(source, remoteId)),
                     "regranting control does not reactivate stale media IDs");
                 var other = new Renderer("unavailable", "", "", IPAddress.Loopback,

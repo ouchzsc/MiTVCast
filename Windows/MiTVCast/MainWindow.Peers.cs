@@ -26,7 +26,7 @@ public partial class MainWindow
     private void ConfigurePeers()
     {
         peers = new PeerHost(UpgradeProfile.SettingsFile, HandlePeerAsync, acceptLanUpdate: AcceptLanUpdate);
-        desktopLibrary = new DesktopLibrary(this, peers);
+        AttachLibrary(new DesktopLibrary(this, peers));
         peers.Changed += RefreshDevices;
         var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
         ContentRendered += FirstRender;
@@ -63,6 +63,7 @@ public partial class MainWindow
             if (quitting || tray == null || peers?.Enabled != true || Application.Current?.Dispatcher.HasShutdownStarted == true) return;
             e.Cancel = true;
             peerWindow?.Close();
+            if (localStream != null) { Viewer.Reset(); ViewerBack(); }
             Hide();
             if (!trayExplained)
             {
@@ -127,6 +128,8 @@ public partial class MainWindow
     private void RenderTray()
     {
         bool enabled = peers?.Enabled == true;
+        SetLibraryPaused(!enabled);
+        RenderHomeState();
         PeersButton.Foreground = (Brush)FindResource(enabled ? "Mint" : "Muted");
         PeersButton.ToolTip = enabled ? "局域网电脑默认可控制和更新本机 MiTVCast。关闭窗口后将在系统托盘运行。" : "电脑互控已关闭";
         if (!enabled) { RemoveTray(); return; }
@@ -234,7 +237,8 @@ public partial class MainWindow
     }
 
     private bool CanRestart(string sender) => !lifetime.IsCancellationRequested && peers?.AllowsUpdate(sender) == true &&
-        playback == null && inspecting == null && !busy && !dragging && desktopShare == null;
+        playback == null && inspecting == null && !busy && !dragging && desktopShare == null &&
+        !startingMovie && localStream == null && screening == null && desktopLibrary?.HasReaders != true;
 
     private bool CanRestartFromMac(string sender, IPAddress ip)
     {

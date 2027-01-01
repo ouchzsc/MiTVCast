@@ -108,6 +108,11 @@ internal partial class PeerWindow : Window
     private void PowerClicked(object sender, RoutedEventArgs e) => Change(() =>
     {
         bool enabled = Power.IsChecked == true;
+        if (enabled == host.Enabled || MessageBox.Show(this, enabled ?
+            "同网电脑默认可控制投屏、访问共享视频和请求更新。保存的共享与授权会恢复，请只在信任的网络中开启。" :
+            "这将断开远程桌面，暂停电脑和电视共享，并关闭登录启动。已保存的设备限制和网络授权会保留。",
+            enabled ? "开启局域网互联？" : "关闭局域网互联？", MessageBoxButton.YesNo, MessageBoxImage.Question,
+            MessageBoxResult.No) != MessageBoxResult.Yes || enabled == host.Enabled) return;
         if (!enabled) StopDesktop();
         if (!enabled && PeerLogin.Enabled) PeerLogin.Set(false);
         host.Enable(enabled);
@@ -144,7 +149,7 @@ internal partial class PeerWindow : Window
         Change(() =>
         {
             if (allow && MessageBox.Show(this,
-                $"允许「{d.Name}」唤起本机窗口、控制投屏和检查更新？\n\n请核对对方互控窗口上显示的设备 ID 为 {d.ShortId}。安装更新需单独授权。",
+                $"允许「{d.Name}」唤起本机窗口、控制投屏、访问共享视频和检查更新？\n\n请核对对方互控窗口上显示的设备 ID 为 {d.ShortId}。安装更新需单独授权。",
                 "允许控制本机", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!allow) StopDesktop();
             host.Grant(d, allow ? PeerAccess.Control : PeerAccess.None);

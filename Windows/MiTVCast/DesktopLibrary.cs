@@ -17,6 +17,8 @@ internal sealed partial class DesktopLibrary : IDisposable
     private readonly Dictionary<string, Session> readers = new();
     private Session? local;
     public string? Root => local?.Files.Root;
+    internal bool HasReaders => readers.Values.Any(r => r.Streaming);
+    internal IDisposable PinLocal(string id) => Local.Files.Video(id).Pin();
 
     public DesktopLibrary(MainWindow window, PeerHost peers, string? settingsFile = null)
     {

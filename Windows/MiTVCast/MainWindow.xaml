@@ -144,6 +144,15 @@
         </Style>
     </Window.Resources>
     <Grid>
+        <Grid x:Name="PageStack">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Visibility, ElementName=LocalSettings}" Value="Visible"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+                        <DataTrigger Binding="{Binding Visibility, ElementName=DialogShade}" Value="Visible"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
         <Grid x:Name="HomePage">
             <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition/><RowDefinition Height="82"/></Grid.RowDefinitions>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -152,14 +161,14 @@
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="24,0">
                 <Button x:Name="ResumeCast" Visibility="Collapsed" Style="{StaticResource IconButton}" Click="OpenCast" Foreground="White"/>
-                <Button x:Name="HomeSharing" Visibility="Collapsed" Style="{StaticResource IconButton}" Click="OpenSharing"
+                <Button x:Name="HomeSharing" Visibility="Collapsed" Style="{StaticResource IconButton}" Click="DevicePreferences"
                         Foreground="#FF7886" Content="管理共享"/>
             </StackPanel>
             <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Margin="0,0,24,0">
                 <Button x:Name="HomeRefresh" Style="{StaticResource IconButton}" Click="RefreshHome" ToolTip="重新查找设备  Ctrl+R"
                         Content="&#xE72C;" AutomationProperties.Name="重新查找设备" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#EAEAEF"/>
-                <Button Style="{StaticResource IconButton}" Click="ShowPeers" ToolTip="电脑互控设置" Margin="8,0,0,0"
-                        Content="&#xE713;" AutomationProperties.Name="电脑互控设置" FontFamily="Segoe MDL2 Assets" FontSize="17" Foreground="#EAEAEF"/>
+                <Button Style="{StaticResource IconButton}" Click="DevicePreferences" ToolTip="本机设置" Margin="8,0,0,0"
+                        Content="&#xE713;" AutomationProperties.Name="本机设置" FontFamily="Segoe MDL2 Assets" FontSize="17" Foreground="#EAEAEF"/>
             </StackPanel>
             <ScrollViewer x:Name="DeviceScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           VerticalContentAlignment="Center" Focusable="False" Padding="12,0">
@@ -176,6 +185,15 @@
                     </ItemsControl>
                 </StackPanel>
             </ScrollViewer>
+            <StackPanel x:Name="SingleDevice" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Image Width="248" Height="155" Source="/MiTVCast;component/DeviceArt/win.png" RenderOptions.BitmapScalingMode="HighQuality"/>
+                <TextBlock x:Name="SingleTitle" FontWeight="SemiBold" FontSize="25" Margin="0,18,0,8" TextAlignment="Center"/>
+                <TextBlock x:Name="SingleHint" Foreground="{StaticResource Muted}" FontSize="15" TextAlignment="Center"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0">
+                    <Button Content="查看帮助" Click="FindDevices" Margin="0,0,12,0"/>
+                    <Button x:Name="SingleRetry" Style="{StaticResource PrimaryAction}" Click="SingleClicked"/>
+                </StackPanel>
+            </StackPanel>
             <StackPanel Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center">
                 <TextBlock x:Name="HomeNotice" Visibility="Collapsed" TextAlignment="Center" Foreground="#FFB5A7" FontSize="13"
                            TextTrimming="CharacterEllipsis" MaxWidth="720" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
@@ -187,46 +205,8 @@
                 </Button>
             </StackPanel>
         </Grid>
-        <Grid x:Name="DetailPage" Visibility="Collapsed">
-            <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition/><RowDefinition Height="42"/></Grid.RowDefinitions>
-            <Button x:Name="DetailBack" Margin="20,0" Style="{StaticResource BackButton}" Click="GoHome"/>
-            <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center">
-                <Image x:Name="DetailArt" Width="256" Height="160" RenderOptions.BitmapScalingMode="HighQuality"/>
-                <TextBlock x:Name="DetailTitle" FontSize="28" FontWeight="SemiBold" TextAlignment="Center" Margin="0,16,0,6"
-                           MaxWidth="640" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                <TextBlock x:Name="DetailCaption" TextAlignment="Center" Foreground="{StaticResource Muted}" FontSize="15"/>
-                <StackPanel x:Name="LocalActions" Margin="0,30,0,0">
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                        <Button x:Name="LocalCast" Click="OpenCast" Style="{StaticResource PrimaryAction}"/>
-                        <Button x:Name="LocalShare" Click="OpenSharing" Margin="12,0,0,0"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
-                        <Button Style="{StaticResource IconButton}" Click="ShowPeers" Content="电脑互控"/>
-                        <Button Style="{StaticResource IconButton}" Click="OpenDesktopSettings" Content="远程桌面授权" Margin="10,0,0,0"/>
-                    </StackPanel>
-                </StackPanel>
-                <StackPanel x:Name="PeerActions" Margin="0,30,0,0">
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" x:Name="QuickActions">
-                            <Button Style="{StaticResource PrimaryAction}" Click="PeerCommand" Tag="status" Content="查看投屏状态"/>
-                            <Button Margin="12,0,12,0" Click="PeerCommand" Tag="show" Content="显示对方窗口"/>
-                        </StackPanel>
-                        <Button x:Name="MoreActions" Content="更多操作" ToolTip="控制投屏、管理权限或检查更新" Click="ShowSelectedPeer"/>
-                    </StackPanel>
-                    <TextBlock x:Name="PeerFeedback" TextAlignment="Center" TextWrapping="Wrap" Margin="0,14,0,0"
-                               MaxWidth="610" MaxHeight="62" Foreground="{StaticResource Muted}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                </StackPanel>
-                <StackPanel x:Name="FindActions" Margin="0,30,0,0">
-                    <TextBlock TextAlignment="Center" LineHeight="26" Foreground="#DADADF"
-                               Text="请将设备连接到同一局域网。&#10;电视上打开 MiTVCast 或 DLNA，电脑上开启「电脑互控」。"/>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,24,0,0">
-                        <Button Style="{StaticResource PrimaryAction}" Click="RetryDiscovery" Content="重新查找"/>
-                        <Button x:Name="ManualTV" Content="输入电视地址" Click="OpenAddress" Margin="12,0"/>
-                        <Button Click="ShowPeers" Content="电脑互控设置"/>
-                    </StackPanel>
-                </StackPanel>
-            </StackPanel>
-        </Grid>
+        <local:LibraryShelf x:Name="Shelf" Visibility="Collapsed"/>
+        <local:PlaybackSurface x:Name="Viewer" Visibility="Collapsed"/>
     <Grid x:Name="CastPage" Visibility="Collapsed" Margin="26,14,26,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
@@ -457,5 +437,39 @@
             <Button x:Name="StopButton" Grid.Column="2" Click="Stop" Height="44" Width="140" Content="停止投屏" Visibility="Collapsed"/>
         </Grid>
     </Grid>
+        </Grid>
+        <local:DeviceSettings x:Name="LocalSettings" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+            <local:DeviceSettings.Style>
+                <Style TargetType="local:DeviceSettings">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Visibility, ElementName=DialogShade}" Value="Visible"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </local:DeviceSettings.Style>
+        </local:DeviceSettings>
+        <Grid x:Name="DialogShade" Visibility="Collapsed" Background="#A0000000" MouseLeftButtonDown="DismissShade"
+              KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained">
+            <Border Background="#1D1D20" BorderBrush="#39393E" BorderThickness="1" Width="428" Padding="24" CornerRadius="16"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{Binding Text, ElementName=DialogTitle}">
+                <StackPanel>
+                    <DockPanel LastChildFill="True" Margin="0,0,0,16">
+                        <Button x:Name="Dismiss" DockPanel.Dock="Right" Style="{StaticResource IconButton}" FontFamily="Segoe MDL2 Assets"
+                                Content="&#xE711;" AutomationProperties.Name="关闭" Click="DismissDialog"/>
+                        <TextBlock x:Name="DialogTitle" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    </DockPanel>
+                    <ScrollViewer MaxHeight="135" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                        <TextBlock x:Name="DialogCopy" Foreground="#C7C7CF" TextWrapping="Wrap" LineHeight="23" Margin="0,0,0,16"/>
+                    </ScrollViewer>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="218" Focusable="False">
+                        <StackPanel x:Name="DialogOptions"/>
+                    </ScrollViewer>
+                    <StackPanel x:Name="DialogActions" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                        <Button Content="取消" Click="DismissDialog" Margin="0,0,10,0"/>
+                        <Button x:Name="DialogAccept" Style="{StaticResource PrimaryAction}" Click="AcceptDialog"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

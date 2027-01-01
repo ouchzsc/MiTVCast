@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -32,8 +33,10 @@ internal static class DeviceHomeTests
         }
         Button[] Cards() => Descendants<Button>(window.DeviceList)
             .Where(button => button.DataContext is HomeDevice).ToArray();
-        bool AtHome() => window.HomePage.IsVisible && window.CastPage.Visibility == Visibility.Collapsed &&
-            window.DetailPage.Visibility == Visibility.Collapsed;
+        bool AtHome() => window.HomePage.IsVisible && !window.Shelf.IsVisible && !window.LocalSettings.IsVisible &&
+            !window.Viewer.IsVisible && !window.CastPage.IsVisible && !window.DialogShade.IsVisible;
+        var shelf = window.Shelf;
+        var settings = window.LocalSettings;
         try
         {
             window.Show();
@@ -43,26 +46,33 @@ internal static class DeviceHomeTests
             window.Height += 594 - visual.ActualHeight;
             window.RenderDevices(Array.Empty<PeerDevice>(), local);
             Layout();
-            var cards = Cards();
-            check(AtHome() && cards.Length == 1 && cards[0].DataContext is HomeDevice
-                { Kind: HomeDeviceKind.Local, Name: local }, "WPF starts on the local computer without discovered devices");
+            check(AtHome() && window.SingleDevice.IsVisible && !window.DeviceScroll.IsVisible &&
+                !window.FindButton.IsVisible && window.SingleTitle.Text == "只发现了这台设备" &&
+                window.SingleRetry.IsEnabled && Descendants<Image>(window.SingleDevice).Any(LoadedImage) &&
+                window.DeviceList.Items.OfType<HomeDevice>().Single() is { Kind: HomeDeviceKind.Local, Name: local },
+                "WPF shows the single-computer discovery state with a working retry and only the local device");
             check(window.HomeMark.IsVisible && LoadedImage(window.HomeMark), "WPF loads the embedded home mark");
-            Click(cards[0]);
-            check(window.DetailTitle.Text == local && window.LocalActions.IsVisible && window.LocalShare.IsVisible &&
-                !window.PeerActions.IsVisible, "Local device shows its own name, casting and sharing options");
-            Click(window.DetailBack);
-            Click(window.FindButton);
-            check(window.FindActions.IsVisible && window.ManualTV.IsEnabled && !window.LocalActions.IsVisible,
-                "Connection help offers manual TV entry even when no TV was discovered");
-            Click(window.DetailBack);
+            Click(Descendants<Button>(window.HomePage).Single(b => AutomationProperties.GetName(b) == "本机设置"));
+            check(settings.IsVisible && settings.Page.IsVisible && !settings.Shade.IsVisible && !window.PageStack.IsEnabled &&
+                settings.Folders.IsVisible && settings.Desktop.IsVisible && settings.Lan.IsVisible,
+                "home gear opens local sharing, desktop and LAN settings over the disabled home page");
+            Click(settings.ReturnHome);
+            check(AtHome() && window.PageStack.IsEnabled, "settings return restores the device page");
+            Click(Descendants<Button>(window.SingleDevice).Single(b => Equals(b.Content, "查看帮助")));
+            check(window.DialogShade.IsVisible && window.DialogTitle.Text == "找不到设备？" && !window.PageStack.IsEnabled &&
+                window.DialogOptions.Children.OfType<Button>().Any(b => b.IsEnabled && AutomationProperties.GetName(b) == "输入电视地址"),
+                "single-device help offers manual TV entry and prevents actions behind the overlay");
+            Click(window.Dismiss);
+            check(AtHome() && window.SingleDevice.IsVisible && window.PageStack.IsEnabled, "dismissing help keeps the single-device page");
 
             found = new[] { tv };
-            Click(window.RefreshButton);
+            Click(window.SingleRetry);
             window.RenderDevices(new[] { mac }, local);
             Layout();
-            cards = Cards();
+            var cards = Cards();
             var devices = cards.Select(card => (HomeDevice)card.DataContext).ToArray();
-            check(devices.Select(d => d.Kind).SequenceEqual(new[] { HomeDeviceKind.Peer, HomeDeviceKind.TV, HomeDeviceKind.Local }) &&
+            check(!window.SingleDevice.IsVisible && window.DeviceScroll.IsVisible && window.FindButton.IsVisible &&
+                devices.Select(d => d.Kind).SequenceEqual(new[] { HomeDeviceKind.Peer, HomeDeviceKind.TV, HomeDeviceKind.Local }) &&
                 devices[0].Id == mac.Id && devices[1].Id == tv.IP && devices[2].Name == local,
                 "WPF presents the Mac, TV and local Windows computer in order");
             check(cards.All(card => card.IsVisible && Descendants<Image>(card).Any(LoadedImage)) &&
@@ -70,41 +80,75 @@ internal static class DeviceHomeTests
                 "WPF renders device artwork and binds the name on every card");
             Capture(visual, Path.Combine(folder, "device-home.jpg"));
 
+            Click(window.FindButton);
+            check(window.DialogShade.IsVisible && window.DialogAccept.IsVisible, "multi-device help offers a new search");
+            Click(window.Dismiss);
             Click(cards[0]);
-            check(window.DetailPage.IsVisible && !window.HomePage.IsVisible && !window.CastPage.IsVisible &&
-                window.DetailTitle.Text == mac.Name, "Mac card opens its computer details");
+            check(shelf.IsVisible && !window.HomePage.IsVisible && !window.CastPage.IsVisible && !window.Viewer.IsVisible &&
+                shelf.DeviceName.Text == mac.Name && shelf.SectionTitle.Text == "共享视频" && shelf.MoreButton.IsVisible &&
+                shelf.Route.Text == "全部设备" && LoadedImage(shelf.Hardware),
+                "Mac card opens the shared video shelf with a route back and device details");
             Capture(visual, Path.Combine(folder, "device-peer.jpg"));
             var replacement = Computer(10, mac.Name);
             window.RenderDevices(new[] { replacement }, local);
             Layout();
-            check(window.DetailCaption.Text.Contains("已离线") && !window.QuickActions.IsEnabled && !window.MoreActions.IsEnabled,
+            check(shelf.Status.Text == "离线" && shelf.NoticeText.Text.Contains("已离线") &&
+                !shelf.Movies.IsVisible && !shelf.OutputButton.IsVisible,
                 "An offline Mac cannot be replaced by another computer of the same name");
+            Click(shelf.MoreButton);
+            check(window.DialogShade.IsVisible && window.DialogTitle.Text == "设备已离线" && !settings.IsVisible,
+                "stale computer details cannot expose grants for the replacement");
+            Click(window.Dismiss);
+            window.RenderDevices(new[] { mac, replacement }, local);
+            Layout();
+            check(shelf.Status.Text == "在线" && window.DeviceList.Items.OfType<HomeDevice>()
+                .Single(d => d.Id == mac.Id).Caption.Contains(mac.ShortId),
+                "return of the original Mac restores its shelf and distinguishes duplicate names by ID");
             mac.RemoteAccess = PeerAccess.None;
             window.RenderDevices(new[] { mac, replacement }, local);
             Layout();
-            check(window.DetailCaption.Text.Contains(mac.ShortId) && !window.QuickActions.IsEnabled && window.MoreActions.IsEnabled,
-                "Duplicate peers show a short ID and disabled control permissions are respected");
+            check(shelf.Status.Text == "未授权" && shelf.NoticeText.Text.Contains("未允许") && !shelf.Movies.IsVisible,
+                "access revocation refreshes the shelf even when device names have not changed");
+            Click(shelf.MoreButton);
+            check(settings.IsVisible && settings.Permissions.IsVisible && !settings.Page.IsVisible &&
+                settings.Description.Text.Contains(mac.ShortId) && Equals(settings.Description.ToolTip, mac.Id) &&
+                !settings.ControlGrant.IsEnabled && !settings.PeerAdvanced.IsEnabled,
+                "peer details retain the selected ID and cannot grant access without an active peer host");
+            Click(settings.ClosePopup);
+            check(!settings.IsVisible && shelf.IsVisible, "closing peer details returns to the same shelf");
             mac.RemoteAccess = PeerAccess.Control;
             window.RenderDevices(new[] { mac, replacement }, local);
             Layout();
-            check(window.QuickActions.IsEnabled, "Permissions refresh even when no device name changes");
-            Click(window.DetailBack);
-            check(AtHome(), "Back from computer details returns to devices");
+            check(shelf.Status.Text == "在线", "restored access clears the permission notice");
+            Click(shelf.BackButton);
+            check(AtHome(), "Back from the shared video shelf returns to devices");
 
             // Offer two TVs so opening the casting page with the previous
             // default would not pass the selection check by accident.
             var other = Television(3, "卧室电视");
             found = new[] { tv, other };
-            Click(window.RefreshButton);
+            Click(window.HomeRefresh);
+            window.RenderDevices(new[] { mac }, local);
+            Layout();
             Click(Cards().Single(b => b.DataContext is HomeDevice { Kind: HomeDeviceKind.Local }));
-            check(window.DetailTitle.Text == Environment.MachineName && window.LocalActions.IsVisible,
-                "Preselected TV never replaces the local computer in details");
-            Click(window.DetailBack);
+            check(settings.Page.IsVisible && settings.Folders.IsVisible && !shelf.IsVisible &&
+                settings.MachineName.Text.Length > 0 && settings.MachineName.Text != tv.Name && settings.MachineName.Text != other.Name,
+                "a preselected TV never replaces the computer in local settings");
+            Click(settings.ReturnHome);
             Click(Cards().Single(b => b.DataContext is HomeDevice { Kind: HomeDeviceKind.TV } d && d.Id == other.IP));
-            check(window.CastPage.IsVisible && !window.HomePage.IsVisible && !window.DetailPage.IsVisible &&
+            check(shelf.IsVisible && shelf.Sources.IsVisible && shelf.DeviceName.Text == other.Name &&
+                shelf.Sources.Items.Count == 2 && shelf.ClassicButton.IsVisible && !window.HomePage.IsVisible &&
+                !window.CastPage.IsVisible, "TV selection asks which computer supplies the videos before opening classic casting");
+            Click(Descendants<Button>(shelf.Sources).Single(b => Equals(b.Tag, "local")));
+            check(shelf.IsVisible && shelf.Route.Text == other.Name && shelf.DeviceName.Text == local &&
+                shelf.NoticeButton.IsVisible && !shelf.Sources.IsVisible, "a local source without a library routes back to the chosen TV");
+            Click(shelf.BackButton);
+            check(shelf.Sources.IsVisible && shelf.DeviceName.Text == other.Name, "source back preserves TV selection");
+            Click(shelf.ClassicButton);
+            check(window.CastPage.IsVisible && !window.HomePage.IsVisible && !shelf.IsVisible && !settings.IsVisible &&
                 window.TVs.SelectedItem is Renderer selected && selected.IP == other.IP &&
                 window.Services.SelectedItem is Renderer service && service.Control == other.Control,
-                "TV card opens casting with the chosen TV and service");
+                "classic file casting uses the selected TV and its own service");
             Capture(visual, Path.Combine(folder, "device-tv.jpg"));
             found = new[] { tv };
             Click(window.RefreshButton);

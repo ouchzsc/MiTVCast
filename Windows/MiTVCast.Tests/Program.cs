@@ -121,6 +121,14 @@ internal static class Program
         var data = File.ReadAllBytes(path);
         DevicePanelTests.Run(Check);
         HomeDeviceTests.Run(Check);
+        DeviceSettingsTests.Run(folder, Check);
+        LibraryShelfTests.Run(folder, Check);
+        PlaybackSurfaceTests.Run(Check);
+        if (audio)
+        {
+            await PlaybackSurfaceTests.RunSampleAsync(folder, Check);
+            await ShelfFlowTests.RunAsync(folder, Check);
+        }
         DeviceHomeTests.Run(folder, Check);
         await PlayerTests.RunAsync(path, Check);
         await ThumbnailTests.RunAsync(folder, audio, Check);

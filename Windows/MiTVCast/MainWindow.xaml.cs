@@ -56,6 +56,7 @@ public partial class MainWindow : Window
             Render();
         };
         InitializeComponent();
+        BindLibraryPages();
         VersionText.Text = VersionLabel;
         var icon = BitmapFrame.Create(new Uri("pack://application:,,,/MiTVCast;component/MiTVCast.ico"));
         Icon = icon;
@@ -70,13 +71,13 @@ public partial class MainWindow : Window
         DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref dark, sizeof(int));
         await RefreshAsync();
         if (lifetime.IsCancellationRequested) return;
-        try { Sharing.Restore(); }
-        catch (Exception ex) { Message(ex.Message); }
+        SetLibraryPaused(peers?.Enabled == false);
     }
 
     private void WindowClosed(object? sender, EventArgs e)
     {
         lifetime.Cancel();
+        CloseLibraryPages();
         DisposePeers();
         Sharing.Dispose();
         inspecting?.Cancel();
@@ -191,13 +192,14 @@ public partial class MainWindow : Window
 
     private void DragFiles(object sender, DragEventArgs e)
     {
-        bool valid = playback == null && e.Data.GetDataPresent(DataFormats.FileDrop);
+        bool valid = !OverlayVisible && !Viewer.IsVisible && !startingMovie && playback == null && e.Data.GetDataPresent(DataFormats.FileDrop);
         e.Effects = valid ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
     }
 
     private async void DropFiles(object sender, DragEventArgs e)
     {
+        if (OverlayVisible || Viewer.IsVisible || startingMovie || playback != null) return;
         OpenCast(sender, e);
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length == 1)
             await LoadAsync(files[0]);
@@ -219,7 +221,7 @@ public partial class MainWindow : Window
 
     internal async Task LoadAsync(string path, LibraryVideo? selection = null)
     {
-        ShowPage(CastPage);
+        if (selection == null) ShowPage(CastPage);
         if (playback != null) { Message("请先停止当前投屏，再更换视频。"); return; }
         try
         {
@@ -239,7 +241,7 @@ public partial class MainWindow : Window
         inspecting = cancel;
         Render();
         var info = await Task.Run(() => MediaTools.Inspect(path, cancel.Token));
-        if (cancel.IsCancellationRequested) return;
+        if (cancel.IsCancellationRequested || inspecting != cancel || libraryMovie != selection) return;
         inspecting = null;
         preview = info;
         Audio.IsChecked = preview.Recommended;
@@ -260,13 +262,14 @@ public partial class MainWindow : Window
     private async Task BeginAsync(Renderer target)
     {
         if (movie == null || playback != null || busy) return;
-        ShowPage(CastPage);
+        if (libraryMovie == null && !Viewer.IsVisible && !OverlayVisible) ShowPage(CastPage);
         busy = true;
         note = null;
         Message(null);
+        Playback? current = null;
         try
         {
-            var current = new Playback(target, movie, preview.Duration, Audio.IsChecked == true ? 0 : null, libraryMovie);
+            current = new Playback(target, movie, preview.Duration, Audio.IsChecked == true ? 0 : null, libraryMovie);
             playback = current;
             Render();
             await current.StartAsync();
@@ -278,7 +281,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            if (lifetime.IsCancellationRequested) return;
+            if (lifetime.IsCancellationRequested || current != playback) return;
             Finish(null, ex.Message);
         }
     }
@@ -377,6 +380,23 @@ public partial class MainWindow : Window
 
     private void KeyPressed(object sender, KeyEventArgs e)
     {
+        if (OverlayVisible)
+        {
+            if (e.Key != Key.Escape) return;
+            if (DialogShade.IsVisible) CloseDialog();
+            else LocalSettings.Back();
+            e.Handled = true;
+            return;
+        }
+        if (Viewer.IsVisible || startingMovie) return;
+        if (Shelf.IsVisible)
+        {
+            if (e.Key == Key.Escape) ShelfBack();
+            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) RetryShelf();
+            else return;
+            e.Handled = true;
+            return;
+        }
         if (Services.IsDropDownOpen || AddressPopup.IsOpen || SharePopup.IsOpen) return;
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.O) Choose(this, e);
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) RefreshHome(this, e);

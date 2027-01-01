@@ -14,6 +14,7 @@ internal sealed partial class DesktopLibrary
         private readonly Queue<LibraryBlob> replies = new();
         private VideoServer? stream;
         private string? streamId;
+        internal bool Streaming => stream != null;
         private LibraryVideo? casting;
         private string? castId;
 
