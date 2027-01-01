@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import DeviceArtwork
 import Testing
 @testable import CastCore
 @testable import MiTVCast
@@ -16,6 +17,17 @@ struct HomeDeviceTests {
         return Renderer(name: receiver ? "MiTVCast" : "客厅电视", manufacturer: "Xiaomi",
                         model: receiver ? "Receiver" : "HyperDLNA", ip: ip, localIP: "192.168.1.10",
                         controlURL: url, serviceType: receiver ? "MiTVCast/1" : "urn:schemas-upnp-org:service:AVTransport:1")
+    }
+
+    @MainActor @Test func embeddedDeviceArtworkMatchesCommonPNGs() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        for art in DeviceArtwork.allCases {
+            let url = root.appending(path: "Resources/DeviceArt/" + art.rawValue + ".png")
+            let data = art.data
+            #expect(try Data(contentsOf: url) == data)
+            #expect(NSImage(data: data)?.isValid == true)
+        }
     }
 
     @Test func localMacIsAvailableWithoutDiscovery() throws {

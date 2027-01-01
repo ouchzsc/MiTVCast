@@ -1,4 +1,5 @@
 import SwiftUI
+import DeviceArtwork
 
 struct HomeDevice: Identifiable, Equatable {
     enum Kind: String {
@@ -148,20 +149,10 @@ private struct DeviceLabel: View {
 }
 
 private enum HomeArtwork {
-    // Resolve artwork once. A SwiftPM debug executable has no app bundle.
     private static let images: [String: NSImage] = {
         var result = [String: NSImage]()
-        for name in ["win", "tv", "mac", "mark"] {
-            if let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "DeviceArt") {
-                result[name] = NSImage(contentsOf: url)
-            }
-            #if DEBUG
-            if result[name] == nil {
-                let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                    .deletingLastPathComponent().deletingLastPathComponent()
-                result[name] = NSImage(contentsOf: root.appendingPathComponent("Resources/DeviceArt/\(name).png"))
-            }
-            #endif
+        for item in DeviceArtwork.allCases {
+            result[item.rawValue] = NSImage(data: item.data)
         }
         return result
     }()

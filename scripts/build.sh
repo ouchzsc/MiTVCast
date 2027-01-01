@@ -6,8 +6,6 @@ stage=$(mktemp -d "$PWD/.build/package.XXXXXXXX")
 app="$stage/MiTVCast.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Resources/Info.plist "$app/Contents/"
-mkdir -p "$app/Contents/Resources/DeviceArt"
-cp Resources/DeviceArt/{mac,win,tv,mark}.png "$app/Contents/Resources/DeviceArt/"
 cp .build/release/MiTVCast "$app/Contents/MacOS/"
 # Remove local source and object paths before signing the distributable.
 if [[ -z "${DEVELOPER_DIR:-}" && -x /Library/Developer/CommandLineTools/usr/bin/strip ]]; then
