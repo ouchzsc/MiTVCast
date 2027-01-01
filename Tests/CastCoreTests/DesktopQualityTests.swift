@@ -12,7 +12,8 @@ struct DesktopQualityTests {
         let expected: [(DesktopQuality, UInt8, String, Int)] = [
             (.standard, 0, "720p30", 30), (.sharp, 1, "1080p30", 30), (.smooth, 2, "1080p60", 60),
             (.qhd, 3, "1440p30", 30), (.uhd, 4, "2160p30", 30), (.native, 5, "native30", 30),
-            (.qhd60, 6, "1440p60", 60), (.uhd60, 7, "2160p60", 60), (.native60, 8, "native60", 60)
+            (.qhd60, 6, "1440p60", 60), (.uhd60, 7, "2160p60", 60), (.native60, 8, "native60", 60),
+            (.automatic, 9, "automatic", 60)
         ]
         #expect(DesktopQuality.allCases.count == expected.count)
         for (quality, mode, key, rate) in expected {
@@ -21,11 +22,11 @@ struct DesktopQualityTests {
             #expect(DesktopQuality(preference: key) == quality)
             #expect(quality.fps == rate)
             #expect(quality.requiresNewHost == (mode >= 3))
-            #expect(quality.minimumHostVersion == (mode > 5 ? "1.9.4" : mode > 2 ? "1.9.3" : nil))
+            #expect(quality.minimumHostVersion == (mode == 9 ? "1.9.5" : mode > 5 ? "1.9.4" : mode > 2 ? "1.9.3" : nil))
             #expect(quality.resolution.quality(fps: rate) == quality)
         }
-        #expect(DesktopQuality(preference: nil) == .smooth)
-        #expect(DesktopQuality(preference: "invalid") == .smooth)
+        #expect(DesktopQuality(preference: nil) == .automatic)
+        #expect(DesktopQuality(preference: "invalid") == .automatic)
     }
 
     @Test func rateSwitchKeepsResolutionAndDoesNotInvent720p60() {
@@ -34,12 +35,32 @@ struct DesktopQualityTests {
             let fast = resolution.quality(fps: 60)
             #expect(regular.resolution == resolution)
             #expect(fast.resolution == resolution)
-            #expect(regular.fps == 30)
+            #expect(regular.fps == (resolution == .automatic ? 60 : 30))
             #expect(fast.fps == (resolution == .hd ? 30 : 60))
         }
         #expect(DesktopQuality.Resolution.hd.quality(fps: 60) == .standard)
         #expect(DesktopQuality(preference: "native60") == .native60)
-        #expect(DesktopQuality(preference: "720p60") == .smooth)
+        #expect(DesktopQuality(preference: "720p60") == .automatic)
+    }
+
+    @Test func automaticUsesSignedVersionAndFittedWindowOnLegacyHosts() throws {
+        let normal = try #require(DesktopViewport(width: 1920, height: 1080))
+        let wide = try #require(DesktopViewport(width: 3840, height: 1080))
+        let large = try #require(DesktopViewport(width: 2560, height: 1440))
+        let full = try #require(DesktopViewport(width: 3840, height: 2160))
+        let auto = DesktopQuality.automatic
+        for version in ["1.9.5", "1.9.10", "1.10.0", "2.0.0"] {
+            #expect(auto.resolved(hostVersion: version, viewport: normal) == .automatic)
+        }
+        #expect(auto.resolved(hostVersion: "1.9.4", viewport: wide) == .smooth)
+        #expect(auto.resolved(hostVersion: "1.9.4", viewport: large) == .qhd60)
+        #expect(auto.resolved(hostVersion: "1.9.4", viewport: full) == .uhd60)
+        #expect(auto.resolved(hostVersion: "1.9.3", viewport: large) == .qhd)
+        #expect(auto.resolved(hostVersion: "1.9.3", viewport: full) == .uhd)
+        for version in [nil, "1.9.2", "broken", "1.9.5beta"] {
+            #expect(auto.resolved(hostVersion: version, viewport: full) == .smooth)
+            #expect(DesktopQuality.native60.resolved(hostVersion: version, viewport: normal) == .native60)
+        }
     }
 
     @Test func fixedModesAcceptSmallerScreensButNotAnOversizedReply() throws {

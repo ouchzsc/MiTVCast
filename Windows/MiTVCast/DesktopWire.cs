@@ -67,8 +67,35 @@ internal sealed class DesktopWire : IDisposable
         }
     }
 
+    // Only signed automatic sessions carry a canvas, after authentication.
+    internal static (int width, int height) ParseCanvas(byte[] packet)
+    {
+        if (packet is not { Length: 5 } || packet[0] != 5)
+            throw new InvalidDataException("桌面画布请求无效。");
+        int width = (packet[1] << 8) | packet[2], height = (packet[3] << 8) | packet[4];
+        if (!DesktopQuality.ValidCanvas(width, height))
+            throw new InvalidDataException("桌面画布尺寸无效。");
+        return (width, height);
+    }
+
+    internal static async Task<(int width, int height)> ReadCanvasAsync(Stream stream, CancellationToken token)
+    {
+        var packet = new byte[5];
+        await ReadAsync(stream, packet, token).ConfigureAwait(false);
+        return ParseCanvas(packet);
+    }
+
     internal static Task SizeAsync(Stream stream, int width, int height, CancellationToken token) =>
         stream.WriteAsync(new[] { (byte)(width >> 8), (byte)width, (byte)(height >> 8), (byte)height }, 0, 4, token);
+
+    // The initial size has no marker. Later updates share the frame/pong writer.
+    internal Task ResizeAsync(Stream stream, int width, int height, CancellationToken token)
+    {
+        if (!DesktopQuality.FitsFrame(width, height) || ((width | height) & 1) != 0)
+            throw new InvalidDataException("桌面视频尺寸无效。");
+        return WriteAsync(stream, new byte[] { 0xff, 0xff, 0xff, 0xff,
+            (byte)(width >> 8), (byte)width, (byte)(height >> 8), (byte)height }, 8, token);
+    }
 
     internal Task FrameAsync(Stream stream, ArraySegment<byte> frame, CancellationToken token)
     {

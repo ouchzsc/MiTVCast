@@ -9,7 +9,7 @@ import Security
     private let offer: DesktopInvitation
     private let queue = DispatchQueue(label: "MiTVCast.DesktopStream", qos: .userInteractive)
     private var pendingWrites = 0
-    private var ready = false
+    private var wire: DesktopWire?
     private var closed = false
     private var timeout: Task<Void, Never>?
     private var error = "桌面连接中断，请检查 Windows 的网络、共享状态和防火墙。"
@@ -52,8 +52,9 @@ import Security
         connection = NWConnection(host: NWEndpoint.Host(invitation.address), port: 18769, using: parameters)
     }
 
-    public func connect(quality: DesktopQuality) async throws -> CGSize {
+    public func connect(quality: DesktopQuality, viewport: DesktopViewport? = nil) async throws -> CGSize {
         guard !closed, timeout == nil else { throw CancellationError() }
+        var session = try DesktopWire(quality: quality, viewport: viewport)
         timeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(11)) } catch { return }
             self?.close()
@@ -61,18 +62,20 @@ import Security
         connection.start(queue: queue)
         do {
             let challenge = try await read(32)
-            let answer = try offer.answer(challenge, mode: quality.rawValue)
-            send(answer)
+            send(try session.answer(challenge, using: offer))
             let header: Data
             do { header = try await read(4) }
             catch {
                 // Legacy hosts close after receiving an unknown signed mode.
                 guard let version = quality.minimumHostVersion else { throw error }
+                if quality == .automatic {
+                    throw PeerFailure("Windows 未确认自动画质。请升级 Windows 版至 \(version) 或更高版本，或手动选择分辨率。")
+                }
                 let alternative = quality.fps == 60 ? "30 FPS 或 1080p" : "1080p"
                 throw PeerFailure("Windows 未确认所选画质。请升级 Windows 版至 \(version) 或更高版本，或改用 \(alternative)。")
             }
-            let size = try quality.negotiatedSize(header)
-            ready = true
+            let size = try session.acceptSize(header)
+            wire = session
             timeout?.cancel()
             timeout = Task { [weak self] in
                 while !Task.isCancelled {
@@ -118,25 +121,54 @@ import Security
         return data
     }
 
-    public func nextFrame() async throws -> Data {
-        guard ready else { throw PeerFailure(error) }
+    public func requestResize(_ viewport: DesktopViewport) throws {
+        guard let request = try wire?.requestResize(viewport) else { throw PeerFailure(error) }
+        send(request)
+        if closed { throw PeerFailure(error) }
+    }
+
+    public enum Packet: Sendable {
+        case frame(Data)
+        case resized(CGSize)
+    }
+
+    public func nextPacket() async throws -> Packet {
+        guard wire != nil else { throw PeerFailure(error) }
         while true {
-            let length = try await read(4).reduce(0) { ($0 << 8) | Int($1) }
-            if length == 0 {
+            let length = try await read(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            guard let header = try wire?.packetHeader(length) else { throw PeerFailure(error) }
+            switch header {
+            case .heartbeat:
                 let number = try await read(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
                 guard let sent = heartbeat, sent.number == number else { throw PeerFailure("桌面心跳无效。") }
                 rtt = Int(((ProcessInfo.processInfo.systemUptime - sent.time) * 1000).rounded())
                 heartbeat = nil
-                continue
+            case .resized:
+                let dimensions = try await read(4)
+                let previous = wire?.size
+                guard let size = try wire?.acceptSize(dimensions) else { throw PeerFailure(error) }
+                if size != previous {
+                    firstFrame = true
+                    encoderLabel = nil
+                }
+                return .resized(size)
+            case .frame(let count):
+                let frame = try await read(count)
+                if firstFrame {
+                    firstFrame = false
+                    encoderLabel = Self.encoderName(in: frame)
+                }
+                return .frame(frame)
             }
-            guard (5...8_388_608).contains(length) else { throw PeerFailure("桌面帧长度无效。") }
-            let frame = try await read(length)
-            if firstFrame {
-                firstFrame = false
-                encoderLabel = Self.encoderName(in: frame)
-            }
-            return frame
         }
+    }
+
+    /// Compatibility for clients using a fixed quality with a single size.
+    public func nextFrame() async throws -> Data {
+        guard case .frame(let data) = try await nextPacket() else {
+            throw PeerFailure("桌面尺寸已更改，请使用支持调整尺寸的播放器。")
+        }
+        return data
     }
 
     private func ping() {
@@ -165,24 +197,24 @@ import Security
     }
 
     public func pointer(_ x: Int16, _ y: Int16, wheel: Bool = false) {
-        guard ready else { return }
+        guard wire != nil else { return }
         send(Data([wheel ? 3 : 1, UInt8(truncatingIfNeeded: x >> 8), UInt8(truncatingIfNeeded: x),
                    UInt8(truncatingIfNeeded: y >> 8), UInt8(truncatingIfNeeded: y)]))
     }
 
     public func button(_ button: Int32, _ down: Bool) {
-        guard ready, (1...3).contains(button) else { return }
+        guard wire != nil, (1...3).contains(button) else { return }
         send(Data([2, UInt8(button), down ? 1 : 0, 0, 0]))
     }
 
     public func key(_ vk: UInt8, _ down: Bool, _ flags: UInt8) {
-        guard ready else { return }
+        guard wire != nil else { return }
         send(Data([4, vk, down ? 1 : 0, flags & 16, 0]))
     }
 
     public func close() {
         closed = true
-        ready = false
+        wire = nil
         timeout?.cancel()
         timeout = nil
         connection.cancel()

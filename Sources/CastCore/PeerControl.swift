@@ -225,6 +225,31 @@ public final class PeerControl {
         desktopDestination(for: selection, on: .current())
     }
 
+    /// A compatibility hint only. Never use cached UI text or a version as
+    /// authority to connect. A desktop invitation still needs its own nonce.
+    public func desktopHostVersion(_ selection: PeerComputer) async throws -> String? {
+        try await desktopHostVersion(selection, networks: { .current() })
+    }
+
+    func desktopHostVersion(_ selection: PeerComputer, networks: () -> PeerDatagram.LAN) async throws -> String? {
+        guard let (_, status) = try await desktopResponse(to: selection, query: .status, networks: networks)
+        else { return nil }
+        let fields = status.components(separatedBy: " · ")
+        guard fields.count >= 2, fields[0].hasPrefix("Windows "), !fields[1].isEmpty else { return nil }
+        // Another controller may have started an update. Windows also checks
+        // this independently when authorizing the subsequent invitation.
+        let updating = ["正在检查并下载更新", "已核对局域网更新包发布签名", "正在从 Mac 接收局域网更新 ",
+                        "正在校验局域网更新 ", "正在准备重启至 MiTVCast ", "正在重启至 MiTVCast "]
+        if fields.dropFirst().contains(where: { field in updating.contains(where: field.hasPrefix) }) {
+            throw PeerFailure("Windows 正在更新 MiTVCast，请稍后重试。")
+        }
+        // Parse only the leading version. The rest may mention an available
+        // update whose version is newer than the installed host.
+        let version = String(fields[0].dropFirst("Windows ".count))
+        guard version.split(separator: ".").count == 3, PeerRelease.numbers(version) != nil else { return nil }
+        return version
+    }
+
     /// Only an explicit local selection can open a session. A signed reply
     /// pins one TLS certificate and can never redirect the client to another IP.
     public func openDesktop(_ selection: PeerComputer) async throws -> DesktopInvitation {
@@ -232,34 +257,60 @@ public final class PeerControl {
     }
 
     func openDesktop(_ selection: PeerComputer, networks: () -> PeerDatagram.LAN) async throws -> DesktopInvitation {
-        guard transfer == nil, desktopRequest == nil, let target = desktopDestination(for: selection, on: networks()) else {
+        guard let (target, offer) = try await desktopResponse(to: selection, query: .desk1, networks: networks) else {
+            throw PeerFailure("Windows 未响应桌面请求。请确认对方为 1.9.0 或更高版本，且已开启桌面共享。")
+        }
+        guard let ticket = DesktopInvitation(address: target.address, offer: offer, identity: identity)
+        else { throw PeerFailure("桌面邀请无效，或设备已离线。") }
+        return ticket
+    }
+
+    private enum DesktopQuery: String { case status, desk1 }
+
+    // Serialize both stages against other desktop requests and LAN transfers.
+    // The regular status button has its own pending requests and UI messages.
+    private func desktopResponse(to selection: PeerComputer, query: DesktopQuery,
+                                 networks: () -> PeerDatagram.LAN) async throws -> (DesktopDestination, String)? {
+        try Task.checkCancellation()
+        guard transfer == nil else { throw PeerFailure("正在传输更新，请稍后重试。") }
+        guard desktopRequest == nil, let target = desktopDestination(for: selection, on: networks()) else {
             throw PeerFailure("电脑离线、权限已关闭或有其他桌面正在连接。")
         }
+        func validateTarget() throws {
+            try Task.checkCancellation()
+            if pending.values.contains(where: { $0.target == selection.id && $0.command == .update }) {
+                throw PeerFailure("正在请求更新 Windows 版，请稍后重试。")
+            }
+            guard desktopDestination(for: selection, on: networks()) == target else {
+                throw PeerFailure("电脑地址或权限已变化，请重新选择。")
+            }
+        }
         let nonce = PeerMessage.randomID()
-        let wire = PeerMessage.encode(from: identity, to: selection.id, at: now(), nonce: nonce, op: "desk1", name: name)
+        let wire = PeerMessage.encode(from: identity, to: selection.id, at: now(), nonce: nonce, op: query.rawValue, name: name)
         desktopRequest = (nonce, selection.id, target.address)
         defer {
             if desktopRequest?.nonce == nonce { desktopRequest = nil; desktopReply = nil }
         }
-        for index in 0..<80 {
+        let attempts = query == .status ? [0, 4] : [0, 10, 30, 60]
+        let timeout = query == .status ? 8 : 80
+        for index in 0...timeout {
             try Task.checkCancellation()
             guard desktopRequest?.nonce == nonce else { throw CancellationError() }
-            if [0, 10, 30, 60].contains(index) {
-                guard desktopDestination(for: selection, on: networks()) == target else {
-                    throw PeerFailure("电脑地址或权限已变化，请重新选择。")
-                }
+            if desktopReply == nil, attempts.contains(index) {
+                try validateTarget()
                 send(wire, target.address)
             }
             if let reply = desktopReply {
                 guard reply.op == "ok" else { throw PeerFailure(reply.value) }
-                guard desktopDestination(for: selection, on: networks()) == target,
-                      let ticket = DesktopInvitation(address: target.address, offer: reply.value, identity: identity)
-                else { throw PeerFailure("桌面邀请无效，或设备已离线。") }
-                return ticket
+                try validateTarget()
+                guard reply.name == selection.name else { throw PeerFailure("电脑名称已变化，请重新选择。") }
+                return (target, reply.value)
             }
+            if index == timeout { break }
             try await Task.sleep(for: .milliseconds(100))
         }
-        throw PeerFailure("Windows 未响应桌面请求。请确认对方为 1.9.0 或更高版本，且已开启桌面共享。")
+        try validateTarget()
+        return nil
     }
 
     func desktopDestination(for selection: PeerComputer, on lan: PeerDatagram.LAN) -> DesktopDestination? {

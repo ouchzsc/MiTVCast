@@ -9,27 +9,49 @@ import Foundation
     var rtt: Int? { stream?.rtt }
     var encoderLabel: String? { stream?.encoderLabel }
 
-    func start(_ invitation: DesktopInvitation, quality: DesktopQuality, media: DesktopMedia,
+    func start(_ invitation: DesktopInvitation, quality: DesktopQuality, viewport: DesktopViewport?,
+               media: DesktopMedia, onResize: @escaping @MainActor (CGSize) -> Void,
                onFailure: @escaping @MainActor (String) -> Void) async throws -> CGSize {
         let channel = DesktopStream(invitation)
         stream = channel
-        let size = try await channel.connect(quality: quality)
+        let size = try await channel.connect(quality: quality, viewport: viewport)
         try Task.checkCancellation()
         self.media = media
         // Reuse one worker for the session. Process each frame in wire
         // order before receiving the next one, with no extra frame queue.
         receive = Task.detached(priority: .userInitiated) {
             do {
+                var current = size
+                var waitingForKeyframe = false
                 while !Task.isCancelled {
-                    let frame = try await channel.nextFrame()
+                    let packet = try await channel.nextPacket()
                     try Task.checkCancellation()
-                    media.submitVideo(frame, size: size)
+                    switch packet {
+                    case .resized(let next):
+                        if current == next {
+                            await onResize(current)
+                        } else {
+                            media.prepareForResize()
+                            current = next
+                            waitingForKeyframe = true
+                        }
+                    case .frame(let frame):
+                        if media.submitVideo(frame, size: current), waitingForKeyframe {
+                            waitingForKeyframe = false
+                            await onResize(current)
+                        }
+                    }
                 }
             } catch {
                 if !Task.isCancelled { await onFailure(error.localizedDescription) }
             }
         }
         return size
+    }
+
+    func requestResize(_ viewport: DesktopViewport) throws {
+        guard let stream else { throw CancellationError() }
+        try stream.requestResize(viewport)
     }
 
     func close() {

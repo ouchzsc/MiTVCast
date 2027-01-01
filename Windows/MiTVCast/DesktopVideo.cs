@@ -14,19 +14,34 @@ internal sealed class DesktopVideo : IDisposable
     private readonly object gate = new();
     private readonly (IntPtr monitor, int width, int height, int orientation) screen;
     private readonly int fps;
+    private readonly (int width, int height) fixedSize;
+    private readonly DesktopResize? resize;
     private CancellationTokenSource? active;
     private bool started, disposed;
 
     public int ScreenWidth => screen.width;
     public int ScreenHeight => screen.height;
-    public int Width { get; }
-    public int Height { get; }
+    public int Width => (resize?.Size ?? fixedSize).width;
+    public int Height => (resize?.Size ?? fixedSize).height;
 
     public DesktopVideo(int maxWidth, int maxHeight, int fps)
     {
         screen = Primary();
-        (Width, Height) = Fit(ScreenWidth, ScreenHeight, maxWidth, maxHeight, fps);
+        fixedSize = Fit(ScreenWidth, ScreenHeight, maxWidth, maxHeight, fps);
         this.fps = fps;
+    }
+
+    internal DesktopVideo((int width, int height) canvas, Func<int, int, CancellationToken, Task> acknowledge)
+    {
+        screen = Primary();
+        fps = DesktopQuality.Automatic.fps;
+        resize = new DesktopResize(ScreenWidth, ScreenHeight, canvas, acknowledge);
+    }
+
+    internal void RequestCanvas(byte[] packet)
+    {
+        if (resize == null) throw new InvalidDataException("固定画质不接受尺寸调整。");
+        resize.Request(DesktopWire.ParseCanvas(packet));
     }
 
     // DEVMODEW fields used by EnumDisplaySettingsW. These dimensions are in
@@ -162,6 +177,21 @@ internal sealed class DesktopVideo : IDisposable
         if (!File.Exists(tool) || (File.GetAttributes(tool) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("桌面共享需要安装带 FFmpeg 的 MiTVCast 完整版。");
         using var executable = new FileStream(tool, FileMode.Open, FileAccess.Read, FileShare.Read);
+        // The old process and parser are completely retired before the next
+        // size starts. Keep the original monitor identity for all restarts.
+        while (true)
+        {
+            external.ThrowIfCancellationRequested();
+            stopped.ThrowIfCancellationRequested();
+            CheckDisplay();
+            await CaptureSizeAsync(tool, submit, external, stopped).ConfigureAwait(false);
+            if (resize == null) return;
+        }
+    }
+
+    private async Task CaptureSizeAsync(string tool, Func<ArraySegment<byte>, Task> submit,
+        CancellationToken external, CancellationToken stopped)
+    {
         var clock = Stopwatch.StartNew();
         var adapter = DesktopAdapter.Inspect(ScreenWidth, ScreenHeight);
         var plans = Plans(adapter.Vendors, adapter.CanDuplicate, Width == ScreenWidth && Height == ScreenHeight);
@@ -259,13 +289,16 @@ internal sealed class DesktopVideo : IDisposable
                     // ends the session instead of queueing dependent P frames.
                     deadline.CancelAfter(3000);
                     var pending = submit(frame);
+                    var change = resize?.FinishFrameAsync(pending, token);
+                    if (change != null) pending = change;
                     if (!pending.IsCompleted && await Task.WhenAny(pending, interrupted.Task).ConfigureAwait(false) != pending)
                     {
                         _ = pending.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
                             TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
                         token.ThrowIfCancellationRequested();
                     }
-                    await pending.ConfigureAwait(false);
+                    if (change == null) await pending.ConfigureAwait(false);
+                    else if (await change.ConfigureAwait(false)) return;
                     deadline.CancelAfter(3000);
                 }
             }
@@ -280,7 +313,7 @@ internal sealed class DesktopVideo : IDisposable
         {
             registration.Dispose();
             Kill(encoder);
-            encoder.WaitForExit(2000);
+            if (!encoder.WaitForExit(2000)) throw new InvalidOperationException("旧的桌面编码器未能退出。");
         }
     }
 

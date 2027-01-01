@@ -5,13 +5,15 @@ public enum DesktopQuality: UInt8, CaseIterable, Sendable {
     case standard = 0, sharp = 1, smooth = 2
     case qhd = 3, uhd = 4, native = 5
     case qhd60 = 6, uhd60 = 7, native60 = 8
+    case automatic = 9
 
     public enum Resolution: CaseIterable, Sendable {
-        case native, uhd, qhd, fullHD, hd
+        case automatic, native, uhd, qhd, fullHD, hd
 
         /// Keep the frame rate when switching resolution. 720p is always 30 FPS.
         public func quality(fps: Int) -> DesktopQuality {
             switch self {
+            case .automatic: return .automatic
             case .native: return fps == 60 ? .native60 : .native
             case .uhd: return fps == 60 ? .uhd60 : .uhd
             case .qhd: return fps == 60 ? .qhd60 : .qhd
@@ -23,7 +25,7 @@ public enum DesktopQuality: UInt8, CaseIterable, Sendable {
         // Native follows the monitor, including portrait and ultrawide displays.
         public var limit: (width: Int, height: Int)? {
             switch self {
-            case .native: return nil
+            case .automatic, .native: return nil
             case .uhd: return (3840, 2160)
             case .qhd: return (2560, 1440)
             case .fullHD: return (1920, 1080)
@@ -34,6 +36,7 @@ public enum DesktopQuality: UInt8, CaseIterable, Sendable {
 
     public var resolution: Resolution {
         switch self {
+        case .automatic: return .automatic
         case .native, .native60: return .native
         case .uhd, .uhd60: return .uhd
         case .qhd, .qhd60: return .qhd
@@ -44,13 +47,14 @@ public enum DesktopQuality: UInt8, CaseIterable, Sendable {
 
     public var fps: Int {
         switch self {
-        case .smooth, .qhd60, .uhd60, .native60: return 60
+        case .automatic, .smooth, .qhd60, .uhd60, .native60: return 60
         default: return 30
         }
     }
 
     public var minimumHostVersion: String? {
         switch self {
+        case .automatic: return "1.9.5"
         case .native60, .uhd60, .qhd60: return "1.9.4"
         case .native, .uhd, .qhd: return "1.9.3"
         default: return nil
@@ -62,12 +66,27 @@ public enum DesktopQuality: UInt8, CaseIterable, Sendable {
 
     // Preserve per-computer preferences saved by older Mac versions.
     public var preference: String {
+        if self == .automatic { return "automatic" }
         guard let limit else { return "native\(fps)" }
         return "\(limit.height)p\(fps)"
     }
 
     public init(preference: String?) {
-        self = Self.allCases.first { $0.preference == preference } ?? .smooth
+        self = Self.allCases.first { $0.preference == preference } ?? .automatic
+    }
+
+    /// Only the automatic choice may fall back. Older hosts accept a single
+    /// fixed mode at sign-in and cannot renegotiate on the same connection.
+    public func resolved(hostVersion: String?, viewport: DesktopViewport) -> DesktopQuality {
+        guard self == .automatic else { return self }
+        guard let hostVersion, let version = PeerRelease.numbers(hostVersion) else { return .smooth }
+        if !version.lexicographicallyPrecedes([1, 9, 5]) { return .automatic }
+        guard !version.lexicographicallyPrecedes([1, 9, 3]) else { return .smooth }
+        let fast = !version.lexicographicallyPrecedes([1, 9, 4])
+        // Fit a typical 16:9 desktop. Its actual aspect is unknown until the handshake.
+        if viewport.width > 2560 && viewport.height > 1440 { return fast ? .uhd60 : .uhd }
+        if viewport.width > 1920 && viewport.height > 1080 { return fast ? .qhd60 : .qhd }
+        return .smooth
     }
 
     func negotiatedSize(_ header: Data) throws -> CGSize {

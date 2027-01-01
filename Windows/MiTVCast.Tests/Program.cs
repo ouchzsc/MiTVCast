@@ -78,6 +78,8 @@ internal static class Program
         ReceiverBrowserTests.Run(Check);
         PeerPacketTests.Run(Check);
         DesktopAdapterTests.Run(Check);
+        DesktopAutoSizeTests.Run(Check);
+        await DesktopResizeTests.RunAsync(Check);
         DesktopEncodingTests.Run(Check);
         DesktopVideoTests.Run(Check);
         DesktopNetworkTests.Run(Check);

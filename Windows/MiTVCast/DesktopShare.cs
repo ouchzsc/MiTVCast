@@ -117,8 +117,12 @@ internal sealed class DesktopShare
             client.SendBufferSize = 128 * 1024;
             using var stream = new SslStream(client.GetStream());
             var mode = await wire!.AuthenticateAsync(stream, id, token);
+            bool automatic = mode == DesktopQuality.Automatic;
+            var canvas = automatic ? await DesktopWire.ReadCanvasAsync(stream, token) : default;
             await CheckNetworkAsync();
-            using var video = new DesktopVideo(mode.width, mode.height, mode.fps);
+            using var video = automatic
+                ? new DesktopVideo(canvas, (w, h, ct) => wire.ResizeAsync(stream, w, h, ct))
+                : new DesktopVideo(mode.width, mode.height, mode.fps);
             if (video.Width == 0)
             {
                 // Native is unavailable. The Mac can offer a fixed preset instead.
@@ -129,10 +133,11 @@ internal sealed class DesktopShare
             // Let WPF present the local stop control before sending any pixels.
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             Check();
-            input = new DesktopInteraction(video.Width, video.Height);
+            // Mode 9 uses stable, normalized coordinates across encoder changes.
+            input = automatic ? new DesktopInteraction(32768, 32768) : new DesktopInteraction(video.Width, video.Height);
             await DesktopWire.SizeAsync(stream, video.Width, video.Height, token);
             stop.CancelAfter(7500);
-            var receiving = EventsAsync(stream, token);
+            var receiving = EventsAsync(stream, video, token);
             var sending = video.RunAsync(frame => wire.FrameAsync(stream, frame, token), token);
             var observing = ObserveAsync(token);
             await Task.WhenAny(receiving, sending, observing);
@@ -162,7 +167,7 @@ internal sealed class DesktopShare
         }
     }
 
-    private async Task EventsAsync(SslStream stream, CancellationToken token)
+    private async Task EventsAsync(SslStream stream, DesktopVideo video, CancellationToken token)
     {
         var packet = new byte[5];
         long start = clock.ElapsedMilliseconds;
@@ -179,6 +184,7 @@ internal sealed class DesktopShare
                 stop.CancelAfter(7500);
                 await wire!.PongAsync(stream, packet, token);
             }
+            else if (packet[0] == 5) video.RequestCanvas(packet);
             else input!.Apply(packet);
             if (count % 16 == 0) await Dispatcher.Yield(DispatcherPriority.Background);
         }

@@ -4,6 +4,7 @@ import CastCore
 
 private extension DesktopQuality.Resolution {
     var title: String {
+        if self == .automatic { return "自动（跟随窗口）" }
         guard let limit else { return "跟随 Windows 主屏" }
         return self == .uhd ? "4K (2160p)" : "\(limit.height)p"
     }
@@ -13,6 +14,7 @@ private extension DesktopQuality {
     var title: String { "\(resolution.title) · \(fps) FPS" }
 
     var detail: String {
+        if self == .automatic { return "随窗口大小调整清晰度 · 目标 60 FPS" }
         let size = limit.map { "最高 \($0.width) × \($0.height) · 等比缩放" } ?? "主屏原始分辨率 · 奇数边长减 1 像素"
         let note = minimumHostVersion.map { "需要 Windows 版 \($0) 或更高版本" }
             ?? (self == .standard ? "720p 仅支持 30 FPS" : "H.264 · 仅画面 · 优先使用硬件编码")
@@ -28,9 +30,12 @@ private extension DesktopQuality {
     init(device: PeerComputer, link: PeerControl, onClose: @escaping () -> Void) {
         session = DesktopSession(device: device, link: link)
         self.onClose = onClose
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 956, height: 606),
-                          styleMask: [.titled, .closable, .resizable, .miniaturizable],
-                          backing: .buffered, defer: false)
+        let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
+        let screen = NSScreen.main
+        let available = screen.map { NSWindow.contentRect(forFrameRect: $0.visibleFrame, styleMask: style).size }
+        let sizes = Self.contentSizes(fitting: available ?? NSSize(width: CGFloat.infinity, height: CGFloat.infinity))
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: sizes.initial), styleMask: style,
+                          backing: .buffered, defer: false, screen: screen)
         super.init()
         session.window = window
         window.delegate = self
@@ -39,10 +44,27 @@ private extension DesktopQuality {
         window.collectionBehavior = [.fullScreenPrimary]
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = .black
-        window.contentView = NSHostingView(rootView: DesktopView(session: session).preferredColorScheme(.dark))
-        window.contentMinSize = NSSize(width: 680, height: 448)
-        window.setContentSize(NSSize(width: 956, height: 606))
+        // A hosting view used as the window's content view replaces AppKit's minimum
+        // with the height of the setup text measured at its narrowest possible width.
+        let container = NSView(frame: window.contentLayoutRect)
+        let host = NSHostingView(rootView: DesktopView(session: session).preferredColorScheme(.dark))
+        host.sizingOptions = []
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        window.contentView = container
+        window.contentMinSize = sizes.minimum
         window.center()
+    }
+
+    static func contentSizes(fitting available: NSSize) -> (initial: NSSize, minimum: NSSize) {
+        let minimum = NSSize(width: min(680, available.width), height: min(448, available.height))
+        // Only the initial canvas is 16:9. Leave resizing and full screen unconstrained.
+        let footer: CGFloat = 58 + 1 // controls and divider
+        let scale = min(1, available.width / 960, (available.height - footer) / 540)
+        let initial = NSSize(width: max(minimum.width, floor(960 * scale)),
+                             height: max(minimum.height, floor(540 * scale) + footer))
+        return (initial, minimum)
     }
 
     func matches(_ target: PeerComputer) -> Bool {
@@ -71,6 +93,7 @@ private struct VideoSurface: NSViewRepresentable {
 
 private struct DesktopView: View {
     let session: DesktopSession
+    @Environment(\.displayScale) private var displayScale
     private var live: Bool { session.phase == .live }
 
     var body: some View {
@@ -85,6 +108,12 @@ private struct DesktopView: View {
                     setup
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                GeometryReader { geometry in
+                    let viewport = DesktopWindowSync.viewport(points: geometry.size, scale: displayScale)
+                    Color.clear.onChange(of: viewport, initial: true) { _, value in session.measure(value) }
+                }
+            }
             Divider()
             controls.padding(.horizontal, 18).frame(height: 58).background(Color.card)
         }
@@ -130,9 +159,13 @@ private struct DesktopView: View {
         HStack(spacing: 14) {
             if live {
                 Circle().fill(Color.sea).frame(width: 7, height: 7)
+                if let fallback = session.legacyQuality {
+                    Text("固定画质").foregroundStyle(Color.soft)
+                        .help("本次使用" + fallback.title + "。两端升级到 1.9.5 或更高版本后可跟随窗口。")
+                }
                 Text(session.metrics.isEmpty ? "已连接" : session.metrics)
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
-                    .layoutPriority(1).help(session.quality.title + "\n" + session.metrics + "\n断开连接后可切换画质。")
+                    .layoutPriority(1).help((session.legacyQuality ?? session.quality).title + "\n" + session.metrics + "\n断开连接后可切换画质。")
                 Spacer(minLength: 0)
                 ViewThatFits(in: .horizontal) {
                     Text("点画面控制 · ⌘ 快捷键留在 Mac").fixedSize()
@@ -150,15 +183,17 @@ private struct DesktopView: View {
                 }
                 .frame(width: 194).disabled(session.busy)
                 .help("连接前选择画质。Mac 会记住这台电脑的选择。")
-                Picker("帧率", selection: Binding(get: { session.quality.fps }, set: { rate in
-                    session.selectQuality(session.quality.resolution.quality(fps: rate))
-                })) {
-                    Text("30 FPS").tag(30)
-                    Text("60 FPS").tag(60)
+                if session.quality != .automatic {
+                    Picker("帧率", selection: Binding(get: { session.quality.fps }, set: { rate in
+                        session.selectQuality(session.quality.resolution.quality(fps: rate))
+                    })) {
+                        Text("30 FPS").tag(30)
+                        Text("60 FPS").tag(60)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 136)
+                    .disabled(session.busy || session.quality == .standard)
+                    .help("60 FPS 更流畅，实际帧率取决于 Windows 性能和网络。720p 仅支持 30 FPS。")
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 136)
-                .disabled(session.busy || session.quality == .standard)
-                .help("60 FPS 更流畅，实际帧率取决于 Windows 性能和网络。720p 仅支持 30 FPS。")
                 Text(session.quality.detail)
                     .font(.callout).foregroundStyle(Color.soft).monospacedDigit().lineLimit(2)
                 Spacer(minLength: 0)
