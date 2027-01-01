@@ -78,12 +78,32 @@ internal static class OnlinePlayerTests
             "The final silent frame remains visible for its entire second");
 
         var slides = new List<long>();
+        byte[]? finalSlide = null;
         int length = 0;
         long slideEnd = OnlinePlayerDecoder.Decode(media.Url("slides.mp4"), 0, timeout.Token, seconds => length = seconds,
-            (_, _, _, ms) => slides.Add(ms), (_, _) => { });
+            (data, _, _, ms) => { slides.Add(ms); finalSlide = data.ToArray(); }, (_, _) => { });
         Check(slides.SequenceEqual(new long[] { 0, 4000, 8000 }) && length == 12 && slideEnd == 12000 &&
             !OnlinePlayer.EndedEarly((int)(slideEnd / 1000), length),
             "A four-second final frame completes at the decoded end instead of failing at its start");
+
+        foreach (int seek in new[] { 9, 10, 11 })
+        {
+            var remaining = new List<long>();
+            bool correct = true;
+            long held = OnlinePlayerDecoder.Decode(media.Url("slides.mp4"), seek, timeout.Token, _ => { },
+                (data, _, _, ms) => { remaining.Add(ms); correct &= data.SequenceEqual(finalSlide!); },
+                (_, _) => throw new InvalidDataException());
+            Check(correct && remaining.SequenceEqual(new long[] { 0 }) && held == (12 - seek) * 1000,
+                "Seeking into the last slide recovers only that frame for the remaining time at " + seek);
+        }
+        bool failed = false;
+        try
+        {
+            OnlinePlayerDecoder.Decode(media.Url("slides.mp4"), 12, timeout.Token, _ => { },
+                (_, _, _, _) => throw new InvalidOperationException("Frame after EOF"), (_, _) => { });
+        }
+        catch (InvalidDataException) { failed = true; }
+        Check(failed, "A seek at EOF cannot replay an expired picture");
 
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         int live = 0;
@@ -116,7 +136,7 @@ internal static class OnlinePlayerTests
                 Generate(folder, "-f lavfi -i color=c=red:s=1920x1080:r=60000/1001 -frames:v 30 " +
                     "-c:v libx264 -preset ultrafast -threads 2 -movflags +faststart hd.mp4");
                 Generate(folder, "-f lavfi -i color=s=64x36:r=1:d=3 -c:v libx264 -preset ultrafast -movflags +faststart slow.mp4");
-                Generate(folder, "-f lavfi -i color=s=64x36:r=1/4:d=12 -c:v libx264 -preset ultrafast -movflags +faststart slides.mp4");
+                Generate(folder, "-f lavfi -i testsrc2=s=64x36:r=1/4:d=12 -c:v libx264 -preset ultrafast -movflags +faststart slides.mp4");
                 Generate(folder, "-f lavfi -i color=c=blue:s=3840x2160:r=25:d=0.4 " +
                     "-vf \"select='eq(n,0)+eq(n,1)+eq(n,3)+eq(n,4)+eq(n,9)'\" -fps_mode vfr " +
                     "-c:v libx264 -preset ultrafast -threads 2 -movflags +faststart variable.mp4");
