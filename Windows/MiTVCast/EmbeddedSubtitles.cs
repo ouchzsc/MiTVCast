@@ -39,7 +39,10 @@ internal static class EmbeddedSubtitles
                 title.Contains("中文") || title.Contains("chinese");
             int language = simplified ? 0 : chinese ? 1 : 2;
             int type = codec is "ass" or "ssa" ? 1 : 0;
-            int score = language * 10 + (line.Contains("(forced)") ? 4 : 0) +
+            // A forced track often contains only signs or lyrics. Prefer full dialogue.
+            bool partial = line.Contains("(forced)") || title.Contains("forced") || title.Contains("signs") ||
+                title.Contains("仅标牌") || title.Contains("仅歌曲") || title.Contains("仅招牌");
+            int score = language * 10 + (partial ? 30 : 0) +
                 (language == 0 ? 2 * type + (line.Contains("(default)") ? 0 : 1) :
                     type + (line.Contains("(default)") ? 0 : 2));
             if (score >= best) continue;

@@ -17,6 +17,9 @@ internal static class EmbeddedSubtitleTests
             EmbeddedSubtitles.Select(prefix + simplified + traditional + others) == 2 &&
             EmbeddedSubtitles.Select(prefix + traditional + others) == 5,
             "57-track Matroska uses Simplified SRT, Simplified ASS, then other Chinese text");
+        check(EmbeddedSubtitles.Select(srt.Replace("Simplified", "Simplified Signs & Songs") + simplified) == 2 &&
+            EmbeddedSubtitles.Select(srt.Replace("(original)", "(forced)") + traditional) == 5,
+            "Full dialogue takes priority over signs, lyrics and forced captions");
         check(EmbeddedSubtitles.Select(prefix + "  Stream #0:3[0x4](zho): Subtitle: mov_text\n" + others) == 3 &&
             EmbeddedSubtitles.Select(prefix + "  Stream #0:8(eng): Subtitle: subrip\n  Stream #0:9(jpn): Subtitle: ass (default)") == 9 &&
             EmbeddedSubtitles.Select(prefix + "  Stream #0:7(chi): Subtitle: hdmv_pgs_subtitle (default)") == null,

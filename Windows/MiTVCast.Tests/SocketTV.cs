@@ -23,6 +23,10 @@ internal sealed class SocketTV : IDisposable
     {
         op = "hello", version = 1, receiverID = ID, library = 1, libraries = 1, torrent = 1, resume = 1
     });
+    internal string SeekGreeting(object capability, int resume = 1) => new JavaScriptSerializer().Serialize(new
+    {
+        op = "hello", version = 1, receiverID = ID, library = 1, libraries = 1, resume, subtitleMkv = 1, liveSeek = capability
+    });
 
     public SocketTV()
     {

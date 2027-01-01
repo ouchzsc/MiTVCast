@@ -14,6 +14,9 @@ internal sealed class TVMessage
     public string Operation => Text("op") ?? "";
     public string? Text(string key) => fields.TryGetValue(key, out var value) ? value as string : null;
     public int? Number(string key) => fields.TryGetValue(key, out var value) && value is int n && n >= 0 ? n : null;
+    public int? LiveSeekSeconds(string url, int duration) =>
+        fields.Count == 3 && Operation == "liveSeek" && Text("url") == url &&
+        Number("seconds") is int seconds && seconds < duration ? seconds : null;
 
     public TVMessage(string json)
     {
@@ -51,6 +54,7 @@ internal sealed class ReceiverSocket : IDisposable
     public bool SupportsEpisodes { get; private set; }
     public bool SupportsResume { get; private set; }
     public bool SupportsSubtitleMkv { get; private set; }
+    public bool SupportsLiveSeek { get; private set; }
 
     public ReceiverSocket(bool library)
     {
@@ -92,6 +96,7 @@ internal sealed class ReceiverSocket : IDisposable
             SupportsEpisodes = library && SupportsLibrary && hello.Number("episodes") == 1;
             SupportsResume = !library && hello.Number("resume") == 1;
             SupportsSubtitleMkv = !library && hello.Number("subtitleMkv") == 1;
+            SupportsLiveSeek = !library && hello.Number("liveSeek") == 1;
             if (library && !SupportsLibrary)
                 throw new IOException("电视端不支持目录共享，请更新 MiTVCast TV。");
             if (tv.ReceiverID != null && !string.Equals(tv.ReceiverID, ReceiverID, StringComparison.OrdinalIgnoreCase))
@@ -155,7 +160,8 @@ internal sealed class ReceiverSocket : IDisposable
             {
                 timeout.Token.ThrowIfCancellationRequested();
                 var reply = await ReadAsync(timeout.Token).ConfigureAwait(false);
-                if (reply.Operation is "state" or "heartbeat") continue;
+                // No URL has been loaded on this connection yet.
+                if (reply.Operation is "state" or "heartbeat" or "liveSeek") continue;
                 if (reply.Operation == "resume" && reply.Text("mediaId") == mediaId &&
                     reply.Number("seconds") is int seconds && seconds <= 604800)
                     return seconds;

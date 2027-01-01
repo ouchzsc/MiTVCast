@@ -65,7 +65,8 @@ internal sealed class Playback : IDisposable
     public PlaybackState State { get; private set; } = PlaybackState.Loading;
     public bool ReceiverStopped => remote is ReceiverClient client && client.Snapshot().state == "STOPPED";
 
-    public Playback(Renderer target, string path, int duration, int? liveOffset, LibraryVideo? selection = null)
+    public Playback(Renderer target, string path, int duration, int? liveOffset, LibraryVideo? selection = null,
+        Func<Playback, int, Task>? liveSeek = null)
     {
         this.target = target;
         this.path = path;
@@ -73,12 +74,16 @@ internal sealed class Playback : IDisposable
         Duration = duration;
         Elapsed = liveOffset ?? 0;
         server = new VideoServer(path, target, liveOffset, selection);
-        remote = target.IsReceiver ? new ReceiverClient(target, selection?.RequestId) : new Transport(target);
+        remote = target.IsReceiver
+            ? new ReceiverClient(target, selection?.RequestId, seconds => liveSeek?.Invoke(this, seconds) ?? SeekAsync(seconds))
+            : new Transport(target);
     }
 
     public async Task StartAsync()
     {
+        int version = revision;
         await remote.CastAsync(server, Duration - Elapsed, lifetime.Token);
+        if (version != revision) return;
         Elapsed = server.Offset;
         monitor = new PlaybackMonitor(server.Url);
         clock.Restart();
