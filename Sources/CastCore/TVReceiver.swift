@@ -150,6 +150,11 @@ private struct ReceiverError: LocalizedError {
     private let mediaID: String?
     private var supportsResume = false
     private var supportsLibraries = false
+    public private(set) var supportsSubtitleMKV = false
+    /// Called only for an active seekable live load on this playback socket.
+    public var onLiveSeek: ((Int) -> Void)?
+    private var supportsLiveSeek = false
+    private var liveTarget: (uri: String, length: Int)?
     private let session: URLSession
     private var socket: URLSessionWebSocketTask?
     private var reader: Task<Void, Never>?
@@ -185,14 +190,21 @@ private struct ReceiverError: LocalizedError {
         socket = nil
         supportsResume = false
         supportsLibraries = false
+        supportsSubtitleMKV = false
+        supportsLiveSeek = false
+        liveTarget = nil
         playback = nil
         failure = nil
     }
 
-    /// A live TS must start at the desired time. Only its first load asks the
+    /// A live stream must start at the desired time. Only its first load asks the
     /// TV for a saved position. An explicit seek, including zero, takes priority.
     public func liveOffset(seek: Int? = nil) async throws -> Int {
-        if let seek { return max(0, seek) }
+        if let seek {
+            // Even a first load with an explicit offset needs the receiver's formats.
+            if socket == nil { _ = try await connect() }
+            return max(0, seek)
+        }
         guard socket == nil else { return 0 }
         return try await connect(resuming: true)
     }
@@ -206,7 +218,14 @@ private struct ReceiverError: LocalizedError {
         let displayTitle = String(decoding: clean.utf16.prefix(512), as: UTF16.self)
         var command: [String: Any] = ["op": "load", "url": url.absoluteString, "title": displayTitle,
                                       "duration": max(0, duration), "live": live, "offset": max(0, offset)]
-        if supportsResume, let mediaID { command["mediaId"] = mediaID }
+        liveTarget = nil
+        if live, supportsLiveSeek, onLiveSeek != nil, let mediaID,
+           mediaID.utf8.count == 64, mediaID.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+           duration > 0, duration <= Int(Int32.max), offset >= 0, offset <= Int(Int32.max) - duration {
+            command["liveSeek"] = 1
+            liveTarget = (url.absoluteString, offset + duration)
+        }
+        if supportsResume || liveTarget != nil, let mediaID { command["mediaId"] = mediaID }
         if supportsLibraries, playback == nil, let requestID { command["requestId"] = requestID }
         playback = Playback(uri: url.absoluteString, duration: duration)
         try await send(command)
@@ -249,6 +268,8 @@ private struct ReceiverError: LocalizedError {
                 }
                 supportsResume = hello.resume == 1
                 supportsLibraries = hello.libraries == 1
+                supportsSubtitleMKV = hello.subtitleMkv == 1
+                supportsLiveSeek = hello.liveSeek == 1
                 guard resuming, supportsResume, let mediaID else { return 0 }
                 try await task.send(Self.encode(["op": "resume", "mediaId": mediaID]))
                 while true {
@@ -277,7 +298,15 @@ private struct ReceiverError: LocalizedError {
                 while !Task.isCancelled {
                     let message = try await Self.receive(task)
                     guard self?.socket === task else { return }
-                    try self?.playback?.update(message)
+                    if message.op == "liveSeek" {
+                        self?.acceptSeek(message)
+                    } else {
+                        try self?.playback?.update(message)
+                        if let target = self?.liveTarget, let state = try self?.playback?.snapshot(),
+                           state.state == "STOPPED" || state.uri != target.uri {
+                            self?.liveTarget = nil
+                        }
+                    }
                 }
             } catch {
                 guard self?.socket === task else { return }
@@ -286,6 +315,15 @@ private struct ReceiverError: LocalizedError {
             }
         }
         return offset
+    }
+
+    private func acceptSeek(_ message: Message) {
+        guard let target = liveTarget, message.url == target.uri, playback?.pending == false,
+              let state = try? playback?.snapshot(), state.uri == target.uri, state.state != "STOPPED",
+              let seconds = message.seconds, (0..<target.length).contains(seconds) else { return }
+        // This is an absolute position in the original movie, not an offset
+        // relative to the current live segment. Never open the supplied URL.
+        onLiveSeek?(seconds)
     }
 
     private static func encode(_ command: [String: Any]) throws -> URLSessionWebSocketTask.Message {
@@ -307,11 +345,18 @@ private struct ReceiverError: LocalizedError {
     }
 
     private static func receive(_ socket: URLSessionWebSocketTask) async throws -> Message {
-        guard case .string(let text) = try await socket.receive(),
-              let message = try? JSONDecoder().decode(Message.self, from: Data(text.utf8)) else {
+        guard case .string(let text) = try await socket.receive() else {
             throw ReceiverError("未能识别电视端的回复。")
         }
-        return message
+        let data = Data(text.utf8)
+        if let message = try? JSONDecoder().decode(Message.self, from: data) { return message }
+        // Ignore malformed optional seek requests without dropping a valid cast.
+        struct Envelope: Decodable { let op: String }
+        if (try? JSONDecoder().decode(Envelope.self, from: data).op) == "liveSeek" {
+            return Message(op: "liveSeek", version: nil, state: nil, url: nil,
+                           error: nil, elapsed: nil, duration: nil)
+        }
+        throw ReceiverError("未能识别电视端的回复。")
     }
 
     struct Message: Decodable {
@@ -319,13 +364,13 @@ private struct ReceiverError: LocalizedError {
         let version: Int?
         let state, url, error: String?
         let elapsed, duration: Int?
-        var resume, seconds, libraries: Int?
+        var resume, seconds, libraries, subtitleMkv, liveSeek: Int?
         var mediaId: String?
     }
 
     struct Playback {
         private var current: Snapshot
-        private var pending = true
+        private(set) var pending = true
         private var updated = ContinuousClock.now
 
         init(uri: String, duration: Int) {

@@ -202,6 +202,20 @@ import Testing
         #expect(server.bytesSent == Int64(StubStream.payload.count * 2))
     }
 
+    @Test func subtitleStreamAdvertisesMatroskaWithoutStartingEncoderOnHead() async throws {
+        let source = try AACStream(file: file, executable: URL(fileURLWithPath: "/usr/bin/false"), subtitleIndex: 3)
+        let url = try await server.startStream(file: file, localIP: loopback, tvIP: loopback, source: source)
+        #expect(url.lastPathComponent == "video.mkv")
+        let (body, head) = try await request(url, "HEAD", range: "bytes=0-")
+        #expect(body.isEmpty)
+        #expect(head.statusCode == 200)
+        #expect(head.value(forHTTPHeaderField: "Content-Type") == "video/x-matroska")
+        #expect(head.value(forHTTPHeaderField: "Accept-Ranges") == "none")
+        #expect(head.value(forHTTPHeaderField: "Content-Length") == nil)
+        #expect(!source.hasFailed)
+        #expect(server.bytesSent == 0)
+    }
+
     @Test func testLiveStreamRejectsOtherClientsAndReplacedFiles() async throws {
         let rejected = StubStream()
         let other = try await server.startStream(file: file, localIP: loopback, tvIP: "127.0.0.2", source: rejected)

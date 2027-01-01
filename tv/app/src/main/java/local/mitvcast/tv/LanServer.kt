@@ -137,6 +137,10 @@ internal class LanServer(
         server?.publish(state)
     }
 
+    fun canSeek(url: String): Boolean = server?.owner(url) != null
+    fun requestSeek(url: String, seconds: Int): Boolean = server?.requestSeek(url, seconds) == true
+    fun cancelSeek(url: String) { server?.cancelSeek(url) }
+
     fun browse(source: LibrarySource, id: String, offset: Int) {
         require((id.isEmpty() || ID.matches(id)) && offset >= 0)
         sendLibrary(source, JSONObject().put("op", "browse").put("id", id).put("offset", offset)
@@ -201,7 +205,37 @@ internal class LanServer(
     ) {
         // Main thread only. Library connections leave this set before the TV requests a page.
         private val clients = mutableMapOf<WebSocket, Role>()
+        // The player that provided the live URL owns its conversion. A status
+        // observer or a separate library socket cannot restart it.
+        private var sender: WebSocket? = null
+        private var activeUrl = ""
+        private var mediaId = ""
+        private var requested = false
+        private val cancelled = mutableMapOf<WebSocket, String>()
         var listening = false
+
+        fun owner(url: String) = sender?.takeIf {
+            activeUrl == url && it.isOpen && clients[it] == Role.PLAYER
+        }
+
+        fun requestSeek(url: String, seconds: Int): Boolean {
+            val conn = owner(url) ?: return false
+            return try {
+                conn.send(JSONObject().put("op", "liveSeek").put("url", url)
+                    .put("seconds", seconds).toString())
+                requested = true
+                true
+            } catch (_: WebsocketNotConnectedException) {
+                false
+            }
+        }
+
+        fun cancelSeek(url: String) {
+            if (requested) owner(url)?.let {
+                cancelled[it] = mediaId
+                requested = false
+            }
+        }
 
         fun publish(state: JSONObject) {
             broadcast(state.toString(), clients.keys)
@@ -236,7 +270,8 @@ internal class LanServer(
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
             conn.send(JSONObject().put("op", "hello").put("version", 1).put("name", NAME)
                 .put("receiverID", receiverID).put("library", 1).put("libraries", 1)
-                .put("episodes", 1).put("resume", 1).put("thumbnail", 1).put("backdrop", 1).toString())
+                .put("episodes", 1).put("resume", 1).put("thumbnail", 1).put("backdrop", 1)
+                .put("subtitleMkv", 1).put("liveSeek", 1).toString())
             main.post { if (server === this && conn.isOpen) clients[conn] = Role.NEW }
         }
 
@@ -304,6 +339,17 @@ internal class LanServer(
                         return
                     }
                     clients[conn] = Role.PLAYER
+                    if (command.getString("op") == "load") {
+                        val id = command.optString("mediaId")
+                        val enabled = command.has("liveSeek")
+                        // A late reply after Back must not reopen the movie.
+                        if (cancelled.remove(conn) == id && enabled && !command.has("requestId")) return
+                        if (sender !== conn) cancelSeek(activeUrl)
+                        requested = false
+                        sender = if (enabled) conn else null
+                        mediaId = id
+                        activeUrl = command.getString("url")
+                    }
                     onCommand(command)
                 }
             }
@@ -322,6 +368,8 @@ internal class LanServer(
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
             main.post {
                 clients.remove(conn)
+                cancelled.remove(conn)
+                if (sender === conn) sender = null
                 libraryOffline(conn)
             }
         }
@@ -367,7 +415,7 @@ internal class LanServer(
                 "platform" -> fields.put(key, text(24))
                 "title" -> fields.put(key, text(512, allowEmpty = true))
                 "name", "error" -> fields.put(key, text(512))
-                "thumbnail", "backdrop" -> fields.put(key, number(1).toInt().also { require(it == 1) })
+                "thumbnail", "backdrop", "liveSeek" -> fields.put(key, number(1).toInt().also { require(it == 1) })
                 "data" -> fields.put(key, text(32_768, allowEmpty = true))
                 "id" -> {
                     val id = text(36, allowEmpty = !item)
@@ -420,6 +468,10 @@ internal class LanServer(
             "load" -> {
                 val allowed = mutableListOf("op", "url", "title", "live", "offset", "duration")
                 if (command.has("mediaId")) allowed.add("mediaId")
+                if (command.has("liveSeek")) {
+                    require(command.getBoolean("live") && command.has("mediaId"))
+                    allowed.add("liveSeek")
+                }
                 if (command.has("requestId")) allowed.add("requestId")
                 command.requireFields(*allowed.toTypedArray())
                 require(command.getInt("offset") <= 604800)

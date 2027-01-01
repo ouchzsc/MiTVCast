@@ -17,6 +17,7 @@ internal sealed class ReceiverClient : IPlaybackControls, IDisposable
 {
     private readonly Renderer target;
     private readonly string? requestId;
+    private readonly Func<int, Task>? restartAt;
     private readonly ReceiverSocket socket = new(false);
     private readonly Stopwatch heartbeat = new();
     private (string state, int elapsed, int duration, string uri) current;
@@ -24,27 +25,31 @@ internal sealed class ReceiverClient : IPlaybackControls, IDisposable
     private IOException? failure;
     private Task? reader;
     private string? mediaId;
+    private (string url, int duration)? liveSeek;
+    private int loadRevision;
 
-    public ReceiverClient(Renderer target, string? requestId = null)
+    public ReceiverClient(Renderer target, string? requestId = null, Func<int, Task>? restartAt = null)
     {
         this.target = target;
         this.requestId = requestId;
+        this.restartAt = restartAt;
     }
 
     public async Task CastAsync(VideoServer movie, int remaining, CancellationToken token)
     {
         if (movie.Offset > 604800) throw new IOException("电视端不支持跳转到超过 7 天的位置。");
-        if (reader == null)
-        {
-            await socket.ConnectAsync(target, token);
-            if (socket.SupportsResume) mediaId = movie.MediaId;
-        }
+        int revision = ++loadRevision;
+        liveSeek = null;
+        if (reader == null) await socket.ConnectAsync(target, token);
         if (failure != null) throw failure;
+        bool canSeek = movie.Live && restartAt != null && socket.SupportsLiveSeek && MediaTools.Available &&
+            remaining > 0 && remaining <= 604800 - movie.Offset;
+        if (mediaId == null && (socket.SupportsResume || canSeek)) mediaId = movie.MediaId;
         if (movie.Live)
         {
             int offset = movie.Offset;
             // A seek, even back to zero, uses the existing reader and socket.
-            if (reader == null && mediaId != null && offset == 0)
+            if (reader == null && socket.SupportsResume && mediaId != null && offset == 0)
             {
                 int saved = await socket.ResumeAsync(mediaId, token);
                 if (remaining <= 0 || saved < remaining)
@@ -53,7 +58,15 @@ internal sealed class ReceiverClient : IPlaybackControls, IDisposable
                     remaining -= saved;
                 }
             }
-            movie.StartLive(offset);
+            // A stop or a newer seek can supersede the subtitle probe. Never
+            // republish that old stream once the user's newer command has won.
+            try { await movie.StartLiveAsync(offset, socket.SupportsSubtitleMkv, token); }
+            catch (OperationCanceledException) when (revision != loadRevision) { return; }
+            if (revision != loadRevision)
+            {
+                movie.Dispose();
+                return;
+            }
         }
         int duration = Math.Min(604800, Math.Max(0, remaining));
         current = ("TRANSITIONING", 0, duration, movie.Url.AbsoluteUri);
@@ -65,6 +78,12 @@ internal sealed class ReceiverClient : IPlaybackControls, IDisposable
             ["duration"] = duration, ["live"] = movie.Live, ["offset"] = movie.Offset
         };
         if (mediaId != null) load["mediaId"] = mediaId;
+        if (canSeek)
+        {
+            // The TV sends absolute positions, including positions before a resume point.
+            liveSeek = (movie.Url.AbsoluteUri, movie.Offset + duration);
+            load["liveSeek"] = 1;
+        }
         // This token belongs only to the originating selection, never a live seek.
         if (reader == null && socket.SupportsMultipleLibraries && requestId != null) load["requestId"] = requestId;
         reader ??= ListenAsync(token);
@@ -73,7 +92,12 @@ internal sealed class ReceiverClient : IPlaybackControls, IDisposable
 
     public Task PlayAsync(CancellationToken token) => socket.SendAsync(new { op = "play" }, token);
     public Task PauseAsync(CancellationToken token) => socket.SendAsync(new { op = "pause" }, token);
-    public Task StopAsync(CancellationToken token) => socket.SendAsync(new { op = "stop" }, token);
+    public Task StopAsync(CancellationToken token)
+    {
+        loadRevision++;
+        liveSeek = null;
+        return socket.SendAsync(new { op = "stop" }, token);
+    }
     public Task SeekAsync(int seconds, CancellationToken token) =>
         socket.SendAsync(new { op = "seek", seconds = Math.Min(604800, Math.Max(0, seconds)) }, token);
 
@@ -85,6 +109,15 @@ internal sealed class ReceiverClient : IPlaybackControls, IDisposable
             {
                 var reply = await socket.ReadAsync(token);
                 if (reply.Operation == "heartbeat") continue;
+                if (reply.Operation == "liveSeek")
+                {
+                    // Only this playback socket can restart its own stream. Await the
+                    // reload so any queued requests for the previous URL expire.
+                    if (!token.IsCancellationRequested && liveSeek is { } active && restartAt != null &&
+                        active.url == current.uri && reply.LiveSeekSeconds(active.url, active.duration) is int seconds)
+                        await restartAt(seconds);
+                    continue;
+                }
                 string? state = reply.Text("state"), url = reply.Text("url");
                 if (reply.Operation != "state" || url == null || reply.Number("elapsed") is not int elapsed ||
                     reply.Number("duration") is not int duration ||
@@ -94,6 +127,7 @@ internal sealed class ReceiverClient : IPlaybackControls, IDisposable
                 if (pending && url != current.uri && !(state == "ERROR" && url == "")) continue;
                 if (state == "ERROR") throw new IOException("电视端播放失败：" +
                     TVMessage.Clean(reply.Text("error") ?? "", "请检查视频格式和网络连接。"));
+                if (state == "STOPPED" || url != current.uri) liveSeek = null;
                 pending = false;
                 current = (state, elapsed, duration, url);
                 heartbeat.Restart();
@@ -113,5 +147,10 @@ internal sealed class ReceiverClient : IPlaybackControls, IDisposable
         return current;
     }
 
-    public void Dispose() => socket.Dispose();
+    public void Dispose()
+    {
+        loadRevision++;
+        liveSeek = null;
+        socket.Dispose();
+    }
 }

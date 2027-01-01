@@ -17,25 +17,25 @@ public partial class MainWindow
     internal void RenderDevices(IEnumerable<PeerDevice> found, string localName)
     {
         computers = found.Where(p => p.Online).ToArray();
-        var next = HomeDevice.Build(computers, devices, localName);
+        var next = HomeDevice.Build(computers, localName);
         // Periodic discovery usually returns identical rows. Keep the current keyboard focus and scroll position.
         bool changed = !cards.Select(d => (d.Key, d.Name, d.Caption)).SequenceEqual(next.Select(d => (d.Key, d.Name, d.Caption)));
         if (changed)
         {
             var focused = (Keyboard.FocusedElement as Button)?.DataContext as HomeDevice;
             cards = next;
-            DeviceList.ItemsSource = cards;
+            DeviceList.ItemsSource = cards.Concat(new[] { HomeDevice.Live, HomeDevice.Vod }).ToArray();
             if (focused != null && HomePage.IsVisible) FocusDevice(focused.Key);
         }
         RenderHomeState();
-        RefreshShelfIdentity(changed);
+        RefreshShelfIdentity();
     }
 
     private void FocusDevice(string key)
     {
         if (!IsActive) return;
         DeviceList.UpdateLayout();
-        var card = cards.FirstOrDefault(d => d.Key == key);
+        var card = DeviceList.Items.OfType<HomeDevice>().FirstOrDefault(d => d.Key == key);
         if (card != null && DeviceList.ItemContainerGenerator.ContainerFromItem(card) is ContentPresenter item
             && VisualTreeHelper.GetChildrenCount(item) > 0 && VisualTreeHelper.GetChild(item, 0) is Button button)
         {
@@ -60,6 +60,8 @@ public partial class MainWindow
             Render();
         }
         if (page != Shelf) InvalidateShelf();
+        if (page != Channels && Channels.Visibility == Visibility.Visible) Channels.Leave();
+        Channels.Visibility = Show(page == Channels);
         HomePage.Visibility = Show(page == HomePage);
         Shelf.Visibility = Show(page == Shelf);
         Viewer.Visibility = Show(page == Viewer);
@@ -78,19 +80,19 @@ public partial class MainWindow
     {
         HomeRefresh.IsEnabled = !searching;
         HomeRefresh.ToolTip = searching ? "正在查找设备…" : "重新查找设备  Ctrl+R";
-        ResumeCast.Visibility = Show(screening != null || playback != null || movie != null);
+        // A stopped library cast can leave its preview in the classic player.
+        // Only an explicitly selected local file is a resumable draft.
+        ResumeCast.Visibility = Show(screening != null || playback != null || (movie != null && libraryMovie == null));
         ResumeCast.Content = playback != null || screening != null ? "返回播放" : "返回投屏";
         HomeSharing.Visibility = Show(Sharing.Root != null || desktopLibrary?.Root != null);
         HomeSharing.ToolTip = "管理共享视频和本机授权";
         bool off = peers?.Enabled == false;
         bool single = off || cards.Length == 1;
-        DeviceScroll.Visibility = FindButton.Visibility = Show(!single);
+        FindButton.Visibility = Show(!single);
         bool finding = firstSearch && cards.Length == 1;
         FirstSearch.Visibility = Show(finding);
         SingleDevice.Visibility = Show(single && !finding);
-        SingleTitle.Text = off ? "已关闭局域网互联" : "只发现了这台设备";
-        SingleHint.Text = off ? "开启后，局域网中的其他设备可以发现这台电脑。" :
-            "确认其他设备已连接同一网络，并打开了 MiTVCast。";
+        SingleTitle.Text = off ? "已关闭局域网互联" : "未发现其他电脑";
         SingleRetry.Content = off ? "开启互联" : searching ? "正在搜索…" : "重新搜索";
         SingleRetry.IsEnabled = off || !searching;
         RefreshLocalSettings();
@@ -118,13 +120,16 @@ public partial class MainWindow
 
     private void DeviceClicked(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: HomeDevice card } || !cards.Contains(card)) return;
+        if (sender is not Button { DataContext: HomeDevice card } || !DeviceList.Items.Contains(card)) return;
         focusKey = card.Key;
         Message(null);
-        if (card.Kind == HomeDeviceKind.Local) { OpenLocalSettings(); return; }
-        selectedTV = card.Kind == HomeDeviceKind.TV ? card : null;
-        if (selectedTV != null) ShowSources();
-        else Browse(card);
+        if (card.Kind is HomeDeviceKind.Live or HomeDeviceKind.Vod)
+        {
+            ShowPage(Channels);
+            Channels.Open(card.Kind == HomeDeviceKind.Live);
+            return;
+        }
+        Browse(card);
     }
 
     private void OpenCast(object sender, RoutedEventArgs e)

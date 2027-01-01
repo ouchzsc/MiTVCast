@@ -20,6 +20,9 @@ struct LibraryPlayer: View {
         ZStack {
             Color.black
             PlayerSurface(player: playback.player)
+            if let caption = playback.caption, !playback.loading, playback.failure == nil {
+                SubtitleOverlay(text: caption, controlsVisible: !hidden)
+            }
             if playback.loading || playback.failure != nil {
                 if let poster {
                     Color.black.overlay {
@@ -40,7 +43,7 @@ struct LibraryPlayer: View {
             }
             LibraryPlayerControls(title: title, source: source, output: "这台 Mac ",
                                   paused: playback.paused, elapsed: playback.elapsed,
-                                  duration: playback.duration, local: true,
+                                  duration: playback.duration, local: true, subtitles: playback,
                                   back: { playback.stop(); back() },
                                   toggle: {
                                       if playback.failure != nil { start() }
@@ -81,7 +84,7 @@ struct LibraryPlayer: View {
     }
 }
 
-private struct PlayerSurface: NSViewRepresentable {
+struct PlayerSurface: NSViewRepresentable {
     let player: AVPlayer
 
     func makeNSView(context: Context) -> NSView {
@@ -110,6 +113,7 @@ struct LibraryPlayerControls: View {
     let elapsed: Double
     let duration: Double
     var local = false
+    var subtitles: LibraryPlayerSession? = nil
     let back: () -> Void
     let toggle: () -> Void
     let seek: (Double) -> Void
@@ -132,6 +136,9 @@ struct LibraryPlayerControls: View {
                 }
                 .buttonStyle(PlayerButton()).keyboardShortcut(.cancelAction)
                 Spacer(minLength: 10)
+                if let subtitles, !subtitles.subtitles.isEmpty {
+                    SubtitleMenu(session: subtitles)
+                }
                 Image(systemName: local ? "desktopcomputer" : "tv").font(.system(size: 18))
                 Text("在\(output)上播放").truncationMode(.middle)
             }
@@ -229,5 +236,54 @@ private struct PlayerButton: ButtonStyle {
             .background(.white.opacity(hover ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 7))
             .opacity(configuration.isPressed ? 0.65 : 1)
             .onHover { hover = $0 }
+    }
+}
+
+struct SubtitleOverlay: View {
+    let text: String
+    let controlsVisible: Bool
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size = min(48, max(18, min(proxy.size.width / 38, proxy.size.height / 19)))
+            Text(verbatim: text)
+                .font(.system(size: size, weight: .semibold))
+                .lineLimit(4).minimumScaleFactor(0.7).multilineTextAlignment(.center)
+                .foregroundStyle(.white).shadow(color: .black, radius: 2, y: 1)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5))
+                .frame(maxWidth: proxy.size.width * 0.92)
+                .padding(.bottom, controlsVisible ? min(166, proxy.size.height * 0.36) : proxy.size.height * 0.07)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct SubtitleMenu: View {
+    let session: LibraryPlayerSession
+
+    var body: some View {
+        Menu {
+            Picker("字幕", selection: Binding(get: { session.selectedSubtitle }, set: session.selectSubtitle)) {
+                Text("关闭字幕").tag(Int?.none)
+                ForEach(session.subtitles) { track in
+                    Text(verbatim: Self.label(track)).tag(Optional(track.id))
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            Image(systemName: session.selectedSubtitle == nil ? "captions.bubble" : "captions.bubble.fill")
+                .font(.system(size: 18)).frame(width: 34, height: 32)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel("字幕").help("选择字幕或关闭字幕")
+    }
+
+    static func label(_ track: SubtitleTrack) -> String {
+        let locale = Locale(identifier: "zh_CN")
+        let language = locale.localizedString(forLanguageCode: track.language) ?? track.language
+        let name = track.title.isEmpty ? language : track.title
+        let format = track.codec == "native" ? "" : (track.codec == "subrip" ? "SRT" : track.codec.uppercased())
+        return [name, format, "#\(track.id)"].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

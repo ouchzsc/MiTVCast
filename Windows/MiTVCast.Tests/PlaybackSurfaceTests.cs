@@ -11,7 +11,38 @@ namespace MiTVCast.Tests;
 
 internal static class PlaybackSurfaceTests
 {
-    // Run only with the packaged silent, five-second H.264 test pattern.
+    // Give the packaged silent pattern two text cues separated by a gap. The MKV's
+    // extra audio track is synthetic silence, matching a source that needs AAC conversion.
+    private static (string mp4, string mkv, string fallback) CaptionSamples(string sample)
+    {
+        string prefix = Path.Combine(Path.GetTempPath(), "MiTVCast-Captions-" + Guid.NewGuid().ToString("N"));
+        string srt = prefix + ".srt", mp4 = prefix + ".mp4", mkv = prefix + ".mkv", fallback = prefix + "-ffv1.mkv";
+        try
+        {
+            File.WriteAllText(srt, "1\n00:00:00,100 --> 00:00:01,700\n第一句\n\n" +
+                "2\n00:00:02,500 --> 00:00:04,900\n第二句\n\n");
+            string settings = "-t 5 -c:v copy -metadata:s:s:0 language=chi -disposition:s:0 default ";
+            var start = new ProcessStartInfo(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe"),
+                $"-nostdin -n -v error -i \"{sample}\" -f srt -i \"{srt}\" -f lavfi -i anullsrc=r=48000:cl=stereo " +
+                $"-map 0:v -map 1:s {settings}-c:s mov_text -movflags +faststart \"{mp4}\" " +
+                $"-map 0:v -map 2:a -map 1:s {settings}-c:a eac3 -c:s srt \"{mkv}\" " +
+                $"-map 0:v -map 1:s -t 5 -vf scale=320:180 -c:v ffv1 -c:s srt \"{fallback}\"")
+                { UseShellExecute = false, CreateNoWindow = true };
+            using var process = Process.Start(start) ?? throw new IOException("Failed to start the caption fixture.");
+            if (!process.WaitForExit(15000)) { process.Kill(); throw new TimeoutException(); }
+            if (process.ExitCode != 0) throw new IOException("Failed to create caption fixtures.");
+            return (mp4, mkv, fallback);
+        }
+        catch
+        {
+            CompatibilityVideo.Remove(mp4);
+            CompatibilityVideo.Remove(mkv);
+            CompatibilityVideo.Remove(fallback);
+            throw;
+        }
+        finally { File.Delete(srt); }
+    }
+
     internal static async Task RunSampleAsync(string folder, Action<bool, string> check)
     {
         string path = Path.GetFullPath(Path.Combine(folder, "sample.mp4"));
@@ -75,7 +106,52 @@ internal static class PlaybackSurfaceTests
             var player = (MediaElement)surface.VideoHost.Children[0];
             check(await Until(() => surface.Timeline.Value >= 1 && player.Position.TotalSeconds >= 0.9),
                 $"The real {kind} decoder clock advances the timeline");
+            check(!surface.SubtitleButton.IsVisible && !surface.SubtitlePanel.IsVisible,
+                $"The silent {kind} fixture has no phantom subtitle controls");
             return true;
+        }
+
+        async Task CheckCaptions(Uri source, bool mkv)
+        {
+            string kind = (source.IsFile ? "local" : "loopback HTTP") + (mkv ? " MKV" : " MP4");
+            error = null;
+            surface.PlayLocal(source, "字幕样片", "测试电脑");
+            await Until(() => error != null || surface.ConvertButton.IsVisible ||
+                surface.Timeline.IsEnabled && surface.SubtitleButton.IsVisible);
+            check(error == null && surface.Timeline.IsEnabled && surface.SubtitleButton.IsVisible &&
+                surface.VideoHost.Children[0] is MediaElement { HasVideo: true } media &&
+                (mkv ? media.Source.IsFile && media.Source.LocalPath.EndsWith(".mp4") && media.HasAudio
+                     : media.Source == source), $"WPF opens {kind} with its embedded subtitles");
+            string? output = mkv ? ((MediaElement)surface.VideoHost.Children[0]).Source.LocalPath : null;
+            check(await Until(() => surface.SubtitleText.Text == "第一句" && surface.SubtitlePanel.IsVisible),
+                $"The {kind} decoder clock displays the first cue automatically");
+            Click(surface.ToggleButton);
+            surface.Timeline.Value = 3;
+            surface.UpdateLayout();
+            check(surface.SubtitleText.Text == "第二句" && surface.SubtitlePanel.ActualHeight > 0 &&
+                surface.SubtitlePanel.TranslatePoint(new Point(0, surface.SubtitlePanel.ActualHeight), surface).Y <=
+                surface.MovieTitle.TranslatePoint(new Point(), surface).Y,
+                $"Paused {kind} seek changes the displayed cue above the title");
+            Click(surface.SubtitleButton);
+            check(!surface.SubtitlePanel.IsVisible && surface.SubtitleText.Text == "" &&
+                AutomationProperties.GetName(surface.SubtitleButton) == "开启字幕", $"Hide the {kind} subtitle");
+            Click(surface.SubtitleButton);
+            check(surface.SubtitleText.Text == "第二句", $"Restore the current {kind} cue while paused");
+            surface.Timeline.Value = 2;
+            check(!surface.SubtitlePanel.IsVisible, $"Seeking backward into a {kind} gap clears the cue");
+            if (mkv && source.IsFile)
+            {
+                surface.Timeline.Value = 4;
+                Click(surface.ToggleButton);
+                check(await Until(() => AutomationProperties.GetName(surface.ToggleButton) == "重新播放") &&
+                    !surface.SubtitlePanel.IsVisible, "End clears the subtitle");
+                Click(surface.ToggleButton);
+                check(await Until(() => surface.SubtitleText.Text == "第一句"), "Replay restarts subtitles");
+            }
+            Click(surface.ReturnButton);
+            check(!surface.SubtitleButton.IsVisible && !surface.SubtitlePanel.IsVisible &&
+                surface.SubtitleText.Text == "" && (output == null || await Until(() => !File.Exists(output))),
+                $"Leaving {kind} clears subtitle controls, text and any temporary file");
         }
 
         try
@@ -113,6 +189,40 @@ internal static class PlaybackSurfaceTests
             Click(surface.EndButton);
             check(server.Bytes > 0 && backs == 2 && commands == 0 && surface.VideoHost.Children.Count == 0 &&
                 !surface.EndButton.IsEnabled, "End closes a real loopback stream without issuing a remote stop");
+
+            var samples = CaptionSamples(path);
+            try
+            {
+                foreach (var file in new[] { samples.mp4, samples.mkv })
+                {
+                    await CheckCaptions(new Uri(file), file == samples.mkv);
+                    using var host = new VideoServer(file, renderer);
+                    await CheckCaptions(host.Url, file == samples.mkv);
+                }
+                // No fast remux for FFV1. Stock Windows offers manual conversion, but a
+                // system with an optional decoder may instead play this source directly.
+                error = null;
+                surface.PlayLocal(new Uri(samples.fallback), "兼容播放样片", "测试电脑");
+                await Until(() => surface.ConvertButton.IsVisible || surface.Timeline.IsEnabled || error != null, 27000);
+                if (surface.ConvertButton.IsVisible) Click(surface.ConvertButton);
+                check(await Until(() => surface.Timeline.IsEnabled && surface.SubtitleButton.IsVisible &&
+                    surface.SubtitleText.Text == "第一句"), "Fallback playback preserves embedded text on FFV1");
+                Click(surface.ReturnButton);
+
+                surface.PlayLocal(new Uri(samples.mkv), "立即切换", "测试电脑");
+                surface.ShowRemote("另一部影片", "测试电脑", "电视", null);
+                await Task.Delay(400);
+                check(surface.MovieTitle.Text == "另一部影片" && surface.VideoHost.Children.Count == 0 &&
+                    !surface.SubtitleButton.IsVisible && !surface.SubtitlePanel.IsVisible && surface.Status.Text == "",
+                    "A replaced MKV cannot reopen the player, show captions or overwrite the new session");
+            }
+            finally
+            {
+                surface.Reset();
+                CompatibilityVideo.Remove(samples.mp4);
+                CompatibilityVideo.Remove(samples.mkv);
+                CompatibilityVideo.Remove(samples.fallback);
+            }
         }
         finally
         {

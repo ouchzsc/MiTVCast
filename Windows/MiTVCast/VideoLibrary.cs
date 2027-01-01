@@ -253,6 +253,13 @@ internal sealed class LibraryEntry
         var year = BareYear.Match(clean);
         return year.Success ? int.Parse(year.Value) : 0;
     }
+
+    internal static string WithoutTrailingYearTag(string title)
+    {
+        var tag = TaggedYear.Match(title);
+        return tag.Success && tag.Index + tag.Length == title.Length ? title.Substring(0, tag.Index).TrimEnd() : title;
+    }
+
     private readonly int episodeOrder = int.MaxValue;
     private readonly string? series;
     private string? label;
@@ -362,6 +369,9 @@ internal sealed class LibraryEntry
     {
         if (videos.Count == 0) return;
         Episodes = videos.Count(item => item.series != null);
+        // Use the collection's own year, including finales made up of specials rather than
+        // numbered episodes. Incidental years in individual episode titles do not count.
+        if (!IsRecordingFolder) releaseYear = FilmYear(Name);
         Cover = videos.Aggregate((a, b) => Compare(a, b) <= 0 ? a : b);
     }
 
@@ -379,6 +389,17 @@ internal sealed class LibraryEntry
             {
                 if (videos.Count == 1 && !videos[0].extra && videos[0].releaseYear == 0)
                     videos[0].releaseYear = FilmYear(Name);
+                // A dated sample promoted alongside its feature belongs in that year,
+                // behind the feature. A standalone trailer still stays at the end.
+                if (feature && videos.Any(x => x.extra))
+                {
+                    var years = new HashSet<int>(videos.Where(x => !x.extra).Select(x => x.releaseYear));
+                    foreach (var clip in videos.Where(x => x.extra))
+                    {
+                        int year = FilmYear(clip.Name);
+                        if (years.Contains(year)) clip.releaseYear = year;
+                    }
+                }
                 return videos;
             }
             if (feature && videos.Count == 1 && items.Count == 2)
@@ -389,6 +410,7 @@ internal sealed class LibraryEntry
                 {
                     extras.label = System.IO.Path.GetFileNameWithoutExtension(videos[0].Name) + " · 附片";
                     extras.SetCover(clips);
+                    extras.releaseYear = videos[0].releaseYear;
                     return items;
                 }
             }
@@ -407,7 +429,8 @@ internal sealed class LibraryEntry
         var identity = FormattableString.Invariant(
             $"MiTVCast-win-v1\0{file.Name.ToUpperInvariant()}\0{info.Identity}:{info.Length}:{info.Written.dwHighDateTime:X8}{info.Written.dwLowDateTime:X8}");
         using var sha = SHA256.Create();
-        return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", "").ToLowerInvariant();
+        var id = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", "").ToLowerInvariant();
+        return ResumeAliases.Resolve(id);
     }
 
     internal static LibraryEntry OpenRoot(DirectoryInfo folder)
@@ -512,7 +535,10 @@ internal sealed class LibraryEntry
     internal static int CompareFilms(LibraryEntry a, LibraryEntry b)
     {
         int year = b.releaseYear.CompareTo(a.releaseYear);
-        return year != 0 ? year : Compare(a, b);
+        if (year != 0) return year;
+        // A promoted extras directory uses the feature's date and follows the main titles.
+        int bonus = (a.label != null).CompareTo(b.label != null);
+        return bonus != 0 ? bonus : Compare(a, b);
     }
 
     internal static int Compare(LibraryEntry a, LibraryEntry b)

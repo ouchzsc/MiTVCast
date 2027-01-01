@@ -9,7 +9,7 @@ namespace MiTVCast;
 
 public partial class LibraryShelf : UserControl
 {
-    internal event Action? Back, Details, ChooseOutput, Manage, Retry, Classic, Help;
+    internal event Action? Back, Details, ChooseOutput, Manage, Retry, Classic, Help, ChooseFolder;
     internal event Action<string>? PickItem, PickComputer;
     internal event Action<int>? Page;
 
@@ -19,7 +19,7 @@ public partial class LibraryShelf : UserControl
     public static readonly DependencyProperty ColumnsProperty =
         DependencyProperty.Register(nameof(Columns), typeof(int), typeof(LibraryShelf), new PropertyMetadata(4));
     public int Columns { get => (int)GetValue(ColumnsProperty); private set => SetValue(ColumnsProperty, value); }
-    private bool manageNotice;
+    private bool chooseFolder;
 
     public LibraryShelf()
     {
@@ -51,6 +51,12 @@ public partial class LibraryShelf : UserControl
         BackButton.ToolTip = "返回" + backLabel;
         PlatformIcon.Data = IconFor(device);
         bool local = device.Kind == HomeDeviceKind.Local;
+        foreach (var button in new[] { MoreButton, CompactDetails })
+        {
+            string label = local ? "本机片库与设置" : "设备详情与权限";
+            button.ToolTip = label;
+            System.Windows.Automation.AutomationProperties.SetName(button, label);
+        }
         Platform.Text = local ? "Windows" : device.Caption;
         Status.Text = local ? "本机" : "在线";
         DeviceName.Text = device.Name;
@@ -59,7 +65,7 @@ public partial class LibraryShelf : UserControl
         MoreButton.Visibility = Show(!sources);
         ClassicButton.Visibility = Show(sources);
         OutputButton.Visibility = Visibility.Collapsed;
-        SectionTitle.Text = sources ? "在" + device.Name + "上看" : "共享视频";
+        SectionTitle.Text = sources ? "在" + device.Name + "上看" : local ? "本机片库" : "共享视频";
         SectionNote.Text = sources ? "选择提供视频的电脑" : "";
         Scroller.ScrollToTop();
     }
@@ -88,7 +94,7 @@ public partial class LibraryShelf : UserControl
         // Keep the featured item stable while images arrive. Use only a real playable item
         // or an explorable collection. Do not repeat it among the cards.
         var featured = offset != 0 ? null : episodeView ? tiles.FirstOrDefault(t => !t.Folder) :
-            tiles.FirstOrDefault(t => t.FeatureCandidate) ?? tiles.FirstOrDefault(t => !t.PlainFolder);
+            tiles.FirstOrDefault(t => t.FeatureCandidate || t.DatedCollection) ?? tiles.FirstOrDefault(t => !t.PlainFolder);
         Feature.DataContext = featured;
         Feature.Visibility = Show(featured != null);
         var rest = tiles.Where(tile => tile != featured).ToArray();
@@ -114,7 +120,7 @@ public partial class LibraryShelf : UserControl
 
     internal ImageSource? PreviewFor(string id) => visible.TryGetValue(id, out var item) ? item.Poster : null;
 
-    internal void ShowSources(HomeDevice tv, IReadOnlyList<HomeDevice> computers, bool localShared)
+    internal void ShowSources(HomeDevice tv, IReadOnlyList<HomeDevice> computers, bool hasLocalFolder)
     {
         Header(tv, "全部设备", true);
         var rows = computers.Where(d => d.Kind != HomeDeviceKind.TV)
@@ -122,7 +128,7 @@ public partial class LibraryShelf : UserControl
             {
                 Computer = d,
                 Icon = IconFor(d),
-                Note = d.Kind == HomeDeviceKind.Local ? "本机 · " + (localShared ? "浏览共享视频" : "暂未共享") :
+                Note = d.Kind == HomeDeviceKind.Local ? "本机 · " + (hasLocalFolder ? "浏览本机片库" : "选择视频文件夹") :
                     d.Caption.Contains(" · ") ? d.Caption : "浏览共享视频"
             }).ToArray();
         if (rows.Length == 0) { DisplayNotice("没有找到可提供视频的电脑。", false); return; }
@@ -130,19 +136,19 @@ public partial class LibraryShelf : UserControl
         Sources.Visibility = Visibility.Visible;
     }
 
-    internal void ShowMessage(HomeDevice source, string backLabel, string message, bool settings)
+    internal void ShowMessage(HomeDevice source, string backLabel, string message, bool folderPicker)
     {
         Header(source, backLabel, false);
-        DisplayNotice(message, settings, !settings && message.StartsWith("正在", StringComparison.Ordinal));
+        DisplayNotice(message, folderPicker, !folderPicker && message.StartsWith("正在", StringComparison.Ordinal));
     }
 
-    private void DisplayNotice(string message, bool settings, bool loading = false)
+    private void DisplayNotice(string message, bool folderPicker, bool loading = false)
     {
-        manageNotice = settings;
+        chooseFolder = folderPicker;
         NoticeText.Text = message;
         Notice.Visibility = Visibility.Visible;
         NoticeButton.Visibility = Show(!loading);
-        NoticeButton.Content = settings ? "管理共享" : "重新加载";
+        NoticeButton.Content = folderPicker ? "选择本机文件夹" : "重新加载";
         Busy.IsIndeterminate = loading;
         Busy.Visibility = Show(loading);
     }
@@ -174,6 +180,7 @@ public partial class LibraryShelf : UserControl
         public string Kind { get; private set; }
         // Follow the source's ordering even for a compact encode of the newest film.
         internal bool FeatureCandidate => !Folder && !LibraryEntry.IsExtraTitle(Title);
+        internal bool DatedCollection { get; }
         public string Time { get; private set; } = "";
         public ImageSource? Poster { get; private set; }
         public event PropertyChangedEventHandler? PropertyChanged;
@@ -184,6 +191,7 @@ public partial class LibraryShelf : UserControl
             Name = item.Name;
             Folder = item.Folder;
             Collection = item.Episodes != null && Folder;
+            DatedCollection = Collection && LibraryEntry.FilmYear(Name) > 0;
             if (Collection) Time = item.Episodes > 0 ? $"{item.Episodes} 集" : "合集";
             Action = !Folder ? "播放" : item.Episodes > 0 ? "选集" : "打开";
             Kind = Folder ? (item.Episodes > 0 ? "剧集" : "视频合集") : "视频";
@@ -199,6 +207,9 @@ public partial class LibraryShelf : UserControl
             @"|(?:第\s*(?<season>[0-9]{1,2})\s*季\s*)?第\s*(?<number>[0-9]{1,4})\s*集",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly char[] Separators = { ' ', '.', '-', '_', '·', '—' };
+        private static readonly Regex SeasonSuffix = new(
+            @"(?:第\s*[0-9零〇一二三四五六七八九十百两]{1,6}\s*季|最终季|最終季|S(?:eason)?[ ._-]*[0-9]{1,2})(?:[ ._-]*Part[ ._-]*[0-9]{1,2})?$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         internal static void CompactEpisodes(Tile[] tiles, string folder, bool paged)
         {
@@ -220,13 +231,19 @@ public partial class LibraryShelf : UserControl
 
             var shows = episodes.Where(e => e.Show.Length > 0).Select(e => e.Show).ToArray();
             bool common = shows.Length > 1 && shows.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1;
+            // A single episode has no neighbours to establish its series. Match the title
+            // against the folder without its optional season and premiere year suffixes.
+            string undated = LibraryEntry.WithoutTrailingYearTag(folder).TrimEnd(Separators);
+            string show = SeasonSuffix.Replace(undated, "").TrimEnd(Separators);
             var repeated = episodes.GroupBy(e => e.Number)
                 .Where(g => g.Where(e => e.Season.HasValue).Select(e => e.Season).Distinct().Count() > 1)
                 .Select(g => g.Key).ToArray();
             var labels = new List<(Tile Tile, string Label, string Caption)>();
             foreach (var e in episodes)
             {
-                if (e.Show.Length > 0 && !common && !e.Show.Equals(folder, StringComparison.OrdinalIgnoreCase)) continue;
+                if (e.Show.Length > 0 && !common && !e.Show.Equals(folder, StringComparison.OrdinalIgnoreCase) &&
+                    !e.Show.Equals(undated, StringComparison.OrdinalIgnoreCase) &&
+                    !e.Show.Equals(show, StringComparison.OrdinalIgnoreCase)) continue;
                 string season = e.Season.HasValue && (paged || repeated.Contains(e.Number)) ? $"第 {e.Season} 季 · " : "";
                 labels.Add((e.Tile, season + $"第 {e.Number} 集", e.Caption));
             }
@@ -272,7 +289,7 @@ public partial class LibraryShelf : UserControl
     private void ClassicClicked(object sender, RoutedEventArgs e) => Classic?.Invoke();
     private void NoticeClicked(object sender, RoutedEventArgs e)
     {
-        if (manageNotice) Manage?.Invoke();
+        if (chooseFolder) ChooseFolder?.Invoke();
         else Retry?.Invoke();
     }
     private void PreviousClicked(object sender, RoutedEventArgs e)

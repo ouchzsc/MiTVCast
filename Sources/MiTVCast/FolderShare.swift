@@ -20,6 +20,9 @@ final class FolderShare {
     @ObservationIgnored private var destination: Destination?
     @ObservationIgnored private var paused = false
     @ObservationIgnored private var current: VideoLibrary?
+    // Independent IDs and thumbnail grants keep browsing on this Mac from
+    // invalidating the page currently displayed on the TV (and vice versa).
+    private(set) var localLibrary: VideoLibrary?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var available: [Renderer] = []
@@ -94,6 +97,7 @@ final class FolderShare {
         online = false
         root = nil
         current = nil
+        localLibrary = nil
         destination = nil
         defaults.removeObject(forKey: Self.key)
         ip = ""
@@ -120,6 +124,10 @@ final class FolderShare {
 
     private func connect(_ library: VideoLibrary) {
         guard let destination else { return }
+        if current !== library {
+            let index = try? VideoLibrary(root: library.root)
+            localLibrary = index.flatMap { library.sameRoot(as: $0) ? $0 : nil }
+        }
         current = library
         root = library.root
         ip = destination.ip

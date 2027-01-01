@@ -17,9 +17,32 @@ internal sealed partial class DesktopLibrary : IDisposable
     private readonly SemaphoreSlim decoders = new(3);
     private readonly Dictionary<string, Session> readers = new();
     private Session? local;
+    // A folder opened on this computer is an in-memory UI selection only.
+    // ServeAsync and Reader always require the explicitly shared Local session.
+    private Session? personal;
+    private bool usingTvFolder;
+    private Session OnDevice => personal ?? Local;
+    internal string? BrowseRoot => personal?.Files.Root ?? Root;
     public string? Root => local?.Files.Root;
     internal bool HasReaders => readers.Values.Any(r => r.Streaming);
-    internal IDisposable PinLocal(string id) => Local.Files.Video(id).Pin();
+    internal IDisposable PinLocal(string id) => OnDevice.Files.Video(id).Pin();
+
+    internal void SelectLocalFolder(string? path)
+    {
+        var previous = personal;
+        personal = path == null ? null : new Session(new VideoLibrary(path));
+        usingTvFolder = false;
+        previous?.Close(window);
+    }
+
+    internal void UseLocalDefault(string? tvFolder)
+    {
+        // Discard a former TV fallback on a change, but keep a manually picked folder.
+        if (usingTvFolder && BrowseRoot != tvFolder) SelectLocalFolder(null);
+        if (BrowseRoot != null || tvFolder == null) return;
+        SelectLocalFolder(tvFolder);
+        usingTvFolder = true;
+    }
 
     public DesktopLibrary(MainWindow window, PeerHost peers, string? settingsFile = null)
     {
@@ -88,6 +111,7 @@ internal sealed partial class DesktopLibrary : IDisposable
 
     private void Reset()
     {
+        SelectLocalFolder(null);
         var old = local;
         local = null;
         var sessions = readers.Values.ToArray();
@@ -120,7 +144,7 @@ internal sealed partial class DesktopLibrary : IDisposable
 
     public async Task<LibraryPage> PageAsync(PeerDevice? peer, string folder, int offset)
     {
-        if (peer == null) return await Local.PageAsync(folder, offset);
+        if (peer == null) return await OnDevice.PageAsync(folder, offset);
         var request = FormattableString.Invariant($"list,{(folder == "" ? "-" : folder)},{offset}");
         return DesktopLibraryWire.ReadPage(await RequestBytesAsync(peer, request), folder, offset);
     }
@@ -129,7 +153,7 @@ internal sealed partial class DesktopLibrary : IDisposable
         CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (peer == null) return await PreviewLocalAsync(Local, id, token);
+        if (peer == null) return await PreviewLocalAsync(OnDevice, id, token);
         await previews.WaitAsync(token);
         try
         {
@@ -150,7 +174,7 @@ internal sealed partial class DesktopLibrary : IDisposable
         await previews.WaitAsync(token);
         try
         {
-            var bytes = peer == null ? await BackdropLocalAsync(Local, id, token) :
+            var bytes = peer == null ? await BackdropLocalAsync(OnDevice, id, token) :
                 await RequestBytesAsync(peer, "backdrop," + id, token);
             var bitmap = await Task.Run(() => ThumbnailImage.Decode(bytes, ThumbnailProfile.Backdrop), token);
             token.ThrowIfCancellationRequested();
@@ -204,7 +228,7 @@ internal sealed partial class DesktopLibrary : IDisposable
 
     public async Task<Uri> PlayURLAsync(PeerDevice? peer, string id)
     {
-        if (peer == null) return new Uri(Local.Files.Video(id).Path);
+        if (peer == null) return new Uri(OnDevice.Files.Video(id).Path);
         var address = peer.Address ?? throw Offline();
         string offer = await peers.LibraryRequestAsync(peer, "open," + id);
         RequirePeer(peer, address);
@@ -220,7 +244,7 @@ internal sealed partial class DesktopLibrary : IDisposable
 
     public async Task<LibraryPlayback> CastAsync(PeerDevice? peer, string id, Renderer tv)
     {
-        if (peer == null) return await Local.CastAsync(window, id, tv.IP, tv);
+        if (peer == null) return await OnDevice.CastAsync(window, id, tv.IP, tv);
         return LibraryPlayback.Parse(await peers.LibraryRequestAsync(peer, "cast," + id + "," + tv.IP));
     }
 
@@ -228,7 +252,7 @@ internal sealed partial class DesktopLibrary : IDisposable
     {
         if (action is not ("state" or "pause" or "resume" or "stop" or "seek") ||
             action == "seek" && seconds is < 0 or > 8640000) throw new IOException("无效的播放操作。");
-        if (peer == null) return await Local.ControlAsync(window, id, action, seconds);
+        if (peer == null) return await OnDevice.ControlAsync(window, id, action, seconds);
         string request = action + "," + id + (action == "seek" ? "," + seconds.ToString(CultureInfo.InvariantCulture) : "");
         return LibraryPlayback.Parse(await peers.LibraryRequestAsync(peer, request));
     }

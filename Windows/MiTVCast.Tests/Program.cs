@@ -93,6 +93,7 @@ internal static class Program
         await LibraryBlobTests.RunAsync(Check);
         PeerReleaseTests.Run();
         VideoLibraryTests.Run(folder, Check);
+        EmbeddedSubtitleTests.Run(folder, Check);
         using var receiver = new Receiver();
         var loopback = IPAddress.Loopback;
         var addresses = new[] { (IPAddress.Parse("127.0.0.2"), IPAddress.Parse("255.0.0.0")) };
@@ -123,6 +124,12 @@ internal static class Program
         DevicePanelTests.Run(Check);
         HomeDeviceTests.Run(Check);
         CatalogTests.Run(folder, Check);
+        YearOrderTests.Run(folder, Check);
+        await OnlineFeedTests.RunAsync(Check);
+        OnlineImportTests.Run(folder, Check);
+        await OnlineAvailabilityTests.RunAsync(Check);
+        OnlinePlayerTests.Run(Check);
+        await OnlineShelfTests.RunAsync(folder, Check);
         await CollectionWireTests.RunAsync(folder, Check);
         DeviceSettingsTests.Run(folder, Check);
         LibraryShelfTests.Run(folder, Check);

@@ -2,11 +2,21 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// A source produces one raw transport stream per GET, on the caller's worker.
+public enum LiveStreamFormat: String, Sendable {
+    case mpegTS = "ts"
+    case matroska = "mkv"
+}
+
+/// A source produces one live stream per GET, on the caller's worker.
 /// Return once write reports false. stop() must cancel current and future streams.
 public protocol LiveStreamSource: Sendable {
+    var format: LiveStreamFormat { get }
     func stream(write: @escaping @Sendable (Data) -> Bool) throws
     func stop()
+}
+
+public extension LiveStreamSource {
+    var format: LiveStreamFormat { .mpegTS }
 }
 
 /// A single cast exposes one open file to one renderer. Each start rotates the URL.
@@ -33,7 +43,11 @@ public final class VideoServer: @unchecked Sendable {
     }
 
     public static func mimeType(for file: URL) -> String {
-        mimeTypes[file.pathExtension.lowercased()] ?? "application/octet-stream"
+        mimeType(forExtension: file.pathExtension.lowercased())
+    }
+
+    fileprivate static func mimeType(forExtension suffix: String) -> String {
+        mimeTypes[suffix] ?? "application/octet-stream"
     }
 
     /// Same identity after a rename, across folder and direct casts, and for
@@ -206,9 +220,9 @@ private struct Movie: Sendable {
         if let selection, !selection.matches(file, info) { throw LibraryError.changed }
         guard info.st_size > 0 else { throw ServerError.empty }
         size = info.st_size
-        mimeType = source == nil ? VideoServer.mimeType(for: file) : "video/mp2t"
-        let suffix = file.pathExtension.lowercased()
-        let ext = source != nil ? "ts" : (mimeType == "application/octet-stream" && suffix != "zip" ? "bin" : suffix)
+        let suffix = source?.format.rawValue ?? file.pathExtension.lowercased()
+        mimeType = VideoServer.mimeType(forExtension: suffix)
+        let ext = mimeType == "application/octet-stream" && suffix != "zip" ? "bin" : suffix
         path = "/\(UUID().uuidString)/video.\(ext)"
     }
 
@@ -232,7 +246,7 @@ private struct Movie: Sendable {
                   pinned.st_dev == current.st_dev, pinned.st_ino == current.st_ino else {
                 return reject("410 Gone")
             }
-            // Live TS has no known length or byte offsets. Ignore Range probes and delimit by EOF.
+            // Live streams have no known length or byte offsets. Ignore Range probes and delimit by EOF.
             let headers = "HTTP/1.1 200 OK\r\nContent-Type: \(mimeType)\r\n" +
                 "Accept-Ranges: none\r\ntransferMode.dlna.org: Streaming\r\n" +
                 "contentFeatures.dlna.org: \(VideoServer.streamFeatures)\r\nConnection: close\r\n\r\n"

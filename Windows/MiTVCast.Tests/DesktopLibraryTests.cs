@@ -90,7 +90,20 @@ internal static class DesktopLibraryTests
                     "a television-only share does not expose desktop files");
                 check(await DeniedAsync(() => reader.PageAsync(source, "", 0)),
                     "signed control permission alone cannot open the TV-only library");
+                string personal = Path.Combine(sandbox, "仅本机");
+                Directory.CreateDirectory(personal);
+                string privateFile = Path.Combine(personal, "仅本机播放.mp4");
+                File.Copy(movie, privateFile);
+                service.SelectLocalFolder(personal);
+                string privateId = (await service.PageAsync(null, "", 0)).Items.Single().Id;
+                using (service.PinLocal(privateId))
+                    check((await service.PlayURLAsync(null, privateId)).LocalPath == privateFile &&
+                        service.BrowseRoot == personal && service.Root == null && !File.Exists(settings) &&
+                        window.Sharing.Root == television && await DeniedAsync(() => reader.PageAsync(source, "", 0)),
+                        "a private local folder plays without creating a share or changing the TV folder");
                 service.Share(shared);
+                check(service.BrowseRoot == shared && await DeniedAsync(() => service.PlayURLAsync(null, privateId)),
+                    "a new configured library retires the previous private selection");
                 var page = await service.PageAsync(null, "", 0);
                 var video = page.Items.Single(i => !i.Folder);
                 id = video.Id;
@@ -117,6 +130,16 @@ internal static class DesktopLibraryTests
                     "playback state and missing JPEG interoperate with Mac");
                 var remote = await reader.PageAsync(source, "", 0);
                 var remoteId = remote.Items.Single(i => !i.Folder).Id;
+                service.SelectLocalFolder(personal);
+                string freshPrivateId = (await service.PageAsync(null, "", 0)).Items.Single().Id;
+                check(service.Root == shared && window.Sharing.Root == television &&
+                    (await reader.PageAsync(source, "", 0)).Items.Single(i => !i.Folder).Id == remoteId &&
+                    await DeniedAsync(() => reader.PlayURLAsync(source, freshPrivateId)),
+                    "a different local folder never replaces the shared library or exposes private IDs");
+                service.SelectLocalFolder(null);
+                check((await service.PlayURLAsync(null, id)).LocalPath == movie &&
+                    await DeniedAsync(() => service.PlayURLAsync(null, freshPrivateId)),
+                    "returning to the shared library retires the temporary local folder");
                 check(remoteId != id && await DeniedAsync(() => reader.PlayURLAsync(source, id)) &&
                     (await reader.PageAsync(source, remote.Items.Single(i => i.Folder).Id, 0)).Total == 0,
                     "signed browser isolates item IDs and navigates a subdirectory");

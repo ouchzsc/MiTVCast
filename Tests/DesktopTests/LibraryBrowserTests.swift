@@ -143,6 +143,43 @@ struct LibraryBrowserTests {
         #expect(browser.loaded == nil && browser.page == nil && browser.previews.isEmpty)
     }
 
+    @Test func localFolderPlaysWithoutSharingOrDiscoveryAndCanBeReselected() async throws {
+        let files = FileManager.default, key = UUID().uuidString
+        let root = files.temporaryDirectory.appendingPathComponent(key, isDirectory: true)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let defaults = try #require(UserDefaults(suiteName: key))
+        defer { defaults.removePersistentDomain(forName: key) }
+        let link = PeerControl(file: root.appendingPathComponent("peer.json"), name: "Test")
+        let device = try #require(HomeDevice.list(localName: link.name, peers: [], televisions: []).first)
+        let source = try LibrarySource(device, peers: [])
+        let library = DesktopLibrary(defaults: defaults, link: link)
+        #expect(!link.enabled && library.localRoot == nil)
+        let folder = root.appending(path: "Movies")
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data([1, 2, 3]).write(to: folder.appending(path: "Test.mp4"))
+        try library.selectLocalFolder(folder)
+        #expect(throws: LibraryError.self) { try library.selectLocalFolder(root.appending(path: "Missing")) }
+        #expect(library.hasLocalSelection && library.root == nil)
+        let page = try await library.page(source.peer, folder: "", offset: 0)
+        let movie = try #require(page.items.first)
+        let viewing = LibraryViewing()
+        await viewing.play(MovieChoice(source: source, item: movie, preview: nil), on: library)
+        #expect(viewing.local?.url == library.localRoot?.appending(path: "Test.mp4"))
+        #expect(viewing.local?.url.isFileURL == true && viewing.television == nil)
+        #expect(!link.enabled && defaults.data(forKey: "MiTVCast.desktopLibrary.v1") == nil)
+        #expect(defaults.data(forKey: "MiTVCast.videoLibrary") == nil)
+        viewing.close(library)
+
+        // An unrelated folder created at the previous path is not the user's selection.
+        try files.removeItem(at: folder)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        let restored = DesktopLibrary(defaults: defaults, link: link)
+        #expect(restored.localRoot == nil)
+        try restored.selectLocalFolder(folder)
+        #expect(try await restored.page(nil, folder: "", offset: 0).items.isEmpty)
+    }
+
     @Test func isolatedShareResolvesCoverAndRevokesPlaybackWhenStopped() async throws {
         let files = FileManager.default, key = UUID().uuidString
         let root = files.temporaryDirectory.appendingPathComponent(key, isDirectory: true)

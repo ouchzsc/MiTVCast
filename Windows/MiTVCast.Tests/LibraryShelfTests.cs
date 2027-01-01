@@ -22,10 +22,10 @@ internal static class LibraryShelfTests
         var peer = new PeerDevice(new string('a', 32), "随身 MacBook") { Address = IPAddress.Loopback, Platform = "Mac" };
         var tv = new Renderer("客厅电视", "MiTVCast", "MiTVCast TV", IPAddress.Loopback,
             new Uri("ws://127.0.0.2:18765/player"), "MiTVCast/1");
-        var devices = HomeDevice.Build(new[] { peer }, new[] { tv }, "书房电脑");
+        var devices = HomeDevice.Build(new[] { peer }, "书房电脑");
         var mac = devices.Single(d => d.Kind == HomeDeviceKind.Peer);
         var local = devices.Single(d => d.Kind == HomeDeviceKind.Local);
-        var screen = devices.Single(d => d.Kind == HomeDeviceKind.TV);
+        var screen = HomeDevice.Outputs(new[] { tv }).Single();
         var shelf = new LibraryShelf();
         var window = new Window
         {
@@ -36,6 +36,7 @@ internal static class LibraryShelfTests
         var calls = new List<string>();
         shelf.Back += () => calls.Add("back");
         shelf.Manage += () => calls.Add("settings");
+        shelf.ChooseFolder += () => calls.Add("folder");
         shelf.Help += () => calls.Add("help");
         shelf.Details += () => calls.Add("details");
         shelf.Classic += () => calls.Add("classic");
@@ -135,6 +136,11 @@ internal static class LibraryShelfTests
             check(shelf.FeaturedId == "latest" && shelf.Movies.Items.Count == 3 &&
                 HasText(shelf.Feature, "新片 (2026)") && HasText(shelf.Movies, "旧片 (2019)"),
                 "the first source movie leads even when smaller than a later release file");
+            var premiere = new LibraryItem("premiere", "山海之间 第二季（2027）", true, 0, 10);
+            Show(new LibraryPage("", 0, 2, new[] { premiere, byYear[0] }));
+            check(shelf.FeaturedId == premiere.Id && HasText(shelf.HeroButton, "选集") &&
+                HasText(shelf.Feature, premiere.Name) && HasText(shelf.Movies, "新片 (2026)"),
+                "a leading dated season keeps its place ahead of a film and opens the episode list");
             var withTrailer = new[] { new LibraryItem("ad", "新片 (2026) 预告片.mp4", false, 1L << 30), byYear[0] };
             Show(new LibraryPage("", 0, withTrailer.Length, withTrailer));
             check(shelf.FeaturedId == "latest", "a trailer cannot displace the first film on the shelf");
@@ -201,6 +207,16 @@ internal static class LibraryShelfTests
                 AutomationProperties.GetName(shelf.HeroButton) == episodes[0].Name && Equals(episodeButton.ToolTip, episodes[1].Name),
                 "compact labels keep original file names, tooltips and playback IDs");
             var secondSeason = new LibraryItem("next", "山海之间 S02E01 - 归途.mp4", false, 300);
+            foreach (string label in new[] { "山海之间 第二季（2026）", "山海之间 第二季 (2026)",
+                "山海之间 最终季 Part 2（2026）", "山海之间 (2026)" })
+            {
+                Show(new LibraryPage("show", 0, 1, new[] { secondSeason }), label, true);
+                check(HasText(shelf.Feature, "第 1 集") && shelf.SectionTitle.Text == label &&
+                    AutomationProperties.GetName(shelf.HeroButton) == secondSeason.Name,
+                    "a lone episode in a dated season keeps the compact label and original file name: " + label);
+            }
+            Show(new LibraryPage("show", 0, 1, new[] { secondSeason }), "山海之间特别篇 第二季（2026）", true);
+            check(HasText(shelf.Feature, "山海之间 S02E01 - 归途"), "partial title matches cannot hide an unrelated episode name");
             Show(new LibraryPage("show", 0, 2, new[] { episodes[0], secondSeason }), "山海之间", true);
             check(HasText(shelf.Feature, "第 1 季 · 第 1 集") && HasText(shelf.Movies, "第 2 季 · 第 1 集"),
                 "season numbers distinguish matching episodes without relying on captions");
@@ -248,7 +264,7 @@ internal static class LibraryShelfTests
             var second = Find(shelf.Sources, mac.Name);
             check(shelf.Sources.Items.Count == 2 && shelf.SectionTitle.Text == "在客厅电视上看" &&
                 first.TranslatePoint(new Point(), shelf).X < second.TranslatePoint(new Point(), shelf).X &&
-                HasText(first, "本机 · 浏览共享视频") && HasText(second, "浏览共享视频") &&
+                HasText(first, "本机 · 浏览本机片库") && HasText(second, "浏览共享视频") &&
                 shelf.ClassicButton.IsVisible && !shelf.Movies.IsVisible && !shelf.OutputButton.IsVisible && !shelf.MoreButton.IsVisible,
                 "TV source picker shows the local computer first and keeps classic file casting accessible");
             Capture("library-sources.png");
@@ -258,15 +274,15 @@ internal static class LibraryShelfTests
             check(calls.SequenceEqual(new[] { local.Key, mac.Key, "classic" }), "source picker routes device keys and classic casting");
             shelf.ShowSources(screen, new[] { local, mac }, false);
             Layout();
-            check(HasText(Find(shelf.Sources, local.Name), "本机 · 暂未共享"), "disabled sharing is visible in the TV picker");
+            check(HasText(Find(shelf.Sources, local.Name), "本机 · 选择视频文件夹"), "local videos do not require network sharing");
 
-            shelf.ShowMessage(local, screen.Name, "这台电脑还没有共享视频。", true);
+            shelf.ShowMessage(local, screen.Name, "请选择本机文件夹。", true);
             Layout();
             check(shelf.NoticeButton.IsVisible && shelf.Route.Text == screen.Name && !shelf.Sources.IsVisible &&
-                Equals(shelf.NoticeButton.Content, "管理共享"), "unshared local library offers settings with a route back to the TV");
+                Equals(shelf.NoticeButton.Content, "选择本机文件夹"), "empty local library offers a folder picker with a route back to the TV");
             Capture("library-empty.png");
             Click(shelf.NoticeButton);
-            check(calls.Last() == "settings", "empty-state link opens sharing settings");
+            check(calls.Last() == "folder", "opening a local folder does not require opening sharing settings");
             shelf.ShowMessage(mac, "全部设备", "正在读取共享视频…", false);
             Layout();
             check(shelf.Busy.IsIndeterminate && shelf.Busy.IsVisible && !shelf.NoticeButton.IsVisible,

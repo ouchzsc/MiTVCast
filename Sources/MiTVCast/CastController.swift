@@ -45,7 +45,7 @@ final class CastController {
     init(defaults: UserDefaults = .standard) {
         sharing = FolderShare(defaults: defaults)
         computers = ComputerControl(defaults: defaults)
-        library = DesktopLibrary(defaults: defaults, link: computers.link)
+        library = DesktopLibrary(defaults: defaults, link: computers.link, television: sharing)
         library.owner = self
         sharing.owner = self
         computers.owner = self
@@ -191,9 +191,12 @@ final class CastController {
             guard !Task.isCancelled, let self else { return }
             self.audio = info
             self.compatibleAudio = self.canEncode && info?.recommended == true
-            self.checkingAudio = false
+            if !self.compatibleAudio { self.checkingAudio = false }
+            // Negotiate live seeking on the very first load, after the
+            // original duration is known even when a TV chose the movie.
             let seconds = (try? await asset.load(.duration))?.seconds ?? 0
             guard !Task.isCancelled else { return }
+            self.checkingAudio = false
             if seconds.isFinite, seconds > 0, seconds < 1e8 {
                 let total = Int(seconds.rounded(.up))
                 self.originalDuration = total
@@ -314,7 +317,19 @@ final class CastController {
         do {
             if tv.isReceiver, client == nil {
                 let id = try VideoServer.mediaID(for: file, selection: librarySelection)
-                client = ReceiverClient(tv, mediaID: id)
+                let receiver = ReceiverClient(tv, mediaID: id)
+                receiver.onLiveSeek = { [weak self, weak receiver] seconds in
+                    guard let self, let receiver, self.client === receiver else { return }
+                    let current = self.revision
+                    Task { @MainActor [weak self, weak receiver] in
+                        guard let self, let receiver, self.client === receiver, self.revision == current,
+                              self.active, !self.busy, self.compatibleAudio, self.liveSource != nil,
+                              self.movie != nil, (0..<self.duration).contains(seconds),
+                              let state = try? receiver.snapshot(), state.state != "STOPPED" else { return }
+                        await self.perform(.seek(seconds))
+                    }
+                }
+                client = receiver
             }
             var offset = seek ?? 0
             if compatibleAudio, let client {
@@ -328,7 +343,16 @@ final class CastController {
             let candidate = VideoServer()
             let title = file.deletingPathExtension().lastPathComponent
             if compatibleAudio {
-                let stream = try AACStream(file: file, offset: offset, selection: librarySelection)
+                let subtitle: Int?
+                if client?.supportsSubtitleMKV == true {
+                    let tracks = await SubtitleTrack.inspect(file, selection: librarySelection)
+                    guard revision == token, !Task.isCancelled else { throw CancellationError() }
+                    subtitle = SubtitleTrack.preferred(in: tracks)?.id
+                } else {
+                    subtitle = nil
+                }
+                let stream = try AACStream(file: file, offset: offset, selection: librarySelection,
+                                           subtitleIndex: subtitle)
                 liveSource = stream
                 url = try await candidate.startStream(file: file, localIP: tv.localIP, tvIP: tv.ip,
                                                    source: stream, selection: librarySelection)
@@ -435,7 +459,7 @@ final class CastController {
                 guard token == revision else { return }
                 paused.toggle()
             case .seek(let second):
-                // A live TS has no byte range index. Give the TV a new URL for the requested time.
+                // A live stream has no byte range index. Give the TV a new URL for the requested time.
                 if compatibleAudio, let movie {
                     await begin(movie, on: tv, at: min(second, max(0, duration - 1)))
                     return

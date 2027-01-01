@@ -237,7 +237,7 @@ internal static class SharingTests
 
             window.Close();
             window = Window();
-            var restored = tv.AcceptAsync(tv.MultiGreeting);
+            var restored = tv.AcceptAsync(tv.SeekGreeting(1));
             window.Show();
             using var second = await restored;
             check(await DeviceIdAsync(second, "电视共享") == deviceId, "verified share restores computer identity across app restarts");
@@ -251,7 +251,7 @@ internal static class SharingTests
             }
             string requestId = Guid.NewGuid().ToString("D");
             await second.SendAsync(new { op = "select", id = nextItem, requestId });
-            using var secondPlayer = await tv.AcceptAsync(tv.MultiGreeting);
+            using var secondPlayer = await tv.AcceptAsync(tv.SeekGreeting(1));
             if (audio)
             {
                 var query = new TVMessage(await secondPlayer.ReadAsync());
@@ -262,6 +262,22 @@ internal static class SharingTests
             check(selected.Operation == "load" && selected.Text("requestId") == requestId && selected.Text("mediaId") == mediaId,
                 "selection UUID crosses from library to initial player load");
             await WaitAsync(() => window.EndSharing.IsEnabled);
+            check(selected.Number("liveSeek") == (audio ? 1 : (int?)null), "only live selections offer TV-controlled seeking");
+            if (audio)
+            {
+                var seek = new { op = "liveSeek", url = selected.Text("url"), seconds = 13 };
+                await second.SendAsync(seek);
+                check(new TVMessage(await second.ReadAsync()).Operation == "libraryError",
+                    "the catalog socket cannot restart the player even with its exact URL");
+                await secondPlayer.SynchronizeAsync();
+                await secondPlayer.SendAsync(seek);
+                var rotated = new TVMessage(await secondPlayer.ReadAsync());
+                check(rotated.Operation == "load" && rotated.Number("liveSeek") == 1 && rotated.Number("offset") == 13 &&
+                    rotated.Number("duration") == selected.Number("duration") - 13 && rotated.Text("url") != seek.url &&
+                    rotated.Text("url")?.EndsWith("/video.ts") == true && rotated.Text("mediaId") == mediaId &&
+                    rotated.Text("requestId") == null, "the live player restarts without repeating a library selection");
+                await WaitAsync(() => window.EndSharing.IsEnabled);
+            }
             Click(window.EndSharing);
             check(new TVMessage(await secondPlayer.ReadAsync()).Operation == "stop", "stopping sharing stops directory playback");
             await WaitAsync(() => window.Sharing.Root == null && window.FileTitle.Text == "局域网直传");

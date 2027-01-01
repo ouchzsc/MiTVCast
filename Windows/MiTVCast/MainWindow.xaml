@@ -99,14 +99,14 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Grid Width="284" Height="260" Background="Transparent">
+                        <Grid Height="242" Background="Transparent">
                             <Border x:Name="FocusRing" Margin="4" BorderBrush="Transparent" BorderThickness="2" CornerRadius="12"/>
-                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,8,0,0">
-                                <Image x:Name="Artwork" Source="{Binding Art}" Width="256" Height="160"
+                            <StackPanel VerticalAlignment="Center" Margin="10,0">
+                                <Image x:Name="Artwork" Source="{Binding Art}" MaxWidth="232" MaxHeight="145" Stretch="Uniform"
                                        RenderOptions.BitmapScalingMode="HighQuality" RenderTransformOrigin="0.5,0.5"/>
-                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="19" Margin="0,21,0,4"
-                                           TextAlignment="Center" MaxWidth="250" TextTrimming="CharacterEllipsis"/>
-                                <TextBlock Text="{Binding Caption}" Foreground="#A3A3AC" FontSize="14" TextAlignment="Center"/>
+                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="17" Margin="0,16,0,4"
+                                           TextAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Caption}" Foreground="#A3A3AC" FontSize="14" TextAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 <Border x:Name="Line" Width="27" Height="3" Margin="0,10,0,0" CornerRadius="1.5" Background="#F11B30" Opacity="0"/>
                             </StackPanel>
                         </Grid>
@@ -186,20 +186,13 @@
                     </ItemsControl>
                 </StackPanel>
             </ScrollViewer>
-            <StackPanel Grid.Row="1" x:Name="FirstSearch" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center">
-                <TextBlock Text="选择设备" FontSize="31" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,16"/>
-                <TextBlock Text="正在查找设备…" FontSize="15" Foreground="{StaticResource Muted}" HorizontalAlignment="Center"/>
-            </StackPanel>
-            <StackPanel x:Name="SingleDevice" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center">
-                <Image Width="248" Height="155" Source="/MiTVCast;component/DeviceArt/win.png" RenderOptions.BitmapScalingMode="HighQuality"/>
-                <TextBlock x:Name="SingleTitle" FontWeight="SemiBold" FontSize="25" Margin="0,18,0,8" TextAlignment="Center"/>
-                <TextBlock x:Name="SingleHint" Foreground="{StaticResource Muted}" FontSize="15" TextAlignment="Center"/>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0">
-                    <Button Content="查看帮助" Click="FindDevices" Margin="0,0,12,0"/>
-                    <Button x:Name="SingleRetry" Style="{StaticResource PrimaryAction}" Click="SingleClicked"/>
-                </StackPanel>
-            </StackPanel>
             <StackPanel Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center">
+                <TextBlock x:Name="FirstSearch" Visibility="Collapsed" Text="正在查找设备…" Foreground="{StaticResource Muted}" HorizontalAlignment="Center"/>
+                <StackPanel x:Name="SingleDevice" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center">
+                    <TextBlock x:Name="SingleTitle" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,9,0"/>
+                    <Button Content="查看帮助" Style="{StaticResource IconButton}" Click="FindDevices" Margin="0,0,12,0"/>
+                    <Button x:Name="SingleRetry" Click="SingleClicked"/>
+                </StackPanel>
                 <TextBlock x:Name="HomeNotice" Visibility="Collapsed" TextAlignment="Center" Foreground="#FFB5A7" FontSize="13"
                            TextTrimming="CharacterEllipsis" MaxWidth="720" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                 <Button x:Name="FindButton" Style="{StaticResource IconButton}" Click="FindDevices" HorizontalAlignment="Center" AutomationProperties.Name="找不到设备？">
@@ -210,6 +203,7 @@
                 </Button>
             </StackPanel>
         </Grid>
+        <local:OnlineShelf x:Name="Channels" Visibility="Collapsed"/>
         <local:LibraryShelf x:Name="Shelf" Visibility="Collapsed"/>
         <local:PlaybackSurface x:Name="Viewer" Visibility="Collapsed"/>
     <Grid x:Name="CastPage" Visibility="Collapsed" Margin="26,14,26,24">

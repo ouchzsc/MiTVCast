@@ -100,7 +100,7 @@ extension DeviceIdentity where Actions == EmptyView {
 struct SourcePicker: View {
     let television: HomeDevice
     let sources: [HomeDevice]
-    let shared: Bool
+    let localAvailable: Bool
     let choose: (HomeDevice) -> Void
     let manual: () -> Void
     @State private var singleColumn = false
@@ -139,7 +139,7 @@ struct SourcePicker: View {
     private func card(_ source: HomeDevice) -> some View {
         let local = source.id == "local"
         let duplicate = sources.contains { $0.id != source.id && $0.name == source.name }
-        let detail = local ? (shared ? "本机 · 浏览共享视频" : "本机 · 暂未共享") :
+        let detail = local ? (localAvailable ? "本机 · 浏览片库" : "本机 · 选择文件夹") :
             (duplicate ? source.subtitle : "浏览共享视频")
         return HStack(spacing: 15) {
             Image(systemName: source.kind == .windows ? "display" : source.kind.symbol)

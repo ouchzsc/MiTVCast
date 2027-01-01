@@ -88,7 +88,10 @@ struct LibraryGalleryTests {
         let items = (1...10).map { n in
             Item(id: "e\(n)", name: String(format: "山路：归程 S02E%02d - %@.mkv", n, n == 3 ? "123" : "雨夜"), folder: false, size: 9)
         }
+        let dated = Item(id: "s2", name: show.name + "（2026）", folder: true, size: 0, episodes: 10)
         let page = gallery(items, in: show)
+        let yearPage = gallery(items, in: dated)
+        #expect(yearPage.tiles.map { yearPage.title(for: $0) } == (1...10).map { "第 \($0) 集" })
         #expect(page.tiles == items)
         #expect(page.tiles.map { page.title(for: $0) } == (1...10).map { "第 \($0) 集" })
     }

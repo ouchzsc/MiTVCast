@@ -45,35 +45,57 @@ internal static class DeviceHomeTests
             window.Width += 936 - visual.ActualWidth;
             window.Height += 594 - visual.ActualHeight;
             Layout();
-            check(AtHome() && window.SingleDevice.IsVisible && !window.DeviceScroll.IsVisible &&
-                !window.FindButton.IsVisible && window.SingleTitle.Text == "只发现了这台设备" &&
-                window.SingleRetry.IsEnabled && Descendants<Image>(window.SingleDevice).Any(LoadedImage) &&
-                window.DeviceList.Items.OfType<HomeDevice>().Single() is { Kind: HomeDeviceKind.Local, Name: local },
-                "WPF shows the single-computer discovery state with a working retry and only the local device");
+            check(AtHome() && window.SingleDevice.IsVisible && window.DeviceScroll.IsVisible &&
+                !window.FindButton.IsVisible && window.SingleTitle.Text == "未发现其他电脑" &&
+                window.SingleRetry.IsEnabled && window.DeviceList.Items.OfType<HomeDevice>()
+                    .Select(d => d.Key).SequenceEqual(new[] { "local", "live", "vod" }) &&
+                window.DeviceList.Items.OfType<HomeDevice>().First() is { Kind: HomeDeviceKind.Local, Name: local },
+                "WPF keeps local and online choices available when discovery finds no other device");
             check(window.HomeMark.IsVisible && LoadedImage(window.HomeMark), "WPF loads the embedded home mark");
+            Click(Cards()[0]);
+            check(shelf.IsVisible && shelf.SectionTitle.Text == "本机片库" && shelf.DeviceName.Text == local &&
+                !settings.IsVisible && Equals(shelf.NoticeButton.Content, "选择本机文件夹"),
+                "the only computer opens its library without requiring another device or sharing");
+            Click(shelf.BackButton);
+            check(AtHome() && Cards()[0].IsVisible, "Back from the local shelf restores the local card");
             Click(Descendants<Button>(window.HomePage).Single(b => AutomationProperties.GetName(b) == "本机设置"));
             check(settings.IsVisible && settings.Page.IsVisible && !settings.Shade.IsVisible && !window.PageStack.IsEnabled &&
                 settings.Folders.IsVisible && settings.Desktop.IsVisible && settings.Lan.IsVisible,
                 "home gear opens local sharing, desktop and LAN settings over the disabled home page");
+            Click(settings.Folders);
+            check(settings.Shade.IsVisible && settings.Options.Children.OfType<Button>()
+                .Any(b => b.IsVisible && b.IsEnabled && Equals(b.Content, "设置电视共享")),
+                "folder settings retain TV sharing without a home TV card");
+            Click(settings.ClosePopup);
             Click(settings.ReturnHome);
             check(AtHome() && window.PageStack.IsEnabled, "settings return restores the device page");
             Click(Descendants<Button>(window.SingleDevice).Single(b => Equals(b.Content, "查看帮助")));
             check(window.DialogShade.IsVisible && window.DialogTitle.Text == "找不到设备？" && !window.PageStack.IsEnabled &&
+                window.DialogCopy.Text.Contains("在这台电脑上播放") &&
                 window.DialogOptions.Children.OfType<Button>().Any(b => b.IsEnabled && AutomationProperties.GetName(b) == "输入电视地址"),
                 "single-device help offers manual TV entry and prevents actions behind the overlay");
             Click(window.Dismiss);
             check(AtHome() && window.SingleDevice.IsVisible && window.PageStack.IsEnabled, "dismissing help keeps the single-device page");
 
+            var initial = Cards();
             found = new[] { tv };
             Click(window.SingleRetry);
+            check(window.TVs.Items.Count == 1 && window.TVs.Items[0] is Renderer receiver && receiver.IP == tv.IP &&
+                window.SingleDevice.IsVisible && window.SingleTitle.Text == "未发现其他电脑" &&
+                Cards().SequenceEqual(initial) && Cards().Length == 3,
+                "TV discovery preserves local, live and VOD cards and reports only the absence of peer computers");
             window.RenderDevices(new[] { mac }, local);
             Layout();
             var cards = Cards();
             var devices = cards.Select(card => (HomeDevice)card.DataContext).ToArray();
             check(!window.SingleDevice.IsVisible && window.DeviceScroll.IsVisible && window.FindButton.IsVisible &&
-                devices.Select(d => d.Kind).SequenceEqual(new[] { HomeDeviceKind.Peer, HomeDeviceKind.TV, HomeDeviceKind.Local }) &&
-                devices[0].Id == mac.Id && devices[1].Id == tv.IP && devices[2].Name == local,
-                "WPF presents the Mac, TV and local Windows computer in order");
+                devices.Select(d => d.Kind).SequenceEqual(new[] { HomeDeviceKind.Peer, HomeDeviceKind.Local,
+                    HomeDeviceKind.Live, HomeDeviceKind.Vod }) &&
+                devices[0].Id == mac.Id && devices[1].Name == local,
+                "WPF shows only computers, live TV and online video while a TV is online");
+            check(cards.All(b => b.ActualWidth == cards[0].ActualWidth && b.ActualHeight == cards[0].ActualHeight &&
+                b.TranslatePoint(new Point(), window).Y == cards[0].TranslatePoint(new Point(), window).Y),
+                "all four equal cards fit on a single row");
             check(cards.All(card => card.IsVisible && Descendants<Image>(card).Any(LoadedImage)) &&
                 cards.All(card => Descendants<TextBlock>(card).Any(t => t.Text == ((HomeDevice)card.DataContext).DisplayName)),
                 "WPF renders device artwork and binds the name on every card");
@@ -122,28 +144,32 @@ internal static class DeviceHomeTests
             Click(shelf.BackButton);
             check(AtHome(), "Back from the shared video shelf returns to devices");
 
-            // Offer two TVs so opening the casting page with the previous
-            // default would not pass the selection check by accident.
+            // Selecting another TV must also switch to its own service.
             var other = Television(3, "卧室电视");
             found = new[] { tv, other };
             Click(window.HomeRefresh);
             window.RenderDevices(new[] { mac }, local);
             Layout();
             Click(Cards().Single(b => b.DataContext is HomeDevice { Kind: HomeDeviceKind.Local }));
-            check(settings.Page.IsVisible && settings.Folders.IsVisible && !shelf.IsVisible &&
+            check(shelf.IsVisible && !settings.IsVisible && shelf.DeviceName.Text == local &&
+                shelf.SectionTitle.Text == "本机片库" && shelf.Route.Text == "全部设备" && shelf.NoticeButton.IsVisible,
+                "local card opens the local library even with a preselected television");
+            Click(shelf.SettingsButton);
+            check(settings.Page.IsVisible && settings.Folders.IsVisible && !shelf.IsEnabled &&
                 settings.MachineName.Text.Length > 0 && settings.MachineName.Text != tv.Name && settings.MachineName.Text != other.Name,
                 "a preselected TV never replaces the computer in local settings");
             Click(settings.ReturnHome);
-            Click(Cards().Single(b => b.DataContext is HomeDevice { Kind: HomeDeviceKind.TV } d && d.Id == other.IP));
-            check(shelf.IsVisible && shelf.Sources.IsVisible && shelf.DeviceName.Text == other.Name &&
-                shelf.Sources.Items.Count == 2 && shelf.ClassicButton.IsVisible && !window.HomePage.IsVisible &&
-                !window.CastPage.IsVisible, "TV selection asks which computer supplies the videos before opening classic casting");
-            Click(Descendants<Button>(shelf.Sources).Single(b => Equals(b.Tag, "local")));
-            check(shelf.IsVisible && shelf.Route.Text == other.Name && shelf.DeviceName.Text == local &&
-                shelf.NoticeButton.IsVisible && !shelf.Sources.IsVisible, "a local source without a library routes back to the chosen TV");
+            check(shelf.IsVisible && shelf.IsEnabled && !settings.IsVisible, "local settings return to the same library");
             Click(shelf.BackButton);
-            check(shelf.Sources.IsVisible && shelf.DeviceName.Text == other.Name, "source back preserves TV selection");
-            Click(shelf.ClassicButton);
+            check(AtHome(), "local library returns to all devices");
+            check(window.DeviceList.Items.OfType<HomeDevice>().All(d => d.Kind != HomeDeviceKind.TV) &&
+                window.TVs.Items.Count == 2, "neither of the two discovered TVs creates a home card");
+            Click(window.FindButton);
+            Click(window.DialogOptions.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == "本地文件投屏"));
+            check(window.CastPage.IsVisible && window.TVs.IsVisible && window.TVs.IsEnabled,
+                "help still opens the local file casting page and TV picker");
+            window.TVs.SelectedItem = window.TVs.Items.OfType<Renderer>().Single(d => d.IP == other.IP);
+            Layout();
             check(window.CastPage.IsVisible && !window.HomePage.IsVisible && !shelf.IsVisible && !settings.IsVisible &&
                 window.TVs.SelectedItem is Renderer selected && selected.IP == other.IP &&
                 window.Services.SelectedItem is Renderer service && service.Control == other.Control,
@@ -161,7 +187,7 @@ internal static class DeviceHomeTests
             Layout();
             cards = Cards();
             var scroll = Descendants<ScrollViewer>(window.HomePage).FirstOrDefault(s => s.ScrollableHeight > 0);
-            check(cards.Length == 7 && scroll != null, "Seven devices occupy a scrollable home page");
+            check(cards.Length == 8 && scroll != null, "Six computers and two online cards occupy a scrollable home page");
             scroll!.ScrollToBottom();
             Layout();
             var last = cards.Last();
@@ -183,7 +209,7 @@ internal static class DeviceHomeTests
 
     private static bool LoadedImage(Image image) => image.Source is { Width: > 0, Height: > 0 };
 
-    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    internal static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
         {
@@ -193,7 +219,7 @@ internal static class DeviceHomeTests
         }
     }
 
-    private static void Capture(FrameworkElement visual, string file)
+    internal static void Capture(FrameworkElement visual, string file)
     {
         var image = new RenderTargetBitmap((int)Math.Round(visual.ActualWidth), (int)Math.Round(visual.ActualHeight),
             96, 96, PixelFormats.Pbgra32);

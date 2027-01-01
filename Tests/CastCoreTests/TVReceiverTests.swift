@@ -69,6 +69,7 @@ import Testing
         defer { client.disconnect() }
         #expect(throws: Error.self) { try client.snapshot() }
         #expect(try await client.liveOffset() == 0)
+        #expect(!client.supportsSubtitleMKV)
         let url = URL(string: "http://127.0.0.1:8080/\(UUID().uuidString)/video.ts")!
         try await client.cast(url: url, title: "影片\nA", duration: 600, live: true, offset: 50)
         try await client.pause()
@@ -99,6 +100,134 @@ import Testing
         }
         client.disconnect()
         #expect(throws: Error.self) { try client.snapshot() }
+    }
+
+    @Test(arguments: [0, 1, 2])
+    func negotiatesLiveSubtitlesBeforeFirstSeekAndResetsOnDisconnect(capability: Int) async throws {
+        let tv = try LoopbackTV(resume: true, subtitleMkv: capability)
+        defer { tv.close() }
+        let client = try await tv.connect(mediaID: String(repeating: "c", count: 64))
+        defer { client.disconnect() }
+        #expect(!client.supportsSubtitleMKV)
+        #expect(try await client.liveOffset(seek: 7) == 7)
+        #expect(client.supportsSubtitleMKV == (capability == 1))
+        #expect(tv.commands.isEmpty)
+        let ext = client.supportsSubtitleMKV ? "mkv" : "ts"
+        let url = URL(string: "http://127.0.0.1:8080/video.\(ext)")!
+        try await client.cast(url: url, title: "Test", duration: 10, live: true, offset: 7)
+        try await tv.wait { tv.commands.count == 1 }
+        let load = tv.commands[0]
+        #expect(Set(load.keys) == ["op", "url", "title", "duration", "live", "offset", "mediaId"])
+        #expect(load["url"] as? String == url.absoluteString)
+        #expect(load["offset"] as? Int == 7)
+        #expect(load["live"] as? Bool == true)
+        #expect(try await client.liveOffset(seek: 2) == 2)
+        #expect(tv.connections == 1)
+        client.disconnect()
+        #expect(!client.supportsSubtitleMKV)
+    }
+
+    @Test(arguments: [true, false])
+    func liveSeekUsesOriginalTimelineAndCurrentLoadOnly(resume: Bool) async throws {
+        let tv = try LoopbackTV(resume: resume, libraries: true, liveSeek: 1)
+        defer { tv.close() }
+        let id = String(repeating: "a1", count: 32)
+        let client = try await tv.connect(mediaID: id)
+        defer { client.disconnect() }
+        var seeks = [Int]()
+        client.onLiveSeek = { seeks.append($0) }
+        let request = UUID().uuidString
+        let first = URL(string: "http://127.0.0.1:8080/first/video.ts")!
+        let next = URL(string: "http://127.0.0.1:8080/second/video.ts")!
+        try await client.cast(url: first, title: "Test", duration: 80, live: true, offset: 20, requestID: request)
+        try await tv.wait { tv.commands.count == 1 }
+        let flag = try #require(tv.commands[0]["liveSeek"] as? NSNumber)
+        #expect(CFGetTypeID(flag) == CFNumberGetTypeID())
+        #expect(flag == 1)
+        #expect(tv.commands[0]["mediaId"] as? String == id)
+        #expect(tv.commands[0]["requestId"] as? String == request)
+        tv.seek(first, seconds: "8") // The TV has not acknowledged this load.
+        tv.state(first, elapsed: 1)
+        try await tv.wait { try client.snapshot().state == "PLAYING" }
+        for value in ["-1", "100", "101", "3.5", "true", #""7""#, "null", "[]", "{}"] {
+            tv.seek(first, seconds: value)
+        }
+        tv.send(#"{"op":"liveSeek","url":"\#(first.absoluteString)"}"#)
+        tv.send(#"{"op":"liveSeek","seconds":5}"#)
+        tv.seek(next, seconds: "4")
+        tv.seek(first, seconds: "99") // Offset + remaining duration, exclusive.
+        try await tv.wait { seeks.contains(99) }
+        #expect(seeks == [99])
+
+        try await client.cast(url: next, title: "Test", duration: 1, live: true, offset: 99, requestID: request)
+        try await tv.wait { tv.commands.count == 2 }
+        #expect(tv.commands[1]["url"] as? String == next.absoluteString)
+        #expect(tv.commands[1]["liveSeek"] as? Int == 1)
+        #expect(tv.commands[1]["mediaId"] as? String == id)
+        #expect(tv.commands[1]["offset"] as? Int == 99)
+        #expect(tv.commands[1]["requestId"] == nil)
+        tv.state(first, elapsed: 2)
+        tv.seek(first, seconds: "9")
+        tv.seek(next, seconds: "10")
+        tv.state(next, state: "PAUSED_PLAYBACK", elapsed: 0)
+        tv.seek(first, seconds: "11")
+        tv.seek(next, seconds: "0")
+        try await tv.wait { seeks.contains(0) }
+        #expect(seeks == [99, 0])
+
+        // A second heartbeat is a barrier for the ignored seek, without a sleep.
+        tv.state(next, state: "STOPPED", elapsed: 0)
+        tv.seek(next, seconds: "3")
+        tv.state(next, state: "STOPPED", elapsed: 1)
+        try await tv.wait { try client.snapshot().elapsed == 1 }
+        #expect(try client.snapshot().state == "STOPPED")
+        #expect(seeks == [99, 0])
+        #expect(tv.connections == 1)
+    }
+
+    enum DisabledLiveSeek: CaseIterable {
+        case absent, disabled, unsupported, noCallback, noID, shortID, malformedID, uppercaseID
+        case direct, unknownDuration, exceedsInt32, overflow
+    }
+
+    @Test(arguments: DisabledLiveSeek.allCases)
+    func doesNotEnableIneligibleLiveSeek(_ reason: DisabledLiveSeek) async throws {
+        let capability: Int? = switch reason {
+        case .absent: nil
+        case .disabled: 0
+        case .unsupported: 2
+        default: 1
+        }
+        let id: String? = switch reason {
+        case .noID: nil
+        case .shortID: String(repeating: "a", count: 63)
+        case .malformedID: String(repeating: "z", count: 64)
+        case .uppercaseID: String(repeating: "A", count: 64)
+        default: String(repeating: "a", count: 64)
+        }
+        let duration: Int = switch reason {
+        case .unknownDuration: 0
+        case .exceedsInt32: Int(Int32.max)
+        case .overflow: Int.max
+        default: 80
+        }
+        let tv = try LoopbackTV(resume: true, liveSeek: capability)
+        defer { tv.close() }
+        let client = try await tv.connect(mediaID: id)
+        defer { client.disconnect() }
+        var seeks = [Int]()
+        if reason != .noCallback { client.onLiveSeek = { seeks.append($0) } }
+        let url = URL(string: "http://127.0.0.1:8080/video.mp4")!
+        try await client.cast(url: url, title: "Test", duration: duration, live: reason != .direct,
+                              offset: reason == .direct ? 0 : 20)
+        try await tv.wait { tv.commands.count == 1 }
+        #expect(tv.commands[0]["liveSeek"] == nil)
+        tv.state(url, elapsed: 1)
+        tv.seek(url, seconds: "5")
+        tv.state(url, elapsed: 2)
+        try await tv.wait { try client.snapshot().elapsed == 2 }
+        #expect(seeks.isEmpty)
+        #expect(tv.connections == 1)
     }
 
     @Test func directVideoSendsIdentityWithoutQueryingPosition() async throws {
@@ -136,7 +265,7 @@ import Testing
 
     @Test(arguments: [0, 72, 604800])
     func resumesLiveOnceBeforeLoadAndHonorsExplicitSeeks(seconds: Int) async throws {
-        let tv = try LoopbackTV(resume: true, libraries: true)
+        let tv = try LoopbackTV(resume: true, libraries: true, subtitleMkv: 1)
         defer { tv.close() }
         let id = String(repeating: "e", count: 64)
         let client = try await tv.connect(mediaID: id)
@@ -149,6 +278,7 @@ import Testing
         tv.send(#"{"op":"resume","mediaId":"\#(id)","seconds":\#(seconds)}"#)
         let position = try await query.value
         #expect(position == seconds)
+        #expect(client.supportsSubtitleMKV)
         let restart = try await client.liveOffset(seek: 0)
         let seek = try await client.liveOffset(seek: 119)
         let requestID = UUID().uuidString
@@ -202,7 +332,8 @@ import Testing
     var connections = 0
     var commands = [[String: Any]]()
 
-    init(version: Int = 1, resume: Bool = false, libraries: Bool = false) throws {
+    init(version: Int = 1, resume: Bool = false, libraries: Bool = false, subtitleMkv: Int? = nil,
+         liveSeek: Int? = nil) throws {
         let options = NWProtocolWebSocket.Options()
         options.setClientRequestHandler(.main) { _, headers in
             #expect(!headers.contains { $0.name.lowercased() == "origin" })
@@ -217,7 +348,9 @@ import Testing
                 self?.connection = connection
                 self?.connections += 1
                 connection.start(queue: .main)
-                let capability = (resume ? #","resume":1"# : "") + (libraries ? #","libraries":1"# : "")
+                var capability = (resume ? #","resume":1"# : "") + (libraries ? #","libraries":1"# : "")
+                if let subtitleMkv { capability += #","subtitleMkv":\#(subtitleMkv)"# }
+                if let liveSeek { capability += #","liveSeek":\#(liveSeek)"# }
                 self?.send(#"{"op":"hello","version":\#(version),"name":"测试"\#(capability)}"#)
                 self?.read()
             }
@@ -240,6 +373,14 @@ import Testing
             guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
             try await Task.sleep(for: .milliseconds(10))
         }
+    }
+
+    func state(_ url: URL, state: String = "PLAYING", elapsed: Int) {
+        send(#"{"op":"state","state":"\#(state)","url":"\#(url.absoluteString)","elapsed":\#(elapsed),"duration":800}"#)
+    }
+
+    func seek(_ url: URL, seconds: String) {
+        send(#"{"op":"liveSeek","url":"\#(url.absoluteString)","seconds":\#(seconds)}"#)
     }
 
     func send(_ message: String) {

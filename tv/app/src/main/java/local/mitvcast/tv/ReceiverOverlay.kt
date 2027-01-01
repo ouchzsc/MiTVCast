@@ -29,6 +29,14 @@ internal class ReceiverOverlay(context: Context) : View(context) {
     private var duration = 0
     private var error = ""
     private var seekable = false
+    var onlineSource = false
+    var onlineLive = false
+    var hasSubtitles = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var fineSeek = false
         set(value) {
             if (field == value) return
@@ -125,7 +133,7 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         when {
             failed -> {
                 c.label(error, 78f, 318f, 22f, accent, 605f)
-                c.label("按返回键退出播放，或从电脑重新投屏。", 78f, 361f, 22f, secondary)
+                c.label(if (onlineSource) "按返回键回到列表，可选择其他节目。" else "按返回键退出播放，或从电脑重新投屏。", 78f, 361f, 22f, secondary)
             }
             endpoint == "" -> {
                 c.label("请检查电视的网络连接。", 78f, 318f, 24f, secondary)
@@ -149,6 +157,7 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         c.label(endpoint?.ifBlank { "不可用" } ?: "正在连接…", 484f, 648f, 24f, white, 390f)
         val back = when {
             !failed -> "返回  退出接收"
+            onlineSource -> "返回  回到列表"
             canBrowse -> "返回  回到媒体库"
             else -> "返回  回到等待界面"
         }
@@ -202,13 +211,15 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         val center = if (state == "PAUSED_PLAYBACK") "确定  继续播放" else "确定  暂停"
         c.label(center, 76f, 635f, 21f, white)
         val arrows = when {
+            onlineLive -> "左右键  切换频道"
             fineSeek -> "左右键  微调 5 秒"
             seekable -> "左右键  跳 10 秒，长按加速"
             else -> "可在电脑上调整进度"
         }
         c.label(arrows, 325f, 635f, 21f, if (fineSeek) white else secondary)
         if (seekable) c.label("菜单  从头播放", 664f, 635f, 21f, secondary)
-        c.label("返回  结束投屏", 1204f, 635f, 21f, secondary, right = true)
+        if (hasSubtitles) c.label("下键  字幕", 894f, 635f, 21f, white)
+        c.label("返回  收起进度条", 1204f, 635f, 21f, secondary, right = true)
     }
 
     private fun Canvas.label(text: String, x: Float, y: Float, size: Float, color: Int,

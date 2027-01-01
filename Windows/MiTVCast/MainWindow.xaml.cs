@@ -67,6 +67,7 @@ public partial class MainWindow : Window
             Render();
         };
         InitializeComponent();
+        Channels.Configure(Path.GetDirectoryName(Path.GetFullPath(settings))!, () => GoHome(Channels, new RoutedEventArgs()));
         BindLibraryPages();
         VersionText.Text = VersionLabel;
         var icon = BitmapFrame.Create(new Uri("pack://application:,,,/MiTVCast;component/MiTVCast.ico"));
@@ -89,6 +90,7 @@ public partial class MainWindow : Window
     {
         Intro.Finish();
         lifetime.Cancel();
+        Channels.Leave();
         CloseLibraryPages();
         DisposePeers();
         Sharing.Dispose();
@@ -282,7 +284,9 @@ public partial class MainWindow : Window
         Playback? current = null;
         try
         {
-            current = new Playback(target, movie, preview.Duration, Audio.IsChecked == true ? 0 : null, libraryMovie);
+            current = new Playback(target, movie, preview.Duration, Audio.IsChecked == true ? 0 : null, libraryMovie,
+                (source, seconds) => source == playback && !dragging
+                    ? ControlAsync(p => p.SeekAsync(seconds)) : Task.CompletedTask);
             playback = current;
             Render();
             await current.StartAsync();
@@ -408,10 +412,18 @@ public partial class MainWindow : Window
             return;
         }
         if (Viewer.IsVisible || startingMovie) return;
+        if (Channels.IsVisible)
+        {
+            if (e.Key == Key.Escape) Channels.Back();
+            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) Channels.Refresh();
+            else return;
+            e.Handled = true;
+            return;
+        }
         if (Shelf.IsVisible)
         {
             if (e.Key == Key.Escape) ShelfBack();
-            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) RetryShelf();
+            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) LoadShelf();
             else return;
             e.Handled = true;
             return;
@@ -500,7 +512,8 @@ public partial class MainWindow : Window
         "连接电视\r\n在电视上打开 MiTVCast，按 Ctrl+R 搜索或点「＋」输入接收地址。也可使用自带的 DLNA。仅在受信任的局域网中使用。\r\n\r\n" +
         "用遥控器选片\r\n选中运行 MiTVCast 的电视，点「共享目录」。在电视上用上下键选择，左右键翻页，确认键播放。点顶部的目录名可停止共享。\r\n\r\n" +
         "无法播放\r\n请在受信任的专用网络上允许 MiTVCast 通过 Windows 防火墙，或切换接收服务。推荐 H.264 视频和 AAC 音轨的 MP4 文件。\r\n\r\n" +
-        "声音断续\r\n对支持的视频可打开「音频兼容」，实时转换第一条音轨。此模式不保留独立字幕及其他音轨，跳转时从目标附近的关键帧重新播放。\r\n\r\n" +
+        "本机播放\r\n点「本机」进入片库，选片即可在电脑上看。完整版可显示内嵌文字字幕，点播放器底栏的「字幕」可关闭或重新开启。\r\n\r\n" +
+        "声音断续\r\n打开「音频兼容」可把第一条音轨转成 AAC，保留原画面。MiTVCast 电视版 1.15 起可保留一条内嵌文字字幕，1.16 起可用遥控器快进或快退。跳转会从目标附近的关键帧重新缓冲。旧电视端或 DLNA 请用电脑进度条跳转。\r\n\r\n" +
         "快捷键\r\nCtrl+O 选择视频，回车开始投屏，空格暂停或继续。投屏期间请保持应用运行。",
         "投屏帮助", MessageBoxButton.OK, MessageBoxImage.Information);
 }

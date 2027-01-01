@@ -149,12 +149,11 @@ public partial class MainWindow
     private void ViewerBack()
     {
         ReleaseStream();
-        if (shelfSource == null && selectedTV == null) GoHome(this, new RoutedEventArgs());
+        if (shelfSource == null) GoHome(this, new RoutedEventArgs());
         else
         {
             ShowPage(Shelf);
-            if (shelfSource != null) LoadShelf();
-            else ShowSources();
+            LoadShelf();
         }
     }
 

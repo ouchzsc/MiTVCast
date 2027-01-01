@@ -71,21 +71,31 @@ final class DesktopLibrary {
     }
 
     private static let preference = "MiTVCast.desktopLibrary.v1"
+    private static let localPreference = "MiTVCast.localLibrary.v1"
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let link: PeerControl
     @ObservationIgnored private let executable: URL?
+    private let television: FolderShare?
     @ObservationIgnored weak var owner: CastController?
-    @ObservationIgnored private var local: VideoLibrary?
+    private var shared: VideoLibrary?
+    private var selected: VideoLibrary?
     @ObservationIgnored private var readers = [String: Reader]()
     @ObservationIgnored private var checking: Task<Void, Never>?
     @ObservationIgnored private var casting: (source: String, id: String, ticket: UUID)?
     @ObservationIgnored private var previews = 0
-    private(set) var root: URL?
+    // Only `shared` may issue grants to peers. Picking a folder on this Mac
+    // must never change what an existing computer or TV can browse.
+    var root: URL? { shared?.root }
+    private var local: VideoLibrary? { selected ?? shared ?? television?.localLibrary }
+    var localRoot: URL? { local?.root }
+    var hasLocalSelection: Bool { selected != nil }
 
-    init(defaults: UserDefaults, link: PeerControl, executable: URL? = AACStream.executable) {
+    init(defaults: UserDefaults, link: PeerControl, television: FolderShare? = nil,
+         executable: URL? = AACStream.executable) {
         self.executable = executable
         self.defaults = defaults
         self.link = link
+        self.television = television
         link.libraryAccessChanged = { [weak self] in self?.prune() }
         link.libraryHandler = { [weak self] sender, address, value in
             guard let self else { throw LibraryError.unavailable }
@@ -94,7 +104,12 @@ final class DesktopLibrary {
             catch let error as LibraryError { throw PeerFailure(error.localizedDescription) }
             catch { throw PeerFailure("无法读取共享内容，请在片源电脑检查共享设置。") }
         }
-        guard let data = defaults.data(forKey: Self.preference) else { return }
+        shared = restore(Self.preference)
+        selected = restore(Self.localPreference)
+    }
+
+    private func restore(_ key: String) -> VideoLibrary? {
+        guard let data = defaults.data(forKey: key) else { return nil }
         do {
             let saved = try JSONDecoder().decode(Share.self, from: data)
             var stale = false
@@ -104,29 +119,40 @@ final class DesktopLibrary {
             guard !stale, try Share.identity(library.root) == (saved.inode, saved.volume) else {
                 throw LibraryError.changed
             }
-            root = library.root
-            local = library
+            return library
         } catch {
-            defaults.removeObject(forKey: Self.preference)
+            defaults.removeObject(forKey: key)
+            return nil
         }
     }
 
-    func share(_ url: URL) throws {
+    private func save(_ url: URL, for key: String) throws -> VideoLibrary {
         let library = try VideoLibrary(root: url)
         let (inode, volume) = try Share.identity(library.root)
         let item = Share(bookmark: try library.root.bookmarkData(options: .minimalBookmark),
                          inode: inode, volume: volume)
-        let saved = try JSONEncoder().encode(item)
+        defaults.set(try JSONEncoder().encode(item), forKey: key)
+        return library
+    }
+
+    func selectLocalFolder(_ url: URL) throws {
+        selected = try save(url, for: Self.localPreference)
+    }
+
+    func clearLocalFolder() {
+        selected = nil
+        defaults.removeObject(forKey: Self.localPreference)
+    }
+
+    func share(_ url: URL) throws {
+        let library = try save(url, for: Self.preference)
         disconnect()
-        local = library
-        root = library.root
-        defaults.set(saved, forKey: Self.preference)
+        shared = library
     }
 
     func stop() {
         disconnect()
-        root = nil
-        local = nil
+        shared = nil
         defaults.removeObject(forKey: Self.preference)
     }
 
@@ -161,11 +187,11 @@ final class DesktopLibrary {
     private func reader(for sender: String, at address: String) throws -> Reader {
         prune()
         guard link.allowsLibrary(from: sender, address: address) else { throw LibraryError.invalid }
-        guard let root, let local else { throw PeerFailure("这台电脑还没有共享视频。") }
+        guard let shared else { throw PeerFailure("这台电脑还没有共享视频。") }
         if let reader = readers[sender] { return reader }
         guard readers.count < 16 else { throw PeerFailure("正在访问共享目录的电脑过多。") }
-        let library = try VideoLibrary(root: root)
-        guard local.sameRoot(as: library) else { throw LibraryError.changed }
+        let library = try VideoLibrary(root: shared.root)
+        guard shared.sameRoot(as: library) else { throw LibraryError.changed }
         let reader = Reader(address: address, library: library)
         readers[sender] = reader
         if checking == nil {
@@ -289,7 +315,7 @@ final class DesktopLibrary {
             let payload = try await fetch(peer, command)
             return try Self.decodePage(payload, folder: folder, offset: offset)
         }
-        guard let local else { throw PeerFailure("这台 Mac 还没有共享视频。") }
+        guard let local else { throw PeerFailure("请先为本机片库选择文件夹。") }
         let page = try await local.page(id: folder, offset: offset)
         guard self.local === local else { throw LibraryError.changed }
         return page
@@ -408,10 +434,11 @@ final class DesktopLibrary {
         _ = try VideoServer.mediaID(for: video.url, selection: video)
         if owner.active {
             guard owner.selected?.ip == tv.ip else { throw PeerFailure("片源电脑正在向另一台电视投屏。") }
-            let granted = local
+            let granted = source.isEmpty ? local : shared
             let reader = readers[source]
             await owner.perform(.stop)
-            guard !owner.active, !owner.busy, local === granted, reader === readers[source] else {
+            guard !owner.active, !owner.busy, (source.isEmpty ? local : shared) === granted,
+                  reader === readers[source] else {
                 throw LibraryError.changed
             }
             if !source.isEmpty {

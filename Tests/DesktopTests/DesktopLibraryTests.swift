@@ -41,9 +41,9 @@ import UniformTypeIdentifiers
             server.discover()
         }
 
-        func restore() {
+        func restore(television: FolderShare? = nil) {
             source.disconnect()
-            source = DesktopLibrary(defaults: defaults, link: sourceLink)
+            source = DesktopLibrary(defaults: defaults, link: sourceLink, television: television)
         }
 
         func close() {
@@ -76,8 +76,10 @@ import UniformTypeIdentifiers
         tv.pause()
         tv.restore()
         #expect(tv.root?.lastPathComponent == "视频")
-        pair.restore()
+        pair.restore(television: tv)
         #expect(pair.source.root == nil)
+        #expect(pair.source.localRoot == tv.root)
+        #expect(try await pair.source.page(nil, folder: "", offset: 0).items.isEmpty)
         await #expect(throws: PeerFailure.self) { try await pair.viewer.page(peer, folder: "", offset: 0) }
         try pair.source.share(pair.media)
         let original = try #require(pair.source.root)
@@ -88,6 +90,36 @@ import UniformTypeIdentifiers
         pair.restore()
         #expect(pair.source.root == nil)
         #expect(pair.defaults.data(forKey: "MiTVCast.videoLibrary") == saved)
+        await #expect(throws: PeerFailure.self) { try await pair.viewer.page(peer, folder: "", offset: 0) }
+    }
+
+    @Test func localFolderNeverReplacesOrCreatesNetworkGrants() async throws {
+        let pair = try Pair()
+        defer { pair.close() }
+        let peer = try #require(pair.viewerLink.computers.first)
+        let personal = pair.media.deletingLastPathComponent().appending(path: "本机")
+        try FileManager.default.createDirectory(at: personal, withIntermediateDirectories: false)
+        try Data([1]).write(to: personal.appending(path: "Local.mp4"))
+        try Data([2]).write(to: pair.media.appending(path: "Shared.mp4"))
+        try pair.source.selectLocalFolder(personal)
+        #expect(pair.source.root == nil)
+        await #expect(throws: PeerFailure.self) { try await pair.viewer.page(peer, folder: "", offset: 0) }
+
+        try pair.source.share(pair.media)
+        pair.restore()
+        #expect(pair.source.root != pair.source.localRoot)
+        let local = try await pair.source.page(nil, folder: "", offset: 0)
+        let remote = try await pair.viewer.page(peer, folder: "", offset: 0)
+        #expect(local.items.map(\.name) == ["Local.mp4"])
+        #expect(remote.items.map(\.name) == ["Shared.mp4"])
+        let id = try #require(local.items.first?.id)
+        await #expect(throws: PeerFailure.self) { try await pair.viewer.playURL(peer, id: id) }
+        pair.source.clearLocalFolder()
+        #expect(pair.source.localRoot == pair.source.root)
+        await #expect(throws: LibraryError.self) { try await pair.source.playURL(nil, id: id) }
+        try pair.source.selectLocalFolder(personal)
+        pair.source.stop()
+        #expect(pair.source.root == nil && pair.source.localRoot?.lastPathComponent == "本机")
         await #expect(throws: PeerFailure.self) { try await pair.viewer.page(peer, folder: "", offset: 0) }
     }
 

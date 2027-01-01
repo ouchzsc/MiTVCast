@@ -1,10 +1,11 @@
 import SwiftUI
 import CastCore
+import UniformTypeIdentifiers
 
 struct CastView: View {
     let model: CastController
     private enum Route: Equatable {
-        case home, settings, sources(HomeDevice), library, desktop, manual(Bool)
+        case home, settings, sources(HomeDevice), library, desktop, manual(Bool), online(OnlineKind)
     }
     private enum Dialog {
         case help, details(LibrarySource), output, confirm(MovieChoice, HomeDevice)
@@ -20,6 +21,7 @@ struct CastView: View {
     @State private var preferences: SettingsDialog?
     @State private var advanced: Advanced?
     @State private var addAddress = false
+    @State private var choosingLocalFolder = false
     @State private var problem: String?
 
     private var link: PeerControl { model.computers.link }
@@ -56,8 +58,11 @@ struct CastView: View {
             browser.reset()
             if case .confirm = dialog { closePopup() }
         }
-        .onChange(of: model.library.root) { _, _ in
-            if source?.id == "local" { browser.reset() }
+        .onChange(of: model.library.localRoot) { _, _ in
+            if source?.id == "local" {
+                browser.reset()
+                if case .confirm = dialog { closePopup() }
+            }
         }
         .onChange(of: model.movie) { _, url in
             // An incoming TV or peer library request changes the same movie
@@ -86,6 +91,15 @@ struct CastView: View {
         .sheet(isPresented: $addAddress) {
             ReceiverAddressForm(model: model) { route = .home }
         }
+        .fileImporter(isPresented: $choosingLocalFolder, allowedContentTypes: [.folder]) { result in
+            guard route == .library, source?.id == "local" else { return }
+            do {
+                try model.library.selectLocalFolder(result.get())
+                browser.reset()
+            } catch {
+                problem = "无法打开本机片库，请检查文件夹和读取权限。"
+            }
+        }
         .alert("MiTVCast", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("好") { problem = nil }
         } message: { Text(problem ?? "") }
@@ -101,6 +115,8 @@ struct CastView: View {
             TelevisionControls(session: tv, back: { viewing.showTV = false }) { action, seconds in
                 Task { await viewing.control(action, seconds: seconds, on: model.library) }
             }
+        } else if case let .online(kind) = route {
+            OnlineLibrary(kind: kind, back: home).id(kind)
         } else if case let .manual(local) = route {
             ManualCastView(model: model, localPage: local, back: home)
         } else {
@@ -160,11 +176,11 @@ struct CastView: View {
         case .sources(let device):
             if let tv = devices.first(where: { $0.id == device.id }) {
                 SourcePicker(television: tv, sources: devices.filter { $0.kind != .tv },
-                             shared: model.library.root != nil, choose: { browse($0, via: tv) },
+                             localAvailable: model.library.localRoot != nil, choose: { browse($0, via: tv) },
                              manual: { manual(tv) })
             } else { offline }
         case .library, .desktop: offline
-        case .home, .manual: EmptyView()
+        case .home, .manual, .online: EmptyView()
         }
     }
 
@@ -198,9 +214,9 @@ struct CastView: View {
             HStack(spacing: 13) {
                 HStack(spacing: 8) {
                     Image(systemName: source.device.kind.symbol).foregroundStyle(Color.soft)
-                    Text(verbatim: source.device.name)
+                    Text(verbatim: source.peer == nil ? "本机片库" : source.device.name)
                         .font(.system(size: 16, weight: .semibold))
-                        .help(Text(verbatim: source.device.name))
+                        .help(Text(verbatim: source.peer == nil ? model.library.localRoot?.path ?? "本机片库" : source.device.name))
                     if !browser.path.parents.isEmpty {
                         Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Color.soft)
                         Text(verbatim: browser.path.current.name)
@@ -213,6 +229,7 @@ struct CastView: View {
                 Button { browser.path.refresh = UUID() } label: {
                     InlineIcon(symbol: "arrow.clockwise")
                 }.accessibilityLabel("刷新目录").help("刷新目录")
+                if source.peer == nil { localFolders }
                 Spacer(minLength: 0)
                 if source.peer?.platform == "Windows" {
                     Button { route = .desktop } label: {
@@ -242,10 +259,30 @@ struct CastView: View {
         }
     }
 
+    private var localFolders: some View {
+        Menu {
+            if let root = model.library.localRoot {
+                Text(verbatim: root.path)
+            }
+            Button("选择本机片库文件夹…") { choosingLocalFolder = true }
+            if model.library.hasLocalSelection {
+                Button(model.library.root != nil || model.sharing.root != nil ? "恢复使用共享文件夹" : "移除本机片库位置") {
+                    model.library.clearLocalFolder()
+                    browser.reset()
+                }
+            }
+        } label: {
+            InlineIcon(symbol: "folder")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel("本机片库文件夹")
+        .help("选择本机片库文件夹，不更改共享设置")
+    }
+
     private func libraryPage(_ source: LibrarySource) -> some View {
         let query = LibraryBrowser.Query(source: source, path: browser.path,
-                                         localRoot: source.peer == nil ? model.library.root : nil)
-        let allowed = source.peer?.canControl ?? (model.library.root != nil)
+                                         localRoot: source.peer == nil ? model.library.localRoot : nil)
+        let allowed = source.peer?.canControl ?? (query.localRoot != nil)
         let visible = browser.loaded == query && allowed
         return VStack(alignment: .leading, spacing: 0) {
             libraryHeader(source)
@@ -254,14 +291,22 @@ struct CastView: View {
                     Group {
                         if !allowed {
                             if source.peer == nil {
-                                inactive("这台电脑还没有向其他电脑共享视频。", button: "管理共享", action: settings)
+                                inactive("选择视频文件夹，即可在这台 Mac 上播放。不会更改共享设置。", button: "选择文件夹") {
+                                    choosingLocalFolder = true
+                                }
                             } else {
                                 inactive("对方尚未允许这台 Mac 浏览视频，请在片源电脑的设备详情中允许控制播放。",
                                          button: "重新搜索", action: search)
                             }
                         } else if visible, let error = browser.problem {
-                            inactive(error, button: browser.path.parents.isEmpty ? "重新加载" : "返回共享目录") {
-                                browser.reset()
+                            if source.peer == nil && browser.path.parents.isEmpty {
+                                inactive("无法读取本机片库，请检查文件夹和读取权限。", button: "重新选择文件夹") {
+                                    choosingLocalFolder = true
+                                }
+                            } else {
+                                inactive(error, button: browser.path.parents.isEmpty ? "重新加载" : "返回片库") {
+                                    browser.reset()
+                                }
                             }
                         } else if visible, let page = browser.page {
                             if page.visibleItems.isEmpty && page.total <= VideoLibrary.pageSize {
@@ -337,7 +382,10 @@ struct CastView: View {
 
     private var backTitle: String {
         if route == .desktop { return source?.name ?? "共享视频" }
-        if route == .library { return browser.path.parents.last?.name ?? viaTV?.name ?? "全部设备" }
+        if route == .library {
+            if source?.id == "local", browser.path.parents.last?.id == "" { return "本机片库" }
+            return browser.path.parents.last?.name ?? viaTV?.name ?? "全部设备"
+        }
         return "全部设备"
     }
 
@@ -369,10 +417,13 @@ struct CastView: View {
     }
 
     private func choose(_ device: HomeDevice) {
+        if device.kind == .live || device.kind == .vod {
+            route = .online(device.kind == .live ? .live : .vod)
+            return
+        }
         switch device.destination(peers: peers, televisions: model.televisions) {
-        case .peer: browse(device, via: nil)
+        case .local, .peer: browse(device, via: nil)
         case .television: route = .sources(device)
-        case .local: settings()
         case nil: problem = "设备已离线，请重新搜索。"
         }
     }

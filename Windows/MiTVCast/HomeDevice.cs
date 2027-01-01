@@ -4,7 +4,7 @@ using System.Windows.Media;
 
 namespace MiTVCast;
 
-internal enum HomeDeviceKind { Peer, TV, Local }
+internal enum HomeDeviceKind { Peer, TV, Local, Live, Vod }
 
 internal sealed class HomeDevice
 {
@@ -23,14 +23,22 @@ internal sealed class HomeDevice
     {
         Kind = kind;
         Id = id;
-        Key = kind switch { HomeDeviceKind.Peer => "peer:" + id, HomeDeviceKind.TV => "tv:" + id, _ => "local" };
+        Key = kind switch
+        {
+            HomeDeviceKind.Peer => "peer:" + id, HomeDeviceKind.TV => "tv:" + id,
+            HomeDeviceKind.Local => "local", _ => id
+        };
         Name = name;
         DisplayName = FitName(name);
         Caption = caption;
         Art = "pack://application:,,,/MiTVCast;component/DeviceArt/" + art;
     }
 
-    internal static HomeDevice[] Build(IEnumerable<PeerDevice> peers, IEnumerable<Renderer> devices, string localName)
+    // Only the home screen gets these entries. They are never a device, TV source or peer.
+    internal static readonly HomeDevice Live = new(HomeDeviceKind.Live, "live", "电视直播", "直播频道", "live.png");
+    internal static readonly HomeDevice Vod = new(HomeDeviceKind.Vod, "vod", "在线影视", "电影 · 剧集", "vod.png");
+
+    internal static HomeDevice[] Build(IEnumerable<PeerDevice> peers, string localName)
     {
         var cards = new List<HomeDevice>();
         foreach (var peer in peers.Where(p => p.Online)
@@ -41,6 +49,13 @@ internal sealed class HomeDevice
                 mac ? "macOS" : "Windows", mac ? "mac.png" : "win.png"));
         }
 
+        cards.Add(new HomeDevice(HomeDeviceKind.Local, "", localName, "Windows · 本机", "win.png"));
+        return DistinguishNames(cards);
+    }
+
+    // TVs are destinations in the playback picker, never sources on the home screen.
+    internal static HomeDevice[] Outputs(IEnumerable<Renderer> devices)
+    {
         // Match the TV picker: prefer the native renderer's name, but show the
         // receiver capability even if it was advertised by a different service.
         var screens = devices.GroupBy(d => d.IP, StringComparer.Ordinal).Select(group =>
@@ -50,14 +65,18 @@ internal sealed class HomeDevice
             return new HomeDevice(HomeDeviceKind.TV, tv.IP, tv.Name,
                 group.Any(d => d.IsReceiver) ? "Android TV" : "DLNA", "tv.png");
         });
-        cards.AddRange(screens.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ThenBy(d => d.Id, StringComparer.Ordinal));
-        cards.Add(new HomeDevice(HomeDeviceKind.Local, "", localName, "Windows · 本机", "win.png"));
+        return DistinguishNames(screens.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ThenBy(d => d.Id, StringComparer.Ordinal));
+    }
+
+    private static HomeDevice[] DistinguishNames(IEnumerable<HomeDevice> devices)
+    {
+        var cards = devices.ToArray();
         // Distinguish identical labels, including different names with the same middle truncation.
         foreach (var group in cards.GroupBy(d => (d.DisplayName, d.Caption)).Where(g => g.Count() > 1))
             foreach (var card in group)
                 card.Caption += " · " + (card.Kind == HomeDeviceKind.TV ? card.Id :
                     card.Id.Substring(0, Math.Min(8, card.Id.Length)).ToUpperInvariant());
-        return cards.ToArray();
+        return cards;
     }
 
     private static string FitName(string name)
