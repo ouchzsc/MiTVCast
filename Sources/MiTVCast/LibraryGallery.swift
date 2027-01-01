@@ -43,7 +43,7 @@ struct GalleryContents {
 
     private static func episodeTitles(in page: LibraryPage, folder: String) -> [String: String] {
         let series = folder.replacingOccurrences(
-            of: #"(?i)(?:^|[ ._·–—-]+)(?:s(?:eason)?[ ._-]*[0-9]+|第\s*[零〇一二三四五六七八九十百两0-9]+\s*季)$"#,
+            of: #"(?i)(?:^|[ ._·–—-]+)(?:s(?:eason)?[ ._-]*[0-9]+|第\s*[零〇一二三四五六七八九十百两0-9]+\s*季)(?:\s*[(（\[【［]\s*(?:19|20)[0-9]{2}\s*[)）\]】］])?$"#,
             with: "", options: .regularExpression)
         let entries = page.visibleItems.compactMap { item -> Episode? in
             guard !item.folder else { return nil }

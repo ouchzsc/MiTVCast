@@ -100,6 +100,23 @@ struct LibraryShelfTests {
         #expect(selected.url == library.root.appendingPathComponent("Solo (2024)/Main.mp4"))
     }
 
+    @Test func datedSeasonsMixWithMoviesButEpisodesKeepNaturalOrder() async throws {
+        let season = "剧名 第二季（2026）"
+        let episodes = ["第 2 集 (2020).mkv", "第 10 集 (2027).mkv"]
+        let root = try shelf(["电影 (2027).mp4", "Film (2025).mkv", "剧名.Season.1.2024/01.mkv",
+                              "花絮 (2028)/readme.txt", "资料 (2029)/notes.txt"] + episodes.map { season + "/" + $0 })
+        defer { try? files.removeItem(at: root) }
+        let library = try VideoLibrary(root: root)
+        for includeTorrents in [false, true] {
+            let page = try await library.page(id: "", offset: 0, includeTorrents: includeTorrents)
+            #expect(page.items.prefix(4).map(\.name) == ["电影 (2027).mp4", season, "Film (2025).mkv", "剧名.Season.1.2024"])
+            let group = try #require(page.items.first { $0.name == season })
+            #expect(group.folder && group.episodes == 2)
+            let contents = try await library.page(id: group.id, offset: 0)
+            #expect(contents.items.map(\.name) == episodes)
+        }
+    }
+
     @Test func seasonCollectionsAndRecordingsRetainTheirOwnNavigation() async throws {
         let root = try shelf(["剧集/第一季/01.mp4", "剧集/第一季/02.mp4", "剧集/Season 2/剧集.S02E01.mp4",
                               "剧集/Season 2/花絮.mp4", "特辑/第1集.mkv", "合集/甲.mov", "合集/乙.mov",

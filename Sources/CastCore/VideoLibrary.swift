@@ -214,17 +214,25 @@ public actor VideoLibrary {
         thumbnailPage = nil
         guard offset >= 0, offset.isMultiple(of: Self.pageSize) else { throw LibraryError.invalid }
         let parent = try entry(id, folder: true)
-        // Rank only playable movies, once per entry, before slicing into pages.
+        // Date movies and explicitly named seasons before slicing into pages.
         // The actual URL, identity and ordering of the remaining items stay intact.
-        let sortMovies = !parent.season && !LibraryNames.recording(parent.url.lastPathComponent)
+        let sortByYear = !parent.season && !LibraryNames.recording(parent.url.lastPathComponent)
         var children: [(file: Entry, year: Int)] = []
         for child in try contents(parent, includeTorrents: includeTorrents) {
             try Task.checkCancellation()
             let expanded = try? movies(child, includeTorrents: includeTorrents)
             let single = expanded?.count == 1 ? child.url.lastPathComponent : nil
             for file in expanded ?? [child] {
-                let year = sortMovies && !file.folder && !file.torrent
-                    ? LibraryNames.movieYear(file.stem, singleMovieFolder: single) : nil
+                let year: Int?
+                if !sortByYear || file.torrent {
+                    year = nil
+                } else if file.folder {
+                    // Never infer a series date from individual episodes, or
+                    // date arbitrary parent folders that happen to contain digits.
+                    year = file.season ? LibraryNames.movieYear(file.url.lastPathComponent) : nil
+                } else {
+                    year = LibraryNames.movieYear(file.stem, singleMovieFolder: single)
+                }
                 children.append((file, year ?? 0))
             }
         }
