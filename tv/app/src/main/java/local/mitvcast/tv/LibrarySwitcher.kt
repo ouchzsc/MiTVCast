@@ -15,7 +15,7 @@ internal class LibrarySource(
     val supportsRequests = deviceId != null
     private var request: String? = null
 
-    // Only one directory, video or seed request can be active per source.
+    // Only one directory or video request can be active per source.
     // Even a second attempt at the same file must ignore the first attempt's replies.
     fun beginRequest(): String? {
         request = if (supportsRequests) UUID.randomUUID().toString() else null

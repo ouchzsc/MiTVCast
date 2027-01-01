@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextPaint
 import android.text.TextUtils
@@ -29,8 +30,35 @@ internal class DevicePicker(
             .getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: Build.MODEL
     } else Build.MODEL
 
+    private data class Slot(var x: Float = 0f, var alpha: Float = 0f)
+    private val slots = mutableMapOf<String?, Slot>()
+    private var before = emptyMap<String?, Slot>()
+    private var arrival = 0L
+    private var lastCount = 0
+    // Desktop shares reconnect on a three-second timer. Allow the first
+    // announcement to reach the picker before showing a solitary TV.
+    private val initialDeadline = SystemClock.uptimeMillis() + 4200L
+    private var discovering = true
+
+    fun finishDiscovery() {
+        if (!discovering) return
+        discovering = false
+        refresh()
+    }
+
     fun refresh() {
-        contentDescription = devices.focused?.let {
+        if (devices.count > 0 || SystemClock.uptimeMillis() >= initialDeadline) discovering = false
+        if (lastCount != devices.count) {
+            // Keep the TV tile in motion if two announcements arrive a frame apart.
+            before = if (isShown && motionEnabled(context)) slots.toMap() else emptyMap()
+            arrival = SystemClock.uptimeMillis()
+            lastCount = devices.count
+            slots.clear()
+            slots[null] = Slot()
+            for (source in devices.sources) slots[source.key] = Slot()
+        }
+        if (slots.isEmpty()) slots[null] = Slot()
+        contentDescription = if (discovering) "选择设备，正在查找电脑" else devices.focused?.let {
             "选择设备，${it.device}，${it.platform}，共享目录 ${it.root}，确定打开"
         } ?: "选择设备，$model，本机，确定查看接收地址"
         invalidate()
@@ -47,27 +75,49 @@ internal class DevicePicker(
         c.label(model, 1204f, 61f, 20f, TvStyle.SOFT, 585f, align = Paint.Align.RIGHT)
         c.label("选择设备", 640f, 183f, 43f, TvStyle.WHITE, bold = true)
 
+        if (discovering) {
+            val remaining = initialDeadline - SystemClock.uptimeMillis()
+            if (remaining <= 0L) finishDiscovery() else {
+                c.label("正在查找共享视频的电脑…", 640f, 384f, 25f, TvStyle.SOFT)
+                c.label("确定  查看接收地址", 640f, 664f, 20f, TvStyle.SOFT)
+                postInvalidateDelayed(remaining)
+                c.restore()
+                return
+            }
+        }
         val list = devices.sources
         val page = devices.focusedIndex / PAGE
         val start = page * PAGE
         val size = minOf(PAGE, devices.itemCount - start)
+        val progress = if (before.isEmpty()) 1f
+            else StartupMotion.ease((SystemClock.uptimeMillis() - arrival) / 285f)
         for (i in 0 until size) {
             val source = list.getOrNull(start + i)
             val duplicate = source != null && list.any {
                 it !== source && it.device == source.device && it.platform == source.platform
             }
+            val target = 640f + (i - (size - 1) * 0.5f) * 384f
+            val old = before[source?.key]?.takeIf { it.alpha > 0f }
+            val x = target + ((old?.x ?: target) - target) * (1f - progress)
+            val opacity = (progress + (old?.alpha ?: 0f) * (1f - progress)).coerceIn(0f, 1f)
+            slots[source?.key]?.let { it.x = x; it.alpha = opacity }
             c.save()
-            c.translate(640f + (i - (size - 1) * 0.5f) * 384f, 0f)
+            c.translate(x, (1f - opacity) * 12f)
+            if (opacity < 1f) c.saveLayerAlpha(-190f, 210f, 190f, 575f, (255 * opacity).toInt())
             device(c, source, start + i == devices.focusedIndex, duplicate)
+            if (opacity < 1f) c.restore()
             c.restore()
         }
+        if (progress < 1f) postInvalidateOnAnimation() else before = emptyMap()
         if (devices.itemCount > PAGE) {
             val pages = (devices.itemCount + PAGE - 1) / PAGE
             c.label("${page + 1} / $pages", 1204f, 179f, 20f, TvStyle.SOFT, align = Paint.Align.RIGHT)
         }
-        val hint = devices.focused?.let { "${it.root}    ·    ${status(it)}" } ?: "查看本机型号和接收地址"
+        val hint = devices.focused?.let { "${it.root}    ·    ${status(it)}" } ?:
+            if (list.isEmpty()) "在同一网络的电脑上共享视频后，电脑会出现在这里" else "查看本机型号和接收地址"
         c.label(hint, 640f, 613f, 20f, TvStyle.SOFT, 840f)
-        c.label("左右  选择       确定  打开       菜单  种子收藏       返回  本机信息", 640f, 664f, 20f, TvStyle.SOFT)
+        val controls = if (list.isEmpty()) "确定  查看接收地址" else "左右  选择       确定  打开       返回  本机信息"
+        c.label(controls, 640f, 664f, 20f, TvStyle.SOFT)
         c.restore()
     }
 

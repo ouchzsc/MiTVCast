@@ -9,7 +9,7 @@ import android.util.LruCache
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
-/** Visible grid page only, or just the selected item in list mode. No disk cache. */
+/** Only visible items, prioritizing the selection. No disk cache. */
 internal class LibraryThumbnails(
     private val request: (LibrarySource, String, String) -> Unit,
     private val changed: (LibrarySource) -> Unit
@@ -19,27 +19,18 @@ internal class LibraryThumbnails(
     }
     private val main = Handler(Looper.getMainLooper())
     private val queue = ThumbnailQueue()
-    private class Image(val bitmap: Bitmap?, val checkedCover: Boolean = true)
+    private class Image(val bitmap: Bitmap?)
     // Bound both decoded memory and negative lookups (old files, unsupported codecs).
-    private val cache = LruCache<ThumbnailQueue.Key, Image>(24)
+    private val cache = LruCache<ThumbnailQueue.Key, Image>(16)
     private var decoding = false
     private val timeout = Runnable { queue.pending?.let { complete(it, null) } }
     private val fetch = Runnable {
-        val next = queue.next { cache.get(it)?.checkedCover == true } ?: return@Runnable
+        val next = queue.next { cache.get(it) != null } ?: return@Runnable
         main.postDelayed(timeout, 6_000L)
         request(next.key.source, next.key.id, next.token)
     }
 
     fun image(source: LibrarySource, id: String) = cache.get(ThumbnailQueue.Key(source, id))?.bitmap
-
-    fun rememberFrame(key: ThumbnailQueue.Key, frame: Bitmap) {
-        val existing = cache.get(key)
-        if (existing?.bitmap != null) return
-        // If playback beat the initial image request, still check for a supplied
-        // cover when the viewer returns to the directory.
-        cache.put(key, Image(frame, checkedCover = existing != null || !key.source.thumbnails))
-        changed(key.source)
-    }
 
     fun show(source: LibrarySource?, ids: List<String>) {
         queue.show(source, ids)
@@ -72,7 +63,7 @@ internal class LibraryThumbnails(
         if (!queue.finish(pending)) return
         main.removeCallbacks(timeout)
         decoding = false
-        cache.put(pending.key, Image(bitmap ?: cache.get(pending.key)?.bitmap))
+        cache.put(pending.key, Image(bitmap))
         changed(pending.key.source)
         main.post(fetch)
     }
@@ -83,7 +74,7 @@ internal class LibraryThumbnails(
         if (bytes.size > 24 * 1024) return null
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-        if (options.outMimeType != "image/jpeg" || options.outWidth !in 1..400 || options.outHeight !in 1..240) {
+        if (options.outMimeType != "image/jpeg" || options.outWidth !in 1..768 || options.outHeight !in 1..432) {
             return null
         }
         options.inJustDecodeBounds = false

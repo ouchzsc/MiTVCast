@@ -1,0 +1,8 @@
+<resources>
+    <!-- The first app frame draws the animated mark. Avoid a second system logo before it. -->
+    <style name="ReceiverTheme" parent="ReceiverBase">
+        <item name="android:windowSplashScreenBackground">#0B0B0C</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+    </style>
+</resources>

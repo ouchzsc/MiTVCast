@@ -150,12 +150,6 @@ internal class LanServer(
         sendLibrary(source, message)
     }
 
-    fun requestTorrent(source: LibrarySource, id: String) {
-        require(ID.matches(id))
-        sendLibrary(source, JSONObject().put("op", "torrent").put("id", id)
-            .put("requestId", source.beginRequest()))
-    }
-
     fun thumbnail(source: LibrarySource, id: String, requestId: String) {
         require(source.thumbnails && ID.matches(id) && ID.matches(requestId))
         // A thumbnail has its own lifetime. It never supersedes a browse or selection.
@@ -241,7 +235,7 @@ internal class LanServer(
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
             conn.send(JSONObject().put("op", "hello").put("version", 1).put("name", NAME)
                 .put("receiverID", receiverID).put("library", 1).put("libraries", 1)
-                .put("torrent", 1).put("resume", 1).put("thumbnail", 1).toString())
+                .put("episodes", 1).put("resume", 1).put("thumbnail", 1).toString())
             main.post { if (server === this && conn.isOpen) clients[conn] = Role.NEW }
         }
 
@@ -282,7 +276,7 @@ internal class LanServer(
                     if (source == null || !source.thumbnails) return reject(conn)
                     onLibrary(source, command)
                 }
-                "page", "torrent", "libraryError" -> {
+                "page", "libraryError" -> {
                     if (source == null) return reject(conn)
                     if (!source.acceptsReply(command.optString("requestId").ifEmpty { null })) return
                     onLibrary(source, command)
@@ -372,7 +366,7 @@ internal class LanServer(
                 "title" -> fields.put(key, text(512, allowEmpty = true))
                 "name", "error" -> fields.put(key, text(512))
                 "thumbnail" -> fields.put(key, number(1).toInt().also { require(it == 1) })
-                "data" -> fields.put(key, text(TORRENT_CHUNK_BYTES / 3 * 4, allowEmpty = true))
+                "data" -> fields.put(key, text(32_768, allowEmpty = true))
                 "id" -> {
                     val id = text(36, allowEmpty = !item)
                     require(id.isEmpty() || ID.matches(id))
@@ -382,6 +376,10 @@ internal class LanServer(
                 "duration", "seconds" -> fields.put(key, number(604800).toInt())
                 "offset", "total" -> fields.put(key, number(Int.MAX_VALUE.toLong()).toInt())
                 "size" -> fields.put(key, number(Long.MAX_VALUE))
+                "episodes" -> {
+                    require(item)
+                    fields.put(key, number(Int.MAX_VALUE.toLong()).toInt())
+                }
                 "items" -> {
                     require(!item)
                     val items = JSONArray()
@@ -389,7 +387,13 @@ internal class LanServer(
                     while (hasNext()) {
                         require(items.length() < PAGE_SIZE)
                         val entry = readFields(item = true)
-                        entry.requireFields("id", "name", "folder", "size")
+                        if (entry.has("episodes")) {
+                            entry.requireFields("id", "name", "folder", "size", "episodes")
+                            require(entry.getBoolean("folder") && entry.getLong("size") == 0L)
+                        } else entry.requireFields("id", "name", "folder", "size")
+                        // Old senders only include torrent files after capability negotiation.
+                        require(entry.getBoolean("folder") ||
+                            !entry.getString("name").endsWith(".torrent", ignoreCase = true))
                         items.put(entry)
                     }
                     endArray()
@@ -432,15 +436,6 @@ internal class LanServer(
                 require(command.getString("id").isNotEmpty())
             }
             "libraryError" -> command.requireReplyFields("op", "error")
-            "torrent" -> {
-                command.requireReplyFields("op", "id", "offset", "total", "data")
-                require(command.getString("id").isNotEmpty())
-                val total = command.getInt("total")
-                val offset = command.getInt("offset")
-                require(total in 1..TORRENT_MAX_BYTES && offset < total && offset % TORRENT_CHUNK_BYTES == 0)
-                val bytes = minOf(total - offset, TORRENT_CHUNK_BYTES)
-                require(command.getString("data").length == (bytes + 2) / 3 * 4)
-            }
             "page" -> {
                 command.requireReplyFields("op", "id", "offset", "total", "items")
                 val remaining = command.getInt("total") - command.getInt("offset")

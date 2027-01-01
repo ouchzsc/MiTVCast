@@ -42,14 +42,7 @@ internal class ReceiverOverlay(context: Context) : View(context) {
             updateDescription()
             invalidate()
         }
-    var torrentError = false
     var resumedAt: String? = null
-        set(value) {
-            if (field == value) return
-            field = value
-            invalidate()
-        }
-    var torrentStatus = ""
         set(value) {
             if (field == value) return
             field = value
@@ -140,7 +133,7 @@ internal class ReceiverOverlay(context: Context) : View(context) {
             }
             else -> {
                 c.label("在同一网络的电脑上打开 MiTVCast，选择这台电视。", 78f, 318f, 23f, secondary, 610f)
-                c.label("点「共享目录」用遥控器选片，或直接投屏。", 78f, 361f, 23f, secondary, 610f)
+                c.label("共享视频后可用遥控器选片，也可以直接投屏。", 78f, 361f, 23f, secondary, 610f)
                 if (canBrowse) {
                     brush.color = white
                     c.drawRoundRect(78f, 407f, 319f, 465f, 8f, 8f, brush)
@@ -154,10 +147,8 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         c.label(Build.MODEL, 76f, 648f, 24f, white, 370f, bold = true)
         c.label("接收地址", 484f, 606f, 18f, secondary)
         c.label(endpoint?.ifBlank { "不可用" } ?: "正在连接…", 484f, 648f, 24f, white, 390f)
-        if (!failed) c.label("↑  种子收藏", 1204f, 607f, 20f, secondary, right = true)
         val back = when {
             !failed -> "返回  退出接收"
-            torrentError -> "返回  回到种子选片页"
             canBrowse -> "返回  回到媒体库"
             else -> "返回  回到等待界面"
         }
@@ -184,10 +175,6 @@ internal class ReceiverOverlay(context: Context) : View(context) {
             c.label("$sign " + playbackTime(move.distance), 224f, 499f, 21f, white, bold = true)
         } else {
             resumedAt?.let { c.label("从 $it 继续播放", 232f, 499f, 21f, white, 335f) }
-        }
-        if (torrentStatus.isNotEmpty()) {
-            val room = if (move != null) 815f else if (resumedAt != null) 660f else 900f
-            c.label(torrentStatus, 1204f, 499f, 21f, white, room, right = true)
         }
         c.label(title, 74f, 550f, 34f, white, 820f, bold = true)
         val position = move?.target ?: (elapsed * 1000L)
@@ -217,13 +204,11 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         val arrows = when {
             fineSeek -> "左右键  微调 5 秒"
             seekable -> "左右键  跳 10 秒，长按加速"
-            torrentStatus.isNotEmpty() -> "等待可定位的视频数据"
             else -> "可在电脑上调整进度"
         }
         c.label(arrows, 325f, 635f, 21f, if (fineSeek) white else secondary)
         if (seekable) c.label("菜单  从头播放", 664f, 635f, 21f, secondary)
-        c.label(if (torrentStatus.isEmpty()) "返回  结束投屏" else "返回  停止下载并清理缓存",
-            1204f, 635f, 21f, secondary, right = true)
+        c.label("返回  结束投屏", 1204f, 635f, 21f, secondary, right = true)
     }
 
     private fun Canvas.label(text: String, x: Float, y: Float, size: Float, color: Int,
