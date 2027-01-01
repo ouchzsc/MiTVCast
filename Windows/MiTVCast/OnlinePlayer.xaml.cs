@@ -163,21 +163,23 @@ internal partial class OnlinePlayer : Window
         var image = new Image { Stretch = Stretch.Uniform };
         Screen.Children.Add(image);
         WriteableBitmap? bitmap = null;
+        Task painting = Task.CompletedTask;
         try
         {
             await Task.Run(() => Stream(offset, token, (buffer, width, height, position, length, silent) =>
             {
-                // Wait until this single buffer has been copied before recycling it.
-                // The UI never waits for the decoder thread on Stop or seek.
-                Dispatcher.Invoke(() =>
+                // Two alternating buffers let the decoder read ahead during a
+                // compositor update. Never queue more than one pending UI copy.
+                painting.GetAwaiter().GetResult();
+                painting = Dispatcher.InvokeAsync(() =>
                 {
                     if (request != attempt) return;
                     if (bitmap == null)
                     {
-                        image.Source = bitmap = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgr32, null);
+                        image.Source = bitmap = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgr24, null);
                         Ready();
                     }
-                    bitmap.WritePixels(new Int32Rect(0, 0, width, height), buffer, width * 4, 0);
+                    bitmap.WritePixels(new Int32Rect(0, 0, width, height), buffer, OnlinePlayerDecoder.Stride(width), 0);
                     inactivity.Restart();
                     if (!paused) Status.Text = "";
                     if (silent && Mute.IsEnabled)
@@ -186,8 +188,9 @@ internal partial class OnlinePlayer : Window
                         Volume.IsEnabled = Mute.IsEnabled = false;
                     }
                     if (elapsed != position || duration != length) Display(position, length);
-                }, DispatcherPriority.Normal, token);
+                }, DispatcherPriority.Normal, token).Task;
             }), token);
+            await painting;
             if (request == attempt) Complete();
         }
         catch (Exception) { if (request == attempt) Failed(); }
@@ -200,7 +203,7 @@ internal partial class OnlinePlayer : Window
     {
         using var sound = new OnlinePlayerAudio();
         var clock = new Stopwatch();
-        long frames = 0, bytes = 0, correction = 0;
+        long bytes = 0, correction = 0;
         int length = 0;
         bool silent = false;
         const int rate = OnlinePlayerDecoder.BytesPerSecond;
@@ -227,10 +230,9 @@ internal partial class OnlinePlayer : Window
                 token.WaitHandle.WaitOne((int)Math.Max(1, Math.Min(12, delay)));
             }
         }
-        OnlinePlayerDecoder.Decode(source, offset, token, seconds => length = live ? 0 : seconds,
-            (data, width, height) =>
+        long videoEnd = OnlinePlayerDecoder.Decode(source, offset, token, seconds => length = live ? 0 : seconds,
+            (data, width, height, ms) =>
             {
-                long ms = frames++ * 1000 / OnlinePlayerDecoder.Rate;
                 Pace(ms);
                 show(data, width, height, offset + (int)(ms / 1000), length, silent);
             },
@@ -241,7 +243,7 @@ internal partial class OnlinePlayer : Window
                 if (!sound.Play(data, count, volume)) silent = true;
                 bytes += count;
             });
-        Pace(Math.Max(frames * 1000 / OnlinePlayerDecoder.Rate, bytes * 1000 / rate));
+        Pace(Math.Max(videoEnd, bytes * 1000 / rate));
         while (sound.Queued > 0)
             if (token.WaitHandle.WaitOne(10)) token.ThrowIfCancellationRequested();
     }

@@ -27,6 +27,8 @@ internal static class OnlinePlayerTests
             command.Contains("-format_whitelist hls,mov,mpegts,aac ") &&
             command.Contains("-tls_verify 1 -ss 55 -i \"" + movie.AbsoluteUri + "\"") &&
             command.EndsWith("-f avi pipe:1"), "Decoder restricts nested resources and uses one fixed output pipe");
+        Check(command.Contains("-fps_mode passthrough") && !command.Contains("fps=") &&
+            !command.Contains("1280") && !command.Contains("720"), "No forced frame rate or 720p scale in the online decoder");
 
         byte[] values = { 0, 128, 254, 127, 42, 0 };
         OnlinePlayerAudio.Adjust(values, 4, 50);
@@ -41,19 +43,43 @@ internal static class OnlinePlayerTests
         {
             int frames = 0, duration = 0, bytes = 0;
             bool sizes = true;
+            var times = new List<long>();
             OnlinePlayerDecoder.Decode(media.Url(file), 1, timeout.Token, n => duration = n,
-                (data, w, h) => { frames++; sizes &= w == 180 && h == 90 && data.Length == w * h * 4; },
+                (data, w, h, ms) => { times.Add(ms); frames++; sizes &= w == 182 && h == 90 && data.Length == 548 * h; },
                 (data, n) => bytes += n);
-            Check(sizes && frames is >= 54 and <= 65 && duration == 3 && bytes is > 325000 and < 444000,
+            Check(sizes && frames is >= 47 and <= 49 && duration == 3 && bytes is > 325000 and < 444000,
                 "Loopback " + file + " seeks to 1s and decodes two remaining seconds of anamorphic video and PCM");
+            Check(times.First() == 0 && times.Zip(times.Skip(1), (a, b) => b - a).Skip(1).All(d => d is 41 or 42)
+                && Math.Abs(times.Last() - bytes * 1000L / OnlinePlayerDecoder.BytesPerSecond) < 100,
+                "Loopback " + file + " preserves 24 fps timestamps aligned with the audio after seeking");
         }
+        var hd = new List<long>();
+        bool resolution = true;
+        OnlinePlayerDecoder.Decode(media.Url("hd.mp4"), 0, timeout.Token, _ => { },
+            (data, w, h, ms) =>
+            {
+                hd.Add(ms);
+                resolution &= w == 1920 && h == 1080 && data[0] < 10 && data[1] < 10 && data[2] > 240;
+            }, (_, _) => { });
+        Check(resolution && hd.Count == 30 && hd.Select((time, i) => Math.Abs(time - i * 1001.0 / 60)).Max() <= .51,
+            "1080p at 60000/1001 fps follows original pixels and sub-second cadence");
+        var variable = new List<long>();
+        OnlinePlayerDecoder.Decode(media.Url("variable.mp4"), 0, timeout.Token, _ => { },
+            (data, w, h, ms) => { variable.Add(ms); resolution &= w == 3840 && h == 2160; }, (_, _) => { });
+        Check(resolution && variable.SequenceEqual(new long[] { 0, 40, 120, 160, 360 }),
+            "4K variable-rate source emits five full-size pictures without interpolation or dropped timing gaps");
+        var slow = new List<long>();
+        long end = OnlinePlayerDecoder.Decode(media.Url("slow.mp4"), 0, timeout.Token, _ => { },
+            (_, _, _, ms) => slow.Add(ms), (_, _) => { });
+        Check(slow.SequenceEqual(new long[] { 0, 1000, 2000 }) && end == 3000,
+            "The final silent frame remains visible for its entire second");
 
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         int live = 0;
         try
         {
             OnlinePlayerDecoder.Decode(media.Url("live.m3u8"), 0, cancel.Token, _ => { },
-                (_, _, _) => { if (++live == 4) cancel.Cancel(); }, (_, _) => { });
+                (_, _, _, _) => { if (++live == 4) cancel.Cancel(); }, (_, _) => { });
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         Check(live == 4 && !timeout.IsCancellationRequested, "Live playlist stops promptly on viewer cancellation");
@@ -64,6 +90,7 @@ internal static class OnlinePlayerTests
         private readonly TcpListener listener = new(IPAddress.Loopback, 0);
         private readonly Dictionary<string, byte[]> files = new();
         private readonly Task requests;
+        private volatile bool stopping;
         internal Uri Url(string file) => new($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/{file}");
 
         internal Media()
@@ -72,9 +99,15 @@ internal static class OnlinePlayerTests
             Directory.CreateDirectory(folder);
             try
             {
-                Generate(folder, "-f lavfi -i testsrc2=d=3:s=160x90:r=24,setsar=9/8 -f lavfi -i anullsrc=r=48000:cl=stereo " +
+                Generate(folder, "-f lavfi -i testsrc2=d=3:s=160x90:r=24,setsar=91/80 -f lavfi -i anullsrc=r=48000:cl=stereo " +
                     "-t 3 -c:v libx264 -preset ultrafast -threads 1 -g 24 -c:a aac -movflags +faststart movie.mp4");
                 Generate(folder, "-i movie.mp4 -c copy -hls_time 1 -hls_list_size 0 vod.m3u8");
+                Generate(folder, "-f lavfi -i color=c=red:s=1920x1080:r=60000/1001 -frames:v 30 " +
+                    "-c:v libx264 -preset ultrafast -threads 2 -movflags +faststart hd.mp4");
+                Generate(folder, "-f lavfi -i color=s=64x36:r=1:d=3 -c:v libx264 -preset ultrafast -movflags +faststart slow.mp4");
+                Generate(folder, "-f lavfi -i color=c=blue:s=3840x2160:r=25:d=0.4 " +
+                    "-vf \"select='eq(n,0)+eq(n,1)+eq(n,3)+eq(n,4)+eq(n,9)'\" -fps_mode vfr " +
+                    "-c:v libx264 -preset ultrafast -threads 2 -movflags +faststart variable.mp4");
                 foreach (string path in Directory.GetFiles(folder))
                     files["/" + Path.GetFileName(path)] = File.ReadAllBytes(path);
                 files["/live.m3u8"] = Encoding.ASCII.GetBytes(Encoding.ASCII.GetString(files["/vod.m3u8"])
@@ -103,7 +136,7 @@ internal static class OnlinePlayerTests
         {
             try
             {
-                while (true)
+                while (!stopping)
                 {
                     using var peer = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
                     try
@@ -128,11 +161,13 @@ internal static class OnlinePlayerTests
                     catch (IOException) { /* Seeks and stops close an outstanding connection. */ }
                 }
             }
-            catch (Exception e) when (e is SocketException or ObjectDisposedException) { }
+            // On .NET Framework, Stop just before Accept raises InvalidOperationException.
+            catch (Exception e) when (stopping && (e is SocketException or InvalidOperationException)) { }
         }
 
         public void Dispose()
         {
+            stopping = true;
             listener.Stop();
             requests.GetAwaiter().GetResult();
         }

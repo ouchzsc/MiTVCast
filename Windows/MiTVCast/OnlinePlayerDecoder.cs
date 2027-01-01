@@ -11,7 +11,10 @@ namespace MiTVCast;
 // bundled decoder. No browser, shell, subscription code or temporary movie.
 internal static class OnlinePlayerDecoder
 {
-    internal const int Rate = 30, BytesPerSecond = 48000 * 4;
+    internal const int BytesPerSecond = 48000 * 4;
+    // Uncompressed BGR24 in AVI uses a four-byte-aligned DIB row.
+    internal static int Stride(int width) => (width * 3 + 3) & ~3;
+
     internal static bool Accepts(Uri? uri) => uri is { IsAbsoluteUri: true }
         && OnlineFeed.ValidUrl(uri.OriginalString) != null;
 
@@ -27,15 +30,16 @@ internal static class OnlinePlayerDecoder
             "-rw_timeout 15000000 -max_pixels 33554432 -threads 4 -probesize 4194304 -analyzeduration 3000000 " +
             tls + seek + "-i \"" + uri.AbsoluteUri + "\" " +
             "-map 0:V:0 -map 0:a:0? -sn -dn -map_metadata -1 -filter_threads 2 " +
-            $"-c:v rawvideo -pix_fmt bgra -threads:v 1 -vf \"fps={Rate}," +
-            // Preserve display aspect for anamorphic broadcast video. WPF needs square pixels.
-            "scale='max(2,trunc(min(1280,min(ih,720)*dar)/2)*2)':'max(2,trunc(min(min(ih,720),1280/dar)/2)*2)',setsar=1\" " +
+            // Pass each decoded picture exactly once. The millisecond time base lets AVI
+            // represent unequal frame intervals with empty chunks instead of duplicate images.
+            "-c:v rawvideo -pix_fmt bgr24 -threads:v 1 -fps_mode passthrough -enc_time_base:v 1:1000 " +
+            "-vf \"scale='if(gt(sar,0),max(1,round(iw*sar)),iw)':ih,setsar=1\" " +
             "-af aresample=48000:async=1:first_pts=0 -c:a pcm_s16le -ac 2 -ar 48000 " +
             "-audio_preload 180000 -f avi pipe:1";
     }
 
-    internal static void Decode(Uri uri, int offset, CancellationToken token, Action<int> duration,
-        Action<byte[], int, int> video, Action<byte[], int> audio)
+    internal static long Decode(Uri uri, int offset, CancellationToken token, Action<int> duration,
+        Action<byte[], int, int, long> video, Action<byte[], int> audio)
     {
         token.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe"),
@@ -67,24 +71,25 @@ internal static class OnlinePlayerDecoder
             process.BeginErrorReadLine();
             using var input = new BinaryReader(process.StandardOutput.BaseStream, Encoding.ASCII);
             bool published = false;
-            ReadFrames(input, token, (bytes, width, height) =>
+            long videoEnd = ReadFrames(input, token, (bytes, width, height, milliseconds) =>
             {
                 int length = Volatile.Read(ref total);
                 if (!published && length > 0) { duration(length); published = true; }
-                video(bytes, width, height);
+                video(bytes, width, height, milliseconds);
             }, audio);
             process.WaitForExit();
             token.ThrowIfCancellationRequested();
             if (process.ExitCode != 0) throw new IOException();
             if (!published && total > 0) duration(total);
+            return videoEnd;
         }
         finally { Stop(); }
     }
 
     // Only the unindexed AVI generated above, never a network file. The pipe
     // interleaves both tracks, so a blocked reader also backpressures FFmpeg.
-    private static void ReadFrames(BinaryReader input, CancellationToken token,
-        Action<byte[], int, int> video, Action<byte[], int> audio)
+    private static long ReadFrames(BinaryReader input, CancellationToken token,
+        Action<byte[], int, int, long> video, Action<byte[], int> audio)
     {
         string Tag() => Encoding.ASCII.GetString(input.ReadBytes(4));
         void Require(string tag) { if (Tag() != tag) throw new InvalidDataException(); }
@@ -97,8 +102,14 @@ internal static class OnlinePlayerDecoder
         Require("hdrl");
         Require("avih");
         byte[] header = input.ReadBytes(hdrl - 8);
+        // The bundled muxer puts the video strh first. Check its dwScale and
+        // dwRate before counting each video chunk as a one-millisecond tick.
+        if (header.Length != hdrl - 8 || header.Length < 108 || Encoding.ASCII.GetString(header, 72, 4) != "strh" ||
+            Encoding.ASCII.GetString(header, 80, 4) != "vids" ||
+            BitConverter.ToInt32(header, 100) != 1 || BitConverter.ToInt32(header, 104) != 1000)
+            throw new InvalidDataException();
         int width = BitConverter.ToInt32(header, 36), height = BitConverter.ToInt32(header, 40);
-        if (width is < 1 or > 1280 || height is < 1 or > 720) throw new InvalidDataException();
+        if (width < 1 || height < 1 || (long)width * height > 33554432) throw new InvalidDataException();
         for (int i = 0; ; i++)
         {
             string tag = Tag();
@@ -108,16 +119,19 @@ internal static class OnlinePlayerDecoder
             input.ReadBytes(size - (tag == "LIST" ? 4 : 0) + (size & 1));
         }
 
-        var pixels = new byte[width * height * 4];
+        var pixels = new byte[Stride(width) * height];
+        var spare = new byte[pixels.Length];
         var pcm = new byte[65536];
         bool displayed = false;
+        long milliseconds = 0;
         while (true)
         {
             token.ThrowIfCancellationRequested();
             string tag = Tag();
-            if (tag.Length == 0 && displayed) return;
+            // Trailing empty ticks hold the last picture even for silent video.
+            if (tag.Length == 0 && displayed) return milliseconds;
             int count = input.ReadInt32();
-            if (tag == "00dc" && count == 0) continue;
+            if (tag == "00dc" && count == 0) { milliseconds++; continue; }
             bool picture = tag == "00dc" && count == pixels.Length;
             if (!picture && (tag != "01wb" || count <= 0 || count > pcm.Length || count % 4 != 0))
                 throw new InvalidDataException();
@@ -125,13 +139,18 @@ internal static class OnlinePlayerDecoder
             int got = 0;
             while (got < count)
             {
-                int n = input.Read(buffer, got, count - got);
+                // The FFmpeg stdout pipe emits 32 KiB blocks. Asking Windows to
+                // pin the entire remaining 4K frame for each block stalls decoding.
+                int n = input.Read(buffer, got, Math.Min(32768, count - got));
                 if (n == 0) throw new EndOfStreamException();
                 got += n;
             }
             if (picture)
             {
-                video(pixels, width, height);
+                video(pixels, width, height, milliseconds++);
+                // At most one frame remains queued for presentation. The consumer
+                // finishes using the previous buffer before returning this one.
+                (pixels, spare) = (spare, pixels);
                 displayed = true;
             }
             else audio(pcm, count);
