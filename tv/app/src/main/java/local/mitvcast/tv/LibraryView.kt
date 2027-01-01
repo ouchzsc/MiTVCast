@@ -148,16 +148,15 @@ internal class LibraryView(
         directory.index = directory.index.coerceAtMost((total - 1).coerceAtLeast(0))
         if (directory.index < offset) return fetch()
         val series = directory.name.takeIf { directory.series }
-        val showSeason = series != null && (count > BATCH || (0 until items.length()).mapNotNull {
-            LibraryCaption.season(items.getJSONObject(it).getString("name"))
-        }.distinct().size > 1)
-        entries = List(items.length()) { index ->
+        val names = List(items.length()) { index ->
             val item = items.getJSONObject(index)
-            val folder = item.getBoolean("folder")
-            val name = item.getString("name")
+            LibraryCaption.Item(item.getString("name"), item.getBoolean("folder"))
+        }
+        val titles = LibraryCaption.titles(names, series, paged = offset > 0 || count > names.size)
+        entries = names.mapIndexed { index, (name, folder) ->
+            val item = items.getJSONObject(index)
             Entry(item.getString("id"), name, folder, item.optLong("size", 0),
-                item.optInt("episodes", -1).takeIf { it >= 0 && folder },
-                LibraryCaption.title(name, folder, series, showSeason))
+                item.optInt("episodes", -1).takeIf { it >= 0 && folder }, titles[index])
         }
         finishRequest()
         action = if (entries.isEmpty()) Action.REFRESH else null

@@ -178,10 +178,10 @@ internal static class LibraryShelfTests
             for (int i = 0; i < episodes.Length; i++) shelf.SetPreview(episodes[i].Id, Poster(scenes[i]), 1600 + 43 * i);
             Layout();
             var episodeButton = Find(shelf.Movies, episodes[1].Name);
-            check(HasText(shelf.Feature, "第 1 集 · 走进森林") && HasText(episodeButton, "第 2 集 · 海边日出") &&
-                HasText(shelf.Movies, "第 3 集 · 入夜之后") && HasText(shelf.Movies, "第 4 集 · 山路尽头") &&
-                HasText(shelf.Movies, "第 5 集") && shelf.SectionTitle.Text == "山海之间",
-                "a single season uses compact numbers and preserves captions on both the feature and cards");
+            check(HasText(shelf.Feature, "第 1 集") && HasText(episodeButton, "第 2 集") &&
+                HasText(Find(shelf.Movies, episodes[2].Name), "第 3 集") && HasText(Find(shelf.Movies, episodes[3].Name), "第 4 集") &&
+                HasText(Find(shelf.Movies, episodes[4].Name), "第 5 集") && shelf.SectionTitle.Text == "山海之间",
+                "single-season feature and cards show just the episode number, without captions or repeated show names");
             Capture("library-episodes.png");
             Click(shelf.HeroButton);
             Click(episodeButton);
@@ -190,12 +190,12 @@ internal static class LibraryShelfTests
                 "compact labels keep original file names, tooltips and playback IDs");
             var secondSeason = new LibraryItem("next", "山海之间 S02E01 - 归途.mp4", false, 300);
             Show(new LibraryPage("show", 0, 2, new[] { episodes[0], secondSeason }), "山海之间", true);
-            check(HasText(shelf.Feature, "第 1 季 第 1 集 · 走进森林") && HasText(shelf.Movies, "第 2 季 第 1 集 · 归途"),
-                "equal episode numbers in different seasons remain distinct");
+            check(HasText(shelf.Feature, "第 1 季 · 第 1 集") && HasText(shelf.Movies, "第 2 季 · 第 1 集"),
+                "season numbers distinguish matching episodes without relying on captions");
             Show(new LibraryPage("show", 0, 33, new[] { episodes[0] }), "山海之间", true);
-            check(HasText(shelf.Feature, "第 1 季 第 1 集 · 走进森林"), "page one preserves the season even before seeing later pages");
+            check(HasText(shelf.Feature, "第 1 季 · 第 1 集"), "page one preserves the season even before seeing later pages");
             Show(new LibraryPage("show", 32, 33, new[] { secondSeason }), "山海之间", true);
-            check(HasText(shelf.Movies, "第 2 季 第 1 集 · 归途"), "later pages retain season numbers on cards");
+            check(HasText(shelf.Movies, "第 2 季 · 第 1 集"), "later pages retain season numbers on cards");
             var uncertain = new[] { "山海之间 S01E01-E03", "山海之间 第01集 预告片", "山海之间 2026", "别的故事 S02E02" };
             var mixed = new[] { episodes[0] }.Concat(uncertain.Select((name, i) => new LibraryItem("other" + i, name + ".mp4", false, 1)))
                 .Append(new LibraryItem("sub", "山海之间 第07集", true, 0)).ToArray();
@@ -206,6 +206,28 @@ internal static class LibraryShelfTests
             Show(new LibraryPage("show", 0, 2, new[] { episodes[0], otherCut }), "山海之间", true);
             check(HasText(shelf.Feature, "山海之间 S01E01 - 走进森林") && HasText(shelf.Movies, "山海之间 第01集 走进森林"),
                 "distinct names that would generate the same label stay distinguishable");
+            var extended = new LibraryItem("extended", "山海之间 S01E01 - 加长版.mp4", false, 300);
+            Show(new LibraryPage("show", 0, 3, new[] { episodes[0], extended, episodes[1] }), "山海之间", true);
+            check(HasText(shelf.Feature, "第 1 集 · 走进森林") &&
+                HasText(Find(shelf.Movies, extended.Name), "第 1 集 · 加长版") &&
+                HasText(Find(shelf.Movies, episodes[1].Name), "第 2 集"),
+                "different cuts retain distinct titles while other episodes stay compact");
+            var tagged = new[] { "山海之间.S01E01.Title.1080p.WEB-DL.mkv", "山海之间.EP02.海边日出.mp4", "山海之间.1x03.入夜之后.mp4" }
+                .Select((name, i) => new LibraryItem("format" + i, name, false, 300)).ToArray();
+            Show(new LibraryPage("show", 0, tagged.Length, tagged), "山海之间", true);
+            check(HasText(shelf.Feature, "第 1 集") && HasText(shelf.Movies, "第 2 集") && HasText(shelf.Movies, "第 3 集"),
+                "episode numbers stand alone with technical tags, EP and season x episode naming");
+            var numeric = new[] { "山海：远方 S02E01 - 归途", "山海：远方 S02E03 - 123", "山海：远方 S02E03-04", "山海：远方 S02E03-E04" }
+                .Select((name, i) => new LibraryItem("numeric" + i, name + ".mkv", false, 300)).ToArray();
+            Show(new LibraryPage("show", 0, numeric.Length, numeric), "山海：远方 第二季", true);
+            check(HasText(Find(shelf.Movies, numeric[1].Name), "第 3 集"),
+                "a spaced hyphen introduces a numeric episode title, not an episode range");
+            check(numeric.Skip(2).All(item => HasText(Find(shelf.Movies, item.Name), Path.GetFileNameWithoutExtension(item.Name))),
+                "tight numeric and E-prefixed episode ranges retain the full title");
+            Show(season, "山海之间");
+            check(HasText(shelf.Feature, "山海之间 S01E01 - 走进森林") &&
+                HasText(Find(shelf.Movies, episodes[1].Name), "山海之间 第02集 海边日出"),
+                "leaving episode view restores the original display titles on the same items");
 
             calls.Clear();
             shelf.ShowSources(screen, new[] { mac, local }, true);

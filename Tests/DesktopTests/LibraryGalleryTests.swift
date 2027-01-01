@@ -61,17 +61,52 @@ struct LibraryGalleryTests {
         let extra = Item(id: "extra", name: "别的节目.S01E03 特辑.mkv", folder: false, size: 24)
         let episodes = gallery([one, two, extra], in: series)
         #expect(episodes.feature == nil && episodes.tiles == [one, two, extra])
-        #expect(episodes.title(for: one) == "第 1 集 · 车站")
+        #expect(episodes.title(for: one) == "第 1 集")
         #expect(episodes.title(for: two) == "第 2 集")
         #expect(episodes.title(for: extra) == extra.displayTitle)
         #expect(gallery([one], in: collection).title(for: one) == one.displayTitle)
         #expect(gallery([one]).title(for: one) == one.displayTitle)
         let next = Item(id: "next", name: "山路 S02E01 - 重返.mkv", folder: false, size: 13)
         let seasons = gallery([one, next], in: series)
-        #expect(seasons.title(for: next) == "S02E01 · 重返")
-        #expect(seasons.title(for: one) == "S01E01 · 车站")
-        #expect(gallery([one], in: series, offset: VideoLibrary.pageSize).title(for: one) == "S01E01 · 车站")
+        #expect(seasons.title(for: next) == "第 2 季 · 第 1 集")
+        #expect(seasons.title(for: one) == "第 1 季 · 第 1 集")
+        #expect(gallery([one], in: series, offset: VideoLibrary.pageSize).title(for: one) == "第 1 季 · 第 1 集")
         #expect(one.name == "山路 S01E01 - 车站.mkv")
+    }
+
+    @Test func episodeCardsDropShowAndIndividualTitlesButKeepTheOriginalItems() {
+        let show = Item(id: "s2", name: "山路：归程 第二季", folder: true, size: 0, episodes: 10)
+        let items = (1...10).map { n in
+            Item(id: "e\(n)", name: String(format: "山路：归程 S02E%02d - %@.mkv", n, n == 3 ? "123" : "雨夜"), folder: false, size: 9)
+        }
+        let page = gallery(items, in: show)
+        #expect(page.tiles == items)
+        #expect(page.tiles.map { page.title(for: $0) } == (1...10).map { "第 \($0) 集" })
+    }
+
+    @Test func distinguishEditionsAndKeepUnrelatedOrAmbiguousNames() {
+        func file(_ name: String) -> Item { Item(id: name, name: name, folder: false, size: 1) }
+        let first = file("山路 S01E01 - 配音.mkv")
+        let second = file("山路 S01E01 - 原声.mkv")
+        let items = [file("山路.S01.E02.雨夜.mp4"), file("EP03 - 旅程.mp4"),
+                     file("第04集 风景.mkv"), file("05.mp4"), file("1x06 - 遇见.mkv")]
+        let ambiguous = [file("山路 S01E07-08.mkv"), file("山路 S01E09E10.mkv"),
+                         file("山路 S01E11 花絮.mp4"), file("番外.mp4"), file("另一部 S01E12.mkv"), folder]
+        let gallery = gallery([first, second] + items + ambiguous, in: series)
+        #expect(gallery.title(for: first) == "第 1 集 · 配音")
+        #expect(gallery.title(for: second) == "第 1 集 · 原声")
+        #expect(items.map { gallery.title(for: $0) } == (2...6).map { "第 \($0) 集" })
+        for item in ambiguous { #expect(gallery.title(for: item) == item.displayTitle) }
+    }
+
+    @Test func onlySeasonConflictsNeedSeasonLabelsAndContainersStayDistinct() {
+        let items = ["S01E01.mp4", "S02E01.mp4", "S02E02 远方.mkv", "S02E03.mp4", "S02E03.mkv"].map {
+            Item(id: $0, name: $0, folder: false, size: 1)
+        }
+        let page = gallery(items, in: series)
+        #expect(items.map { page.title(for: $0) } == [
+            "第 1 季 · 第 1 集", "第 2 季 · 第 1 集", "第 2 集", "S02E03.mp4", "S02E03.mkv"
+        ])
     }
 
     @Test func episodeContextAndPageAreRestoredAfterNestedNavigation() {

@@ -196,7 +196,7 @@ public partial class LibraryShelf : UserControl
         // Deliberately narrower than catalog detection. Ambiguous ranges, extras and unrelated
         // videos keep their full titles. Name remains the original file name for every tile.
         private static readonly Regex Episode = new(
-            @"(?<![a-z0-9])S(?<season>[0-9]{1,2})[ ._-]*E(?<number>[0-9]{1,3})(?![a-z0-9])" +
+            @"(?<![a-z0-9])(?:(?:S(?:eason)?[ ._-]*(?<season>[0-9]{1,2})[ ._-]*)?Ep?[ ._-]*|(?<season>[0-9]{1,2})x)(?<number>[0-9]{1,3})(?![a-z0-9])" +
             @"|(?:第\s*(?<season>[0-9]{1,2})\s*季\s*)?第\s*(?<number>[0-9]{1,4})\s*集",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex Extra = new(
@@ -213,30 +213,39 @@ public partial class LibraryShelf : UserControl
                 var match = Episode.Match(tile.Title);
                 if (!match.Success || match.NextMatch().Success) continue;
                 var season = match.Groups["season"];
-                string caption = tile.Title.Substring(match.Index + match.Length).TrimStart(Separators);
-                if (Regex.IsMatch(caption, @"^(?:[Ee]?[0-9]{1,3})(?:$|[ ._-])")) continue;
+                // Keep the separator until we distinguish "S02E03 - 123" from "S02E03-04".
+                string suffix = tile.Title.Substring(match.Index + match.Length);
+                string caption = suffix.TrimStart(Separators);
+                if (!Regex.IsMatch(suffix, @"^\s+-\s+[0-9]") &&
+                    Regex.IsMatch(caption, @"^(?:[~～至到–]\s*)?[Ee]?[0-9]{1,3}(?:$|[ ._-])")) continue;
                 episodes.Add((tile, tile.Title.Substring(0, match.Index).TrimEnd(Separators),
                     season.Success ? int.Parse(season.Value) : null, int.Parse(match.Groups["number"].Value), caption));
             }
 
             var shows = episodes.Where(e => e.Show.Length > 0).Select(e => e.Show).ToArray();
             bool common = shows.Length > 1 && shows.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1;
-            bool keepSeason = paged || episodes.Where(e => e.Season.HasValue).Select(e => e.Season).Distinct().Count() > 1;
-            var labels = new List<(Tile Tile, string Label)>();
+            var repeated = episodes.GroupBy(e => e.Number)
+                .Where(g => g.Where(e => e.Season.HasValue).Select(e => e.Season).Distinct().Count() > 1)
+                .Select(g => g.Key).ToArray();
+            var labels = new List<(Tile Tile, string Label, string Caption)>();
             foreach (var e in episodes)
             {
                 if (e.Show.Length > 0 && !common && !e.Show.Equals(folder, StringComparison.OrdinalIgnoreCase)) continue;
-                string season = keepSeason && e.Season.HasValue ? $"第 {e.Season} 季 " : "";
-                labels.Add((e.Tile, season + $"第 {e.Number} 集" + (e.Caption.Length == 0 ? "" : " · " + e.Caption)));
+                string season = e.Season.HasValue && (paged || repeated.Contains(e.Number)) ? $"第 {e.Season} 季 · " : "";
+                labels.Add((e.Tile, season + $"第 {e.Number} 集", e.Caption));
             }
             // Don't collapse distinct cuts of the same episode into indistinguishable cards.
             foreach (var group in labels.GroupBy(pair => pair.Label, StringComparer.OrdinalIgnoreCase))
-                if (group.Count() == 1)
+            {
+                bool multiple = group.Count() > 1;
+                if (multiple && group.Select(pair => pair.Caption).Distinct(StringComparer.OrdinalIgnoreCase).Count() != group.Count())
+                    continue;
+                foreach (var pair in group)
                 {
-                    var tile = group.First().Tile;
-                    tile.Title = group.Key;
-                    tile.Kind = "剧集";
+                    pair.Tile.Title = multiple && pair.Caption.Length > 0 ? $"{group.Key} · {pair.Caption}" : group.Key;
+                    pair.Tile.Kind = "剧集";
                 }
+            }
         }
 
         internal void Update(byte[]? bytes, int seconds)
