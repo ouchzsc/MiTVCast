@@ -19,11 +19,11 @@ struct DesktopPresentationTests {
             return DesktopSession(device: device, link: link, defaults: settings)
         }
         let first = session("one", "192.168.1.10")
-        #expect(first.quality == .smooth)
+        #expect(first.quality == .automatic)
         for quality in DesktopQuality.allCases {
             first.selectQuality(quality)
             #expect(session("one", "192.168.1.11").quality == quality)
-            #expect(session("two", "192.168.1.10").quality == .smooth)
+            #expect(session("two", "192.168.1.10").quality == .automatic)
         }
     }
 
@@ -37,6 +37,65 @@ struct DesktopPresentationTests {
             #expect(Int(edge.0) == w - 1 && Int(edge.1) == h - 1)
             if w * 9 != h * 16 {
                 #expect(DesktopCanvas.position(.zero, in: bounds, video: size, dragging: false) == nil)
+            }
+        }
+    }
+
+    @Test func viewportUsesPhysicalCanvasPixels() {
+        let points = CGSize(width: 960, height: 540.5)
+        #expect(DesktopWindowSync.viewport(points: points, scale: 2) == DesktopViewport(width: 1920, height: 1080))
+        #expect(DesktopWindowSync.viewport(points: points, scale: 1) == DesktopViewport(width: 960, height: 540))
+        #expect(DesktopWindowSync.viewport(points: .zero, scale: 2) == nil)
+        #expect(DesktopWindowSync.viewport(points: points, scale: .infinity) == nil)
+        let wall = CGSize(width: 5000, height: 3000)
+        #expect(DesktopWindowSync.viewport(points: wall, scale: 2) == DesktopViewport(width: 8192, height: 6000))
+    }
+
+    @Test func resizeWaitsForAckAndCoalescesChangesUntilDisconnect() throws {
+        let a = try #require(DesktopViewport(width: 1920, height: 1080))
+        let b = try #require(DesktopViewport(width: 2560, height: 1440))
+        let c = try #require(DesktopViewport(width: 3024, height: 1800))
+        var sync = DesktopWindowSync()
+        sync.measure(a)
+        #expect(sync.request() == nil)
+        sync.start(a)
+        #expect(sync.request() == nil)
+        sync.measure(b)
+        #expect(sync.request() == b)
+        sync.measure(a)
+        sync.measure(c)
+        #expect(sync.request() == nil)
+        sync.acknowledge()
+        #expect(sync.request() == c)
+        sync.acknowledge()
+        #expect(sync.request() == nil)
+        sync.measure(b)
+        #expect(sync.needsResize)
+        sync.start(nil)
+        #expect(sync.request() == nil)
+        sync.acknowledge()
+        #expect(sync.request() == nil)
+    }
+
+    @MainActor @Test func normalizedPointerKeepsEdgesAcrossChangesAndExcludesBars() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 960, height: 540)
+        let media = DesktopMedia()
+        defer { media.stop() }
+        let canvas = DesktopCanvas(client: DesktopClient(), media: media, size: bounds.size, normalized: true)
+        for (w, h) in [(1920, 1080), (3024, 1700), (2160, 3840), (3440, 1440)] {
+            canvas.beginResize()
+            #expect(canvas.resizing && !canvas.hasHeldInputs)
+            canvas.finishResize(CGSize(width: w, height: h))
+            #expect(!canvas.resizing)
+            let video = canvas.videoSize
+            let center = try #require(DesktopCanvas.position(CGPoint(x: 480, y: 270), in: bounds, video: video,
+                                                            dragging: false, normalized: true))
+            #expect(center.0 == 16384 && center.1 == 16384)
+            let edge = try #require(DesktopCanvas.position(CGPoint(x: -10, y: -10), in: bounds, video: video,
+                                                          dragging: true, normalized: true))
+            #expect(edge.0 == 0 && edge.1 == 32767)
+            if w * 9 != h * 16 {
+                #expect(DesktopCanvas.position(.zero, in: bounds, video: video, dragging: false, normalized: true) == nil)
             }
         }
     }

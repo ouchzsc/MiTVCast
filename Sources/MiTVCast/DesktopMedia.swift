@@ -21,11 +21,21 @@ final class DesktopMedia: @unchecked Sendable {
         self.renderer = layer.sampleBufferRenderer
     }
 
-    /// After dropping a reference frame, skip dependent frames until the
-    /// encoder supplies an IDR with a fresh set of SPS/PPS headers.
-    func submitVideo(_ data: Data, size: CGSize) {
+    // Keep the last displayed image while waiting for the new IDR. A same-size
+    // acknowledgment has no new parameter sets and must keep the current decoder.
+    func prepareForResize() {
         videoLock.withLock {
             guard !ended else { return }
+            renderer.flush()
+            format = nil
+        }
+    }
+
+    /// After dropping a reference frame, skip dependent frames until the
+    /// encoder supplies an IDR with a fresh set of SPS/PPS headers.
+    @discardableResult func submitVideo(_ data: Data, size: CGSize) -> Bool {
+        videoLock.withLock {
+            guard !ended else { return false }
             if renderer.requiresFlushToResumeDecoding || renderer.status == .failed {
                 renderer.flush()
                 format = nil
@@ -35,10 +45,12 @@ final class DesktopMedia: @unchecked Sendable {
                   let sample = try? frame.makeSample(format: &format, size: size) else {
                 if format != nil { renderer.flush() }
                 format = nil
-                return
+                return false
             }
             renderer.enqueue(sample)
-            if renderer.status != .failed { accepted += 1 }
+            guard renderer.status != .failed else { return false }
+            accepted += 1
+            return true
         }
     }
 

@@ -5,17 +5,20 @@ import Carbon.HIToolbox
 @MainActor final class DesktopCanvas: NSView {
     private let client: DesktopClient
     private let media: DesktopMedia
-    let videoSize: CGSize
+    private(set) var videoSize: CGSize
+    private let normalized: Bool
+    private(set) var resizing = false
     private var tracking: NSTrackingArea?
     private var buttons = Set<Int32>()
     private var keys = Set<Int>()
     private var modifiers: UInt8 = 0
     private var clickedToControl = false
 
-    init(client: DesktopClient, media: DesktopMedia, size: CGSize) {
+    init(client: DesktopClient, media: DesktopMedia, size: CGSize, normalized: Bool = false) {
         self.client = client
         self.media = media
         self.videoSize = size
+        self.normalized = normalized
         super.init(frame: .zero)
         wantsLayer = true
     }
@@ -37,7 +40,7 @@ import Carbon.HIToolbox
 
     private var focused: Bool {
         guard let window else { return false }
-        return NSApp.isActive && window.isKeyWindow && window.attachedSheet == nil &&
+        return !resizing && NSApp.isActive && window.isKeyWindow && window.attachedSheet == nil &&
             window.firstResponder === self && !isHiddenOrHasHiddenAncestor
     }
 
@@ -65,6 +68,18 @@ import Carbon.HIToolbox
         super.viewDidHide()
     }
 
+    var hasHeldInputs: Bool { !buttons.isEmpty || !keys.isEmpty || modifiers != 0 }
+
+    func beginResize() {
+        resizing = true
+        releaseHeldInputs()
+    }
+
+    func finishResize(_ size: CGSize) {
+        videoSize = size
+        resizing = false
+    }
+
     func releaseInput() {
         clickedToControl = false
         releaseHeldInputs()
@@ -89,20 +104,28 @@ import Carbon.HIToolbox
 
     // The AV layer aspect-fits the video. Ignore the bars, except that a drag
     // extending beyond an edge should still reach that edge and release there.
-    static func position(_ point: CGPoint, in bounds: CGRect, video: CGSize, dragging: Bool) -> (Int16, Int16)? {
+    static func position(_ point: CGPoint, in bounds: CGRect, video: CGSize, dragging: Bool,
+                         normalized: Bool = false) -> (Int16, Int16)? {
         guard video.width >= 1, video.height >= 1, video.width <= 32767, video.height <= 32767,
-              bounds.width > 0, bounds.height > 0, point.x.isFinite, point.y.isFinite else { return nil }
+              bounds.width > 0, bounds.height > 0, bounds.width.isFinite, bounds.height.isFinite,
+              bounds.midX.isFinite, bounds.midY.isFinite, point.x.isFinite, point.y.isFinite else { return nil }
         let scale = min(bounds.width / video.width, bounds.height / video.height)
         let x = (point.x - bounds.midX) / scale + video.width / 2
         let y = (bounds.midY - point.y) / scale + video.height / 2
         guard dragging || (x >= 0 && x <= video.width && y >= 0 && y <= video.height) else { return nil }
+        if normalized {
+            func coordinate(_ position: CGFloat, _ length: CGFloat) -> Int16 {
+                Int16((min(1, max(0, position / length)) * 32767).rounded())
+            }
+            return (coordinate(x, video.width), coordinate(y, video.height))
+        }
         return (Int16(min(video.width - 1, max(0, x))), Int16(min(video.height - 1, max(0, y))))
     }
 
     @discardableResult private func move(_ event: NSEvent, clicked: Bool = false) -> Bool {
-        guard event.window === window, !event.modifierFlags.contains(.command),
+        guard !resizing, event.window === window, !event.modifierFlags.contains(.command),
               let (x, y) = Self.position(convert(event.locationInWindow, from: nil), in: bounds,
-                                        video: videoSize, dragging: !buttons.isEmpty) else { return false }
+                                        video: videoSize, dragging: !buttons.isEmpty, normalized: normalized) else { return false }
         if clicked {
             window?.makeFirstResponder(self)
             clickedToControl = focused

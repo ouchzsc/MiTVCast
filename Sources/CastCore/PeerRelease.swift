@@ -22,7 +22,7 @@ public struct PeerRelease: Sendable {
         }
     }
 
-    private static func numbers(_ text: String) -> [UInt16]? {
+    static func numbers(_ text: String) -> [UInt16]? {
         let parts = text.split(separator: ".", omittingEmptySubsequences: false)
         guard (2...3).contains(parts.count) else { return nil }
         var result = [UInt16]()

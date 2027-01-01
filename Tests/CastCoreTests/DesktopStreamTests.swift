@@ -11,11 +11,14 @@ import Testing
         let listener = try NWListener(using: params)
         defer { listener.cancel() }
         let pixels = Data(repeating: 0x35, count: 180_231) + Data([0x7f])
+        let resize = Data([255, 255, 255, 255, 7, 128, 4, 56])
         let header = Data([0, 0, 0, 5])
         listener.newConnectionHandler = { peer in
             peer.start(queue: .main)
             peer.send(content: pixels.prefix(11), completion: .idempotent)
-            peer.send(content: pixels.dropFirst(11) + header + Data([1, 2, 3]),
+            peer.send(content: pixels.dropFirst(11) + resize.prefix(1), completion: .idempotent)
+            peer.send(content: resize[1..<5], completion: .idempotent)
+            peer.send(content: resize.dropFirst(5) + header + Data([1, 2, 3]),
                       contentContext: .finalMessage, completion: .contentProcessed { _ in peer.cancel() })
         }
         listener.start(queue: .main)
@@ -36,6 +39,8 @@ import Testing
         #expect(await DesktopStream.readExactly(8_388_609, from: client) == nil)
         let body = await DesktopStream.readExactly(pixels.count, from: client)
         #expect(body == pixels)
+        #expect(await DesktopStream.readExactly(4, from: client) == resize.prefix(4))
+        #expect(await DesktopStream.readExactly(4, from: client) == resize.suffix(4))
         #expect(await DesktopStream.readExactly(4, from: client) == header)
         #expect(await DesktopStream.readExactly(5, from: client) == nil)
     }
@@ -145,10 +150,16 @@ import Testing
         let ticket = try #require(DesktopInvitation(address: "192.168.1.18", offer: "MCD1:" + hash, identity: id))
         let nonce = PeerMessage.randomID()
         let challenge = Data(nonce.utf8)
-        for mode: UInt8 in 0...8 {
-            let response = try ticket.answer(challenge, mode: mode)
+        let viewport = try #require(DesktopViewport(width: 2560, height: 1440))
+        for mode: UInt8 in 0...9 {
+            let quality = try #require(DesktopQuality(rawValue: mode))
+            let wire = try DesktopWire(quality: quality, viewport: mode == 9 ? viewport : nil)
+            let response = try wire.answer(challenge, using: ticket)
             #expect(response.first == mode)
-            let fields = String(decoding: response.dropFirst(), as: UTF8.self).split(separator: ".")
+            let suffix = mode == 9 ? Data([5, 10, 0, 5, 160]) : Data()
+            #expect(response.suffix(suffix.count) == suffix)
+            let proof = response.dropFirst().dropLast(suffix.count)
+            let fields = String(decoding: proof, as: UTF8.self).split(separator: ".")
             try #require(fields.count == 2)
             let bytes = try #require(Data(base64Encoded: String(fields[0])))
             let key = try P256.Signing.PublicKey(x963Representation: bytes)
@@ -157,13 +168,13 @@ import Testing
             let signature = try P256.Signing.ECDSASignature(rawRepresentation: raw)
             let header = "MCD1|\(hash)|\(nonce)|\(mode)"
             #expect(key.isValidSignature(signature, for: Data(header.utf8)))
-            #expect(!key.isValidSignature(signature, for: Data("MCD1|\(hash)|\(nonce)|\((mode + 1) % 9)".utf8)))
+            #expect(!key.isValidSignature(signature, for: Data("MCD1|\(hash)|\(nonce)|\((mode + 1) % 10)".utf8)))
         }
         for malformed in [Data(), Data(nonce.dropFirst().utf8), challenge + Data([0]), Data(repeating: 255, count: 32),
                           Data(repeating: 65, count: 32)] {
             #expect(throws: PeerFailure.self) { try ticket.answer(malformed, mode: 0) }
         }
-        for mode: UInt8 in [9, 127, 255] {
+        for mode: UInt8 in [10, 127, 255] {
             #expect(throws: PeerFailure.self) { try ticket.answer(challenge, mode: mode) }
         }
     }

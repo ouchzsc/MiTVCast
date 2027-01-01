@@ -2,6 +2,42 @@ import AppKit
 import CastCore
 import Observation
 
+// Only one change can be in flight. Keep the latest canvas even while the
+// initial invitation or a previous encoder change is still being processed.
+struct DesktopWindowSync {
+    private(set) var latest: DesktopViewport?
+    private(set) var sent: DesktopViewport?
+    private(set) var pendingSince: ContinuousClock.Instant?
+
+    static func viewport(points: CGSize, scale: CGFloat) -> DesktopViewport? {
+        let w = points.width * scale, h = points.height * scale
+        guard scale > 0, w.isFinite, h.isFinite, w >= 2, h >= 2 else { return nil }
+        // The host already caps each picture dimension at 4096, so a larger
+        // canvas axis cannot further constrain its aspect fit.
+        return DesktopViewport(width: Int(min(w, 8192)) & ~1, height: Int(min(h, 8192)) & ~1)
+    }
+
+    mutating func measure(_ viewport: DesktopViewport?) {
+        latest = viewport
+    }
+
+    mutating func start(_ viewport: DesktopViewport?) {
+        sent = viewport
+        pendingSince = nil
+    }
+
+    var needsResize: Bool { sent != nil && latest != nil && latest != sent && pendingSince == nil }
+
+    mutating func request(now: ContinuousClock.Instant = .now) -> DesktopViewport? {
+        guard needsResize else { return nil }
+        pendingSince = now
+        sent = latest
+        return sent
+    }
+
+    mutating func acknowledge() { pendingSince = nil }
+}
+
 @MainActor @Observable
 final class DesktopSession {
     enum Phase: Equatable {
@@ -15,6 +51,9 @@ final class DesktopSession {
     private(set) var quality: DesktopQuality
     private(set) var phase = Phase.idle
     private(set) var metrics = ""
+    private(set) var legacyQuality: DesktopQuality?
+    @ObservationIgnored private var sync = DesktopWindowSync()
+    @ObservationIgnored private var resizeWork: Task<Void, Never>?
     private(set) var canvas: DesktopCanvas?
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored private var client: DesktopClient?
@@ -47,6 +86,27 @@ final class DesktopSession {
         phase = .idle
     }
 
+    func measure(_ viewport: DesktopViewport?) {
+        guard sync.latest != viewport else { return }
+        sync.measure(viewport)
+        scheduleResize()
+    }
+
+    private func scheduleResize() {
+        resizeWork?.cancel()
+        guard phase == .live, sync.needsResize, let client else { return }
+        resizeWork = Task { [weak self, weak client] in
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard let self, let client, self.client === client, let canvas = self.canvas else { return }
+            // A drag or key press may have started during the debounce interval.
+            if canvas.hasHeldInputs { self.scheduleResize(); return }
+            guard let viewport = self.sync.request() else { return }
+            canvas.beginResize()
+            do { try client.requestResize(viewport) }
+            catch { self.stop(reason: error.localizedDescription) }
+        }
+    }
+
     func connect() {
         guard !busy else { return }
         guard let target = link.desktopDestination(for: device) else {
@@ -60,20 +120,42 @@ final class DesktopSession {
         work = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
             do {
+                // Request the invitation first. A Windows host that hasn't seen
+                // this Mac yet only initiates mutual discovery for desk1.
                 let invitation = try await self.link.openDesktop(self.device)
                 try Task.checkCancellation()
+                var mode = self.quality
+                var viewport: DesktopViewport?
+                if mode == .automatic {
+                    let version = try await self.link.desktopHostVersion(self.device)
+                    try Task.checkCancellation()
+                    guard let measured = self.sync.latest else {
+                        throw PeerFailure("暂时无法获取窗口大小，请展开窗口后重试。")
+                    }
+                    mode = mode.resolved(hostVersion: version, viewport: measured)
+                    if mode == .automatic { viewport = measured }
+                    else { self.legacyQuality = mode }
+                }
                 guard self.link.desktopDestination(for: self.device) == target else { throw PeerFailure(Self.changed) }
                 self.phase = .starting
                 let media = DesktopMedia()
                 self.media = media
-                let size = try await client.start(invitation, quality: self.quality, media: media) { [weak self, weak client] reason in
+                self.sync.start(viewport)
+                let size = try await client.start(invitation, quality: mode, viewport: viewport, media: media,
+                                                  onResize: { [weak self, weak client] size in
+                    guard let self, let client, self.client === client else { return }
+                    self.canvas?.finishResize(size)
+                    self.sync.acknowledge()
+                    self.scheduleResize()
+                }) { [weak self, weak client] reason in
                     guard let self, let client, self.client === client else { return }
                     self.stop(reason: reason)
                 }
                 try Task.checkCancellation()
                 guard self.link.desktopDestination(for: self.device) == target else { throw PeerFailure(Self.changed) }
-                self.canvas = DesktopCanvas(client: client, media: media, size: size)
+                self.canvas = DesktopCanvas(client: client, media: media, size: size, normalized: mode == .automatic)
                 self.phase = .live
+                self.scheduleResize()
             } catch {
                 if self.client === client { self.stop(reason: error.localizedDescription) }
             }
@@ -103,6 +185,10 @@ final class DesktopSession {
                     lastSample = now
                     continue
                 }
+                if let start = self.sync.pendingSince, now - start > .seconds(12) {
+                    self.stop(reason: "Windows 调整画面超时，请重新连接或选择固定画质。")
+                    return
+                }
                 let frames = client.frames
                 if frames != lastFrames { lastFrame = now }
                 if now - lastFrame > .seconds(12) {
@@ -129,6 +215,10 @@ final class DesktopSession {
         work = nil
         monitor?.cancel()
         monitor = nil
+        resizeWork?.cancel()
+        resizeWork = nil
+        sync.start(nil)
+        legacyQuality = nil
         previous?.close()
         media?.stop()
         media = nil
