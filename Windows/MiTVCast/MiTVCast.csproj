@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="MiTVCast.ico" />
+    <Resource Include="..\..\Resources\DeviceArt\*.png" Link="DeviceArt\%(Filename)%(Extension)" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Security" />

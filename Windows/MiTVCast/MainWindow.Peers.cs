@@ -26,6 +26,7 @@ public partial class MainWindow
     private void ConfigurePeers()
     {
         peers = new PeerHost(UpgradeProfile.SettingsFile, HandlePeerAsync, acceptLanUpdate: AcceptLanUpdate);
+        peers.Changed += RefreshDevices;
         var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
         ContentRendered += FirstRender;
         void FirstRender(object? sender, EventArgs argsIgnored)
@@ -37,6 +38,7 @@ public partial class MainWindow
                 peers.Restore(App.ExpectedProfile);
                 if (App.ExpectedProfile != null) UpgradeProfile.ConfirmRestored();
                 restored = true;
+                RefreshDevices();
                 RenderTray();
                 if (args.Contains("--setup-peers")) ShowPeers(this, new RoutedEventArgs());
                 else if (args.Contains("--background") && tray != null) Hide();
@@ -157,6 +159,7 @@ public partial class MainWindow
     private void DisposePeers()
     {
         StopDesktop();
+        if (peers != null) peers.Changed -= RefreshDevices;
         peers?.Dispose();
         RemoveTray();
     }

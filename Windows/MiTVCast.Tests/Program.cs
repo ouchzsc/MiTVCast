@@ -116,6 +116,9 @@ internal static class Program
         }
         else File.WriteAllBytes(path, Enumerable.Range(0, 100000).Select(i => (byte)i).ToArray());
         var data = File.ReadAllBytes(path);
+        DevicePanelTests.Run(Check);
+        HomeDeviceTests.Run(Check);
+        DeviceHomeTests.Run(folder, Check);
         await PlayerTests.RunAsync(path, Check);
         await ThumbnailTests.RunAsync(folder, audio, Check);
         await SharingTests.RunAsync(folder, path, tv, audio, Check);
@@ -220,6 +223,12 @@ internal static class Program
             Check(receiver.LastTitle == "投屏 & 测试" && receiver.Requests == 2 && receiver.Download!.SequenceEqual(data),
                 "nested XML title, metadata retry, Play 701 and exact video bytes");
             Capture(window, Path.Combine(folder, "playing.png"));
+            Click(window.CastBack);
+            Check(window.HomePage.IsVisible && window.ResumeCast.IsVisible && receiver.Stops == 0,
+                "Device navigation keeps live playback and exposes its return action");
+            Click(window.ResumeCast);
+            Check(window.CastPage.IsVisible && window.PauseButton.IsEnabled && receiver.Stops == 0,
+                "Return to the same active player without another start or stop");
             Click(window.PauseButton);
             await Wait(() => receiver.State == "PAUSED_PLAYBACK" && window.PauseButton.IsEnabled, "pause");
             Click(window.PauseButton);

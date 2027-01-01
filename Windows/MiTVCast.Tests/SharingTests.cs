@@ -221,6 +221,10 @@ internal static class SharingTests
                 "pinned selection reaches the TV over HTTP");
             await player.SendAsync(new { op = "state", state = "PLAYING", elapsed = 1, duration = 24, url });
             await WaitAsync(() => window.PauseButton.IsEnabled);
+            Click(window.CastBack);
+            check(window.HomeSharing.IsVisible && window.ResumeCast.IsVisible && window.Sharing.Online,
+                "Active sharing remains visible and connected alongside playback on the home screen");
+            Click(window.ResumeCast);
             await channel.SendAsync(new { op = "select", id = item });
             var busy = new TVMessage(await channel.ReadAsync());
             check(busy.Operation == "libraryError" && busy.Text("error")!.Contains("正在投屏"), "busy playback cannot be replaced by a selection");

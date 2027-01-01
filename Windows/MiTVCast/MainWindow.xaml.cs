@@ -59,7 +59,7 @@ public partial class MainWindow : Window
         VersionText.Text = VersionLabel;
         var icon = BitmapFrame.Create(new Uri("pack://application:,,,/MiTVCast;component/MiTVCast.ico"));
         Icon = icon;
-        Logo.Source = icon.Decoder.Frames.OrderBy(f => Math.Abs(f.PixelWidth - 64)).First();
+        RefreshDevices();
         refreshTimer.Tick += Refresh;
         Render();
     }
@@ -149,6 +149,7 @@ public partial class MainWindow : Window
         TVs.SelectedItem = rows.FirstOrDefault(r => r.IP == selected?.IP);
         ShowServices(selected);
         updating = false;
+        RefreshDevices();
     }
 
     private void ShowServices(Renderer? renderer)
@@ -197,6 +198,7 @@ public partial class MainWindow : Window
 
     private async void DropFiles(object sender, DragEventArgs e)
     {
+        OpenCast(sender, e);
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length == 1)
             await LoadAsync(files[0]);
         else Message("请一次拖入一个本地视频文件。");
@@ -217,6 +219,7 @@ public partial class MainWindow : Window
 
     internal async Task LoadAsync(string path, LibraryVideo? selection = null)
     {
+        ShowPage(CastPage);
         if (playback != null) { Message("请先停止当前投屏，再更换视频。"); return; }
         try
         {
@@ -257,6 +260,7 @@ public partial class MainWindow : Window
     private async Task BeginAsync(Renderer target)
     {
         if (movie == null || playback != null || busy) return;
+        ShowPage(CastPage);
         busy = true;
         note = null;
         Message(null);
@@ -375,7 +379,9 @@ public partial class MainWindow : Window
     {
         if (Services.IsDropDownOpen || AddressPopup.IsOpen || SharePopup.IsOpen) return;
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.O) Choose(this, e);
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) Refresh(this, e);
+        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) RefreshHome(this, e);
+        else if (e.Key == Key.Escape && !HomePage.IsVisible) GoHome(this, e);
+        else if (!CastPage.IsVisible || e.OriginalSource is Button) return;
         else if (e.Key == Key.Return && CastButton.IsEnabled) Cast(this, e);
         else if (e.Key == Key.Space && playback != null && PauseButton.IsEnabled) Toggle(this, e);
         else return;
@@ -386,6 +392,8 @@ public partial class MainWindow : Window
     {
         Warning.Text = text;
         Warning.Visibility = Show(!string.IsNullOrEmpty(text));
+        HomeNotice.Text = text;
+        HomeNotice.Visibility = Warning.Visibility;
     }
 
     private static Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
@@ -401,6 +409,7 @@ public partial class MainWindow : Window
         bool live = Audio.IsChecked == true;
 
         RenderSharing();
+        RenderHomeState();
         AddTVButton.IsEnabled = !active;
         TVs.IsEnabled = Services.IsEnabled = Audio.IsEnabled = !active;
         RefreshButton.IsEnabled = !active && !searching;

@@ -32,6 +32,13 @@ internal partial class PeerWindow : Window
 
     private static Visibility ShowIf(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
 
+    internal void SelectPeer(string id)
+    {
+        selected = id;
+        Feedback("");
+        Render();
+    }
+
     private void Render()
     {
         rendering = true;
