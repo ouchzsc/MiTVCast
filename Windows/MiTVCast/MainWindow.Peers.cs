@@ -23,12 +23,11 @@ public partial class MainWindow
 
     internal void PrepareForUpdateExit() => quitting = true;
 
-    private void ConfigurePeers()
+    private void ConfigurePeers(string[] args)
     {
         peers = new PeerHost(UpgradeProfile.SettingsFile, HandlePeerAsync, acceptLanUpdate: AcceptLanUpdate);
         AttachLibrary(new DesktopLibrary(this, peers));
         peers.Changed += RefreshDevices;
-        var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
         ContentRendered += FirstRender;
         void FirstRender(object? sender, EventArgs argsIgnored)
         {
@@ -57,9 +56,12 @@ public partial class MainWindow
                 }
                 Message("无法恢复电脑互控。" + ex.Message);
             }
+            Intro.Begin(IsActive && ShowActivated && WindowState != WindowState.Minimized
+                && HomePage.IsVisible && !OverlayVisible && playback == null);
         }
         Closing += (_, e) =>
         {
+            Intro.Finish();
             if (quitting || tray == null || peers?.Enabled != true || Application.Current?.Dispatcher.HasShutdownStarted == true) return;
             e.Cancel = true;
             peerWindow?.Close();
@@ -84,6 +86,7 @@ public partial class MainWindow
         var device = peers.Devices.FirstOrDefault(d => d.Id == sender);
         if (device?.Address == null || device.Platform != "Mac" || !peers.CanShareWith(sender, device.Address))
             throw new IOException("请在 Mac 刷新电脑列表后重试。");
+        Intro.Finish();
         var share = new DesktopShare(peers, device, () =>
         {
             desktopShare = null;
@@ -120,6 +123,7 @@ public partial class MainWindow
 
     private void Reveal()
     {
+        Intro.Finish();
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
@@ -213,6 +217,7 @@ public partial class MainWindow
         switch (op)
         {
             case "play":
+                Intro.Finish();
                 if (playback != null) throw new IOException("正在投屏。暂停后请使用「继续」。");
                 if (!CastButton.IsEnabled || Target == null || libraryMovie != null)
                     throw new IOException("请先在对方电脑上选择本地视频和电视。");

@@ -61,7 +61,7 @@ public partial class MainWindow
         var name = active ? Path.GetFileName(Sharing.Root) : null;
         ShareName.Text = active ? (string.IsNullOrEmpty(name) ? "电脑视频" : name) : "共享目录";
         ShareButton.Foreground = (Brush)FindResource(active ? "Mint" : "Muted");
-        ShareButton.ToolTip = active ? "管理共享目录 · " + Sharing.Status : "用电视遥控器浏览本机视频和种子文件";
+        ShareButton.ToolTip = active ? "管理共享目录 · " + Sharing.Status : "用电视遥控器浏览本机视频";
         ShareLight.Visibility = SharePath.Visibility = ShareStatus.Visibility = EndSharing.Visibility = Show(active);
         ShareLight.Fill = Sharing.Online ? (Brush)FindResource("Mint") : Brushes.Orange;
         SharePath.Text = Sharing.Root;
@@ -71,7 +71,7 @@ public partial class MainWindow
         PickFolder.Content = active ? "重新选择…" : "选择目录…";
         ShareHint.Text = peers?.Enabled == false ? "请先在本机设置中开启局域网互联。" : playback != null ? "投屏结束后可更换目录。停止电视共享也会中断从该共享发起的播放。" :
             target == null ? "请在电视上打开 MiTVCast 并选中这台电视。也可以点「＋」输入接收地址。电视自带的 DLNA 仅支持单文件投屏。" :
-            $"允许 {target.IP} 浏览视频和 .torrent 文件，并按需显示同名封面或视频缩略图。下次启动时自动恢复共享。";
+            $"允许 {target.IP} 浏览视频，并按需显示同名封面或视频缩略图。下次启动时自动恢复共享。";
     }
 
     private void ShowShare(object sender, RoutedEventArgs e)
@@ -98,9 +98,8 @@ public partial class MainWindow
             SelectedPath = Sharing.Root ?? Environment.GetFolderPath(Environment.SpecialFolder.MyVideos)
         };
         if (picker.ShowDialog(new DialogOwner(this)) != Forms.DialogResult.OK) return;
-        if (MessageBox.Show(this, $"将以下目录及子目录中的视频和 .torrent 文件共享给 {target.IP}？\r\n\r\n{picker.SelectedPath}\r\n\r\n" +
-            "电视浏览时可按需获取视频画面和同文件夹下与视频或种子同名的 JPG、JPEG、PNG 封面缩略图。\r\n" +
-            "种子可能包含私人链接。打开种子时，文件会发送给电视，由电视下载和缓存视频。\r\n" +
+        if (MessageBox.Show(this, $"将以下目录及子目录中的视频共享给 {target.IP}？\r\n\r\n{picker.SelectedPath}\r\n\r\n" +
+            "电视浏览时可按需获取视频画面和同文件夹下与视频同名的 JPG、JPEG、PNG 封面缩略图。\r\n" +
             "连接成功后，下次启动将自动恢复共享。请仅在可信的局域网内使用。", "共享此目录",
             MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         if (peers?.Enabled == false || playback != null || lifetime.IsCancellationRequested) return;
@@ -130,6 +129,7 @@ public partial class MainWindow
 
     private async Task PlayFromLibraryAsync(LibraryVideo video, Renderer tv, CancellationToken token)
     {
+        Intro.Finish();
         // The remote can return to the list and select another title between status polls.
         if (!busy && playback?.ReceiverStopped == true) Finish(null);
         if (busy || playback != null || inspecting != null) throw new PlaybackBusyException();

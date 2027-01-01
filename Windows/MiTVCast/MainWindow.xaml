@@ -148,6 +148,7 @@
             <Grid.Style>
                 <Style TargetType="Grid">
                     <Style.Triggers>
+                        <DataTrigger Binding="{Binding Visibility, ElementName=Intro}" Value="Visible"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
                         <DataTrigger Binding="{Binding Visibility, ElementName=LocalSettings}" Value="Visible"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
                         <DataTrigger Binding="{Binding Visibility, ElementName=DialogShade}" Value="Visible"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
                     </Style.Triggers>
@@ -185,6 +186,10 @@
                     </ItemsControl>
                 </StackPanel>
             </ScrollViewer>
+            <StackPanel Grid.Row="1" x:Name="FirstSearch" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center">
+                <TextBlock Text="选择设备" FontSize="31" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,16"/>
+                <TextBlock Text="正在查找设备…" FontSize="15" Foreground="{StaticResource Muted}" HorizontalAlignment="Center"/>
+            </StackPanel>
             <StackPanel x:Name="SingleDevice" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Image Width="248" Height="155" Source="/MiTVCast;component/DeviceArt/win.png" RenderOptions.BitmapScalingMode="HighQuality"/>
                 <TextBlock x:Name="SingleTitle" FontWeight="SemiBold" FontSize="25" Margin="0,18,0,8" TextAlignment="Center"/>
@@ -471,5 +476,6 @@
                 </StackPanel>
             </Border>
         </Grid>
+        <local:StartupIntro x:Name="Intro" Visibility="Collapsed" AutomationProperties.Name="MiTVCast，按任意键或点击跳过"/>
     </Grid>
 </Window>

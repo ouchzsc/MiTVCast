@@ -11,8 +11,8 @@ public partial class MainWindow
     // Entry TV controls the back route. The output may be changed independently.
     private HomeDevice? selectedTV, outputTV, shelfSource;
     private LibraryPage? visiblePage;
-    private readonly Stack<(string Id, string Name, int Offset)> parents = new();
-    private (string Id, string Name, int Offset) folder;
+    private readonly Stack<(string Id, string Name, int Offset, bool Series)> parents = new();
+    private (string Id, string Name, int Offset, bool Series) folder;
     private int browseVersion;
     private bool? pausedLibrary;
     private bool offline, denied;
@@ -105,7 +105,7 @@ public partial class MainWindow
     {
         shelfSource = source;
         outputTV = selectedTV;
-        folder = ("", "共享视频", 0);
+        folder = ("", "共享视频", 0, false);
         parents.Clear();
         ShowPage(Shelf);
         LoadShelf();
@@ -177,9 +177,11 @@ public partial class MainWindow
             if (version != browseVersion) return;
             visiblePage = page;
             folder.Offset = page.Offset;
-            Shelf.ShowVideos(source, BackLabel, folder.Name, outputTV?.Name ?? "这台电脑", page.Total, page.Offset, page.Items);
+            Shelf.ShowVideos(source, BackLabel, folder.Name, outputTV?.Name ?? "这台电脑", page.Total, page.Offset,
+                page.Items, folder.Series);
             // Stop loading as soon as the user navigates; only one peer request at a time.
-            foreach (var item in page.Items.Where(i => !i.Folder && !i.Name.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase)))
+            foreach (var item in page.Items.Where(i => LibraryShelf.Displayable(i) && (!i.Folder || i.Episodes != null))
+                         .OrderByDescending(i => i.Id == Shelf.FeaturedId))
             {
                 if (version != browseVersion) return;
                 await thumbnails.WaitAsync(lifetime.Token);
@@ -206,15 +208,11 @@ public partial class MainWindow
         if (item.Folder)
         {
             parents.Push(folder);
-            folder = (item.Id, item.Name, 0);
+            folder = (item.Id, item.Name, 0, item.Episodes > 0);
             LoadShelf();
             return;
         }
-        if (item.Name.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase))
-        {
-            Notice("请在电视端打开", "种子文件请在 MiTVCast 电视端浏览和播放。");
-            return;
-        }
+        if (!LibraryShelf.Displayable(item)) return;
         if (screening != null && screening.TV != outputTV?.Id)
         {
             OpenDialog("已有投屏在进行", "请先返回播放并结束当前投屏。", "返回播放", () =>

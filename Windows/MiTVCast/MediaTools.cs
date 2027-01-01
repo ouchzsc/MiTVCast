@@ -47,16 +47,18 @@ internal static class MediaTools
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
     }
 
-    // For automatic TV previews the child receives only a bounded prefix of the verified file.
+    // For automatic previews the child receives only a bounded prefix of the verified file.
     // Pipe-only input and a fixed demuxer exclude playlists, file references and network protocols.
-    internal static MemoryStream? Thumbnail(Stream file, string extension, CancellationToken token)
+    internal static MemoryStream? Thumbnail(Stream file, string extension, CancellationToken token,
+        ThumbnailProfile profile = ThumbnailProfile.Legacy)
     {
         if (!Available || token.IsCancellationRequested || !VideoServer.Formats.ContainsKey(extension)) return null;
+        int width = ThumbnailImage.Width(profile);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(2500);
         using var proc = Start($"-v quiet -f {Demuxer(extension)} -threads 1 -max_pixels 33554432 " +
             "-probesize 2097152 -analyzeduration 1000000 -i pipe:0 -map 0:V:0 -frames:v 1 -an -sn " +
-            "-map_metadata -1 -filter_threads 1 -vf scale=384:216:force_original_aspect_ratio=decrease " +
+            $"-map_metadata -1 -filter_threads 1 -vf \"scale='min({width},iw)':'min({width * 9 / 16},ih)':force_original_aspect_ratio=decrease\" " +
             "-threads 1 -c:v mjpeg -q:v 3 -f image2pipe pipe:1", pipeInput: true);
         using var kill = timeout.Token.Register(() => Kill(proc));
         proc.BeginErrorReadLine();

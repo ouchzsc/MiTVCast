@@ -7,12 +7,20 @@ using System.Windows.Media.Imaging;
 
 namespace MiTVCast;
 
+// The two TV profiles share the original socket payload limit.
+internal enum ThumbnailProfile { Legacy, TV, Desktop }
+
 internal static class ThumbnailImage
 {
     internal const int MaxCoverBytes = 8 * 1024 * 1024;
     internal const int MaxJpegBytes = 24 * 1024;
+    internal const int MaxDesktopJpegBytes = 64 * 1024;
 
-    public static byte[]? Cover(Stream stream, bool png, CancellationToken token)
+    internal static int Width(ThumbnailProfile profile) =>
+        profile is ThumbnailProfile.Desktop or ThumbnailProfile.TV ? 768 : 384;
+
+    public static byte[]? Cover(Stream stream, bool png, CancellationToken token,
+        ThumbnailProfile profile = ThumbnailProfile.Legacy)
     {
         try
         {
@@ -24,56 +32,61 @@ internal static class ThumbnailImage
             BitmapDecoder decoder = png
                 ? new PngBitmapDecoder(stream, options, BitmapCacheOption.None)
                 : new JpegBitmapDecoder(stream, options, BitmapCacheOption.None);
-            return Encode(decoder.Frames[0], token);
+            return Encode(decoder.Frames[0], token, profile);
         }
         catch (Exception) when (!token.IsCancellationRequested) { return null; }
     }
 
-    public static byte[]? Video(string path, Stream video, CancellationToken token)
+    public static byte[]? Video(string path, Stream video, CancellationToken token,
+        ThumbnailProfile profile = ThumbnailProfile.Legacy)
     {
         token.ThrowIfCancellationRequested();
         try
         {
-            var cached = CachedThumbnail(path, token);
+            var cached = CachedThumbnail(path, token, profile);
             if (cached != null) return cached;
         }
         catch (Exception) when (!token.IsCancellationRequested) { }
         token.ThrowIfCancellationRequested();
         if (!MediaTools.Available) return null;
-        using var frame = MediaTools.Thumbnail(video, Path.GetExtension(path), token);
-        return frame == null ? null : Cover(frame, false, token);
+        using var frame = MediaTools.Thumbnail(video, Path.GetExtension(path), token, profile);
+        return frame == null ? null : Cover(frame, false, token, profile);
     }
 
-    private static byte[]? Encode(BitmapSource image, CancellationToken token)
+    private static byte[]? Encode(BitmapSource image, CancellationToken token, ThumbnailProfile profile)
     {
         token.ThrowIfCancellationRequested();
         int w = image.PixelWidth, h = image.PixelHeight;
         if (w is <= 0 or > 16384 || h is <= 0 or > 16384 || (long)w * h > 16 * 1024 * 1024) return null;
-        foreach (int width in new[] { 384, 192 })
+        int limit = profile == ThumbnailProfile.Desktop ? MaxDesktopJpegBytes : MaxJpegBytes;
+        // Retry from the original pixels, never by scaling up or re-encoding a previous JPEG.
+        for (int width = Width(profile); width >= 192; width /= 2)
         {
-            double scale = Math.Min(1, Math.Min((double)width / w, width * 9.0 / 16 / h));
+            token.ThrowIfCancellationRequested();
+            int height = width * 9 / 16;
+            double scale = Math.Min(1, Math.Min((double)width / w, (double)height / h));
             var scaled = scale < 1 ? new TransformedBitmap(image, new ScaleTransform(scale, scale)) : image;
             var rgb = new FormatConvertedBitmap(scaled, PixelFormats.Bgr24, null, 0);
-            if (rgb.PixelWidth > 400 || rgb.PixelHeight > 240) return null;
+            if (rgb.PixelWidth > width || rgb.PixelHeight > height) continue;
             int stride = rgb.PixelWidth * 3;
             byte[] pixels = new byte[stride * rgb.PixelHeight];
             rgb.CopyPixels(pixels, stride, 0);
             // Use a new pixel-only source. No original metadata, EXIF or embedded thumbnail is copied.
             var clean = BitmapSource.Create(rgb.PixelWidth, rgb.PixelHeight, 96, 96, PixelFormats.Bgr24, null, pixels, stride);
-            foreach (int quality in new[] { 78, 52 })
+            foreach (int quality in width == 768 ? new[] { 86, 72, 58, 46 } : new[] { 78, 52 })
             {
                 token.ThrowIfCancellationRequested();
                 var encoder = new JpegBitmapEncoder { QualityLevel = quality };
                 encoder.Frames.Add(BitmapFrame.Create(clean));
                 using var output = new MemoryStream();
                 encoder.Save(output);
-                if (output.Length is > 0 and <= MaxJpegBytes) return output.ToArray();
+                if (output.Length > 0 && output.Length <= limit) return output.ToArray();
             }
         }
         return null;
     }
 
-    private static byte[]? CachedThumbnail(string path, CancellationToken token)
+    private static byte[]? CachedThumbnail(string path, CancellationToken token, ThumbnailProfile profile)
     {
         // Never invoke a third-party Shell thumbnail extractor or use the generic file icon.
         const uint thumbnailOnly = 0x8, inCacheOnly = 0x10;
@@ -83,11 +96,12 @@ internal static class ThumbnailImage
         IntPtr bitmap = IntPtr.Zero;
         try
         {
-            if (factory.GetImage(new SizeRequest { Width = 384, Height = 216 }, thumbnailOnly | inCacheOnly,
+            int width = Width(profile);
+            if (factory.GetImage(new SizeRequest { Width = width, Height = width * 9 / 16 }, thumbnailOnly | inCacheOnly,
                 out bitmap) < 0 || bitmap == IntPtr.Zero) return null;
             var source = Imaging.CreateBitmapSourceFromHBitmap(bitmap, IntPtr.Zero, Int32Rect.Empty,
                 BitmapSizeOptions.FromEmptyOptions());
-            return Encode(source, token);
+            return Encode(source, token, profile);
         }
         finally
         {

@@ -49,6 +49,7 @@ public partial class MainWindow
 
     private void ShowPage(FrameworkElement page)
     {
+        Intro.Finish();
         LocalSettings.Visibility = Visibility.Collapsed;
         CloseDialog();
         if (page.Visibility == Visibility.Visible) return;
@@ -84,7 +85,9 @@ public partial class MainWindow
         bool off = peers?.Enabled == false;
         bool single = off || cards.Length == 1;
         DeviceScroll.Visibility = FindButton.Visibility = Show(!single);
-        SingleDevice.Visibility = Show(single);
+        bool finding = firstSearch && cards.Length == 1;
+        FirstSearch.Visibility = Show(finding);
+        SingleDevice.Visibility = Show(single && !finding);
         SingleTitle.Text = off ? "已关闭局域网互联" : "只发现了这台设备";
         SingleHint.Text = off ? "开启后，局域网中的其他设备可以发现这台电脑。" :
             "确认其他设备已连接同一网络，并打开了 MiTVCast。";

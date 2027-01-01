@@ -57,7 +57,7 @@
             <Setter Property="Foreground" Value="#F7F7F8"/>
         </Style>
         <Style x:Key="Movie" TargetType="Button">
-            <Setter Property="Margin" Value="8,0,8,16"/>
+            <Setter Property="Margin" Value="7,3,7,18"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Foreground" Value="#F7F7F8"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
@@ -80,20 +80,24 @@
                                               Data="M6 5Q6 2 9 4L20 11Q21.5 12 20 13L9 20Q6 22 6 19Z"/>
                                     </Border>
                                     <Border x:Name="TimePill" VerticalAlignment="Bottom" HorizontalAlignment="Right"
-                                            Background="#BB000000" CornerRadius="5" Margin="9" Padding="6,2">
-                                        <TextBlock Text="{Binding Time}" FontSize="12" FontWeight="SemiBold" Foreground="White"
+                                            Background="#D9000000" CornerRadius="4" Margin="9" Padding="8,3">
+                                        <TextBlock Text="{Binding Time}" FontSize="15" FontWeight="SemiBold" Foreground="White"
                                                    Typography.NumeralAlignment="Tabular"/>
                                     </Border>
                                 </Grid>
                             </Viewbox>
-                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="15" Margin="2,12,2,0"
+                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="14" Margin="1,8,1,0"
                                        TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                         <ControlTemplate.Triggers>
-                            <DataTrigger Binding="{Binding Folder}" Value="True">
+                            <DataTrigger Binding="{Binding PlainFolder}" Value="True">
                                 <Setter TargetName="Symbol" Property="Data" Value="M4 5H10L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18V7Q2 5 4 5Z M2.5 10H21.5"/>
                                 <Setter TargetName="Symbol" Property="Stroke" Value="#F1C575"/>
                                 <Setter TargetName="Play" Property="Visibility" Value="Collapsed"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Collection}" Value="True">
+                                <Setter TargetName="Symbol" Property="Data" Value="M2 5H22V20H2Z M6 1H18 M8 10H16 M8 15H16"/>
+                                <Setter TargetName="Play" Property="Data" Value="M0 0H18V3H0Z M0 7H18V10H0Z M0 14H18V17H0Z"/>
                             </DataTrigger>
                             <DataTrigger Binding="{Binding Time}" Value=""><Setter TargetName="TimePill" Property="Visibility" Value="Collapsed"/></DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Over" Property="Opacity" Value="1"/></Trigger>
@@ -106,19 +110,12 @@
         </Style>
     </UserControl.Resources>
     <Grid>
-        <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition Height="43"/><RowDefinition/></Grid.RowDefinitions>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-            <Image Source="/MiTVCast;component/DeviceArt/mark.png" Width="25" Height="21" RenderOptions.BitmapScalingMode="HighQuality"/>
-            <TextBlock Text="MiTVCast" FontSize="18" FontWeight="Bold" Margin="7,0,0,0"/>
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,24,0">
-            <Button x:Name="HelpButton" Style="{StaticResource Tool}" Content="&#xE897;" Click="HelpClicked"
-                    AutomationProperties.Name="使用帮助" ToolTip="使用帮助"/>
-            <Button x:Name="SettingsButton" Style="{StaticResource Tool}" Margin="8,0,0,0" Content="&#xE713;" Click="ManageClicked"
-                    AutomationProperties.Name="本机设置" ToolTip="本机设置"/>
-        </StackPanel>
-        <Grid Grid.Row="1" MaxWidth="1240">
-            <Button x:Name="BackButton" HorizontalAlignment="Left" Margin="44,11,52,0" Foreground="#D2D2D7"
+        <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition/></Grid.RowDefinitions>
+        <Grid MaxWidth="1240" Margin="28,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Image Source="/MiTVCast;component/DeviceArt/mark.png" Width="24" Height="20" Margin="5,0,13,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+            <Button x:Name="BackButton" HorizontalAlignment="Left" Margin="0,0,6,0" MaxWidth="153" Foreground="#D2D2D7"
                     AutomationProperties.Name="{Binding ToolTip, RelativeSource={RelativeSource Self}}"
                     Style="{StaticResource Quiet}" Click="BackClicked">
                 <DockPanel>
@@ -128,8 +125,33 @@
                     <TextBlock x:Name="Route" TextTrimming="CharacterEllipsis"/>
                 </DockPanel>
             </Button>
+            </StackPanel>
+            <DockPanel x:Name="Compact" Grid.Column="1" Margin="2,0,8,0" VerticalAlignment="Center" HorizontalAlignment="Left">
+                <Border Width="1" Height="14" Background="#525256" Margin="0,0,16,0"/>
+                <Button x:Name="CompactDetails" Style="{StaticResource Tool}" DockPanel.Dock="Right" Margin="6,0" Click="DetailsClicked" AutomationProperties.Name="设备详情与权限"
+                        FontFamily="Segoe UI" FontWeight="Bold" Content="···" FontSize="20" ToolTip="设备详情与权限"/>
+                <TextBlock x:Name="SourceLabel" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            </DockPanel>
+                    <Button x:Name="OutputButton" Style="{StaticResource Quiet}" Margin="4,0,12,0" Grid.Column="2" MaxWidth="246" Background="#14FFFFFF"
+                            Height="36" Click="OutputClicked" AutomationProperties.Name="选择播放设备">
+                        <DockPanel>
+                            <Viewbox Width="18" Height="18" Margin="0,0,7,0">
+                                <Canvas Width="24" Height="24"><Path x:Name="OutputIcon" Style="{StaticResource LineIcon}"/></Canvas>
+                            </Viewbox>
+                            <Viewbox Width="16" Height="16" DockPanel.Dock="Right" Margin="7,0,0,0">
+                                <Canvas Width="24" Height="24"><Path Style="{StaticResource LineIcon}" Data="M6 9L12 15L18 9"/></Canvas>
+                            </Viewbox>
+                            <TextBlock x:Name="OutputLabel" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                    </Button>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0" Grid.Column="3">
+            <Button x:Name="HelpButton" Style="{StaticResource Tool}" Content="&#xE897;" Click="HelpClicked"
+                    AutomationProperties.Name="使用帮助" ToolTip="使用帮助"/>
+            <Button x:Name="SettingsButton" Style="{StaticResource Tool}" Margin="8,0,0,0" Content="&#xE713;" Click="ManageClicked"
+                    AutomationProperties.Name="本机设置" ToolTip="本机设置"/>
+        </StackPanel>
         </Grid>
-        <ScrollViewer Grid.Row="2" x:Name="Scroller" HorizontalScrollBarVisibility="Disabled"
+        <ScrollViewer Grid.Row="1" x:Name="Scroller" HorizontalScrollBarVisibility="Disabled"
                       VerticalScrollBarVisibility="Auto" Focusable="False" VerticalContentAlignment="Top">
             <ScrollViewer.Resources>
                 <Style TargetType="ScrollBar">
@@ -160,7 +182,7 @@
                 </Style>
             </ScrollViewer.Resources>
             <StackPanel MaxWidth="1240">
-                <Grid Height="179" Margin="52,0">
+                <Grid x:Name="Identity" Height="179" Margin="40,10,40,0">
                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="265"/></Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,8" TextElement.Foreground="#C4C4C8" TextElement.FontSize="13">
@@ -195,7 +217,74 @@
                     <Image x:Name="Hardware" Grid.Column="1" Width="235" Height="147" Margin="0,0,18,4"
                            HorizontalAlignment="Right" VerticalAlignment="Bottom" RenderOptions.BitmapScalingMode="HighQuality"/>
                 </Grid>
-                <Grid Margin="52,0" Height="69">
+                <Border x:Name="Feature" Margin="0,0,0,2" Height="242" Background="#17171A" Visibility="Collapsed" ClipToBounds="True">
+                    <Grid>
+                        <Image x:Name="Backdrop" Source="{Binding Poster}" Stretch="UniformToFill" HorizontalAlignment="Right"
+                               Width="{Binding ActualWidth, ElementName=PictureArea}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                        <Grid IsHitTestVisible="False">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="0.23*"/><ColumnDefinition Width="0.77*"/></Grid.ColumnDefinitions>
+                            <Border x:Name="PictureArea" Grid.Column="1"/>
+                            <Grid Grid.ColumnSpan="2">
+                                <Grid.Background>
+                                    <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                                        <GradientStop Color="#0B0B0C" Offset="0.05"/>
+                                        <GradientStop Color="#FA0B0B0C" Offset="0.235"/>
+                                        <GradientStop Color="#A60B0B0C" Offset="0.41"/>
+                                        <GradientStop Color="#000B0B0C" Offset="0.75"/>
+                                    </LinearGradientBrush>
+                                </Grid.Background>
+                            </Grid>
+                            <Grid Grid.ColumnSpan="2">
+                                <Grid.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#460B0B0C" Offset="0"/>
+                                        <GradientStop Color="#000B0B0C" Offset="0.19"/>
+                                        <GradientStop Color="#000B0B0C" Offset="0.52"/>
+                                        <GradientStop Color="#480B0B0C" Offset="0.77"/>
+                                        <GradientStop Color="#0B0B0C" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Grid.Background>
+                            </Grid>
+                        </Grid>
+                        <Grid Margin="40,0">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="0.62*"/><ColumnDefinition Width="0.38*"/></Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Bottom" Margin="0,0,0,21">
+                                <StackPanel Orientation="Horizontal" TextElement.FontWeight="SemiBold" TextElement.FontSize="13">
+                                    <Border Background="#ED1224" Width="3" Height="14" CornerRadius="1" Margin="0,0,9,0"/>
+                                    <TextBlock Text="{Binding Kind}" Foreground="White"/>
+                                    <TextBlock Text="{Binding Time}" Foreground="#E8E8EC" Margin="13,0,0,0"/>
+                                </StackPanel>
+                                <TextBlock Text="{Binding Title}" ToolTip="{Binding Name}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                           FontWeight="Bold" FontSize="34" LineHeight="42" LineStackingStrategy="BlockLineHeight"
+                                           MaxHeight="84" Margin="-2,9,0,21" Foreground="White"/>
+                                <Button x:Name="HeroButton" Click="ItemClicked" HorizontalAlignment="Left" Cursor="Hand" MinWidth="112"
+                                        Height="41" AutomationProperties.Name="{Binding Name}" AutomationProperties.AutomationId="{Binding Id}"
+                                        AutomationProperties.HelpText="{Binding Time}">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="Action" CornerRadius="6" Background="White" Padding="22,0">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                    <Path x:Name="Glyph" Fill="#0B0B0C" Width="14" Height="15" Stretch="Uniform" Margin="0,1,9,0"
+                                                          Data="M3 2 Q3 0 5 1 L20 10 Q22 11 20 12 L5 21 Q3 22 3 20Z"/>
+                                                    <TextBlock x:Name="Label" Text="{Binding Action}" FontSize="15" FontWeight="SemiBold" Foreground="#0B0B0C"/>
+                                                </StackPanel>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding Folder}" Value="True">
+                                                    <Setter TargetName="Glyph" Property="Data" Value="M0 0H18V3H0Z M0 7H18V10H0Z M0 14H18V17H0Z"/>
+                                                </DataTrigger>
+                                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Action" Property="Background" Value="#DEDEDE"/></Trigger>
+                                                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Action" Property="Background" Value="#FFB5B9"/></Trigger>
+                                                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Action" Property="Opacity" Value="0.75"/></Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Border>
+                <Grid x:Name="RowHeading" Margin="40,0" Height="53">
                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <DockPanel HorizontalAlignment="Left" VerticalAlignment="Center">
                         <TextBlock x:Name="SectionNote" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,12,0"
@@ -203,23 +292,11 @@
                         <TextBlock x:Name="SectionTitle" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                    FontSize="20" FontWeight="SemiBold" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     </DockPanel>
-                    <Button x:Name="OutputButton" Style="{StaticResource Quiet}" Margin="0,0,-9,0" Grid.Column="1" MaxWidth="320"
-                            Height="36" Click="OutputClicked" AutomationProperties.Name="选择播放设备">
-                        <DockPanel>
-                            <Viewbox Width="18" Height="18" Margin="0,0,7,0">
-                                <Canvas Width="24" Height="24"><Path x:Name="OutputIcon" Style="{StaticResource LineIcon}"/></Canvas>
-                            </Viewbox>
-                            <Viewbox Width="16" Height="16" DockPanel.Dock="Right" Margin="7,0,0,0">
-                                <Canvas Width="24" Height="24"><Path Style="{StaticResource LineIcon}" Data="M6 9L12 15L18 9"/></Canvas>
-                            </Viewbox>
-                            <TextBlock x:Name="OutputLabel" TextTrimming="CharacterEllipsis"/>
-                        </DockPanel>
-                    </Button>
                     <Button x:Name="ClassicButton" Grid.Column="1" Style="{StaticResource Quiet}" Foreground="#B6B6BA" FontSize="13"
                             Margin="0,0,-9,0" VerticalAlignment="Center" Click="ClassicClicked" Content="本地文件投屏"/>
                 </Grid>
-                <ItemsControl x:Name="Movies" Margin="44,0" KeyboardNavigation.DirectionalNavigation="Contained">
-                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                <ItemsControl x:Name="Movies" Margin="33,0" KeyboardNavigation.DirectionalNavigation="Contained">
+                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="{Binding Columns, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
                             <Button x:Name="VideoButton" Style="{StaticResource Movie}" Click="ItemClicked" ToolTip="{Binding Name}"

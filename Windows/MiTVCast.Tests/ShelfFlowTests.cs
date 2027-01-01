@@ -61,11 +61,11 @@ internal static class ShelfFlowTests
             }
             Layout();
         }
-        Button Movie(string title) => Buttons(shelf.Movies).Single(b => AutomationProperties.GetName(b) == title + ".mp4");
+        Button Movie(string title) => Buttons(shelf).Single(b => b.IsVisible && AutomationProperties.GetName(b) == title + ".mp4");
         Button Option(string name) => window.DialogOptions.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == name);
         Button Cancel() => Buttons(window.DialogActions).Single(b => Equals(b.Content, "取消"));
         Task Ready() => Until(() => shelf.IsVisible && shelf.Movies.IsVisible && shelf.IsEnabled &&
-            Buttons(shelf.Movies).Count(b => AutomationProperties.GetHelpText(b) == "00:05") == 2, "two FFmpeg previews");
+            Buttons(shelf).Count(b => b.IsVisible && AutomationProperties.GetHelpText(b) == "00:05") == 2, "two FFmpeg previews");
         void ExpectConfirm(string title)
         {
             Click(Movie(title));

@@ -8,11 +8,11 @@ let package = Package(
     targets: [
         .target(name: "CastCore"),
         // Older Mac updaters extract only the original signed bundle files.
-        // Keep the four shared PNGs inside the executable, in a separate target
+        // Keep the artwork and startup effect in the executable using a separate target
         // so that rebuilding a SwiftUI view doesn't recompile the image data.
         .target(name: "DeviceArtwork", resources: ["mac", "win", "tv", "mark"].map {
             .embedInCode("../../Resources/DeviceArt/" + $0 + ".png")
-        }),
+        } + [.embedInCode("../../Resources/Startup/mitv_start.wav")]),
         .executableTarget(name: "MiTVCast", dependencies: ["CastCore", "DeviceArtwork"]),
         .testTarget(name: "CastCoreTests", dependencies: ["CastCore"]),
         .testTarget(name: "DesktopTests", dependencies: ["CastCore", "MiTVCast", "DeviceArtwork"])

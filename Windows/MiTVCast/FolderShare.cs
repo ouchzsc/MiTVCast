@@ -178,11 +178,10 @@ internal sealed class FolderShare : IDisposable
                 await thumbnails.RequestAsync(id, thumbnailId);
                 continue;
             }
-            if (request.Operation is "browse" or "select" or "torrent") thumbnails.Cancel();
+            if (request.Operation is "browse" or "select") thumbnails.Cancel(clearPage: request.Operation == "browse");
             LibraryPage? listed = null;
             // A new visit to the same folder or file has a different request ID.
-            string? requestId = socket.SupportsMultipleLibraries && request.Operation is ("browse" or "select" or "torrent")
-                ? request.Text("requestId") : null;
+            string? requestId = socket.SupportsMultipleLibraries ? request.Text("requestId") : null;
             if (!TVMessage.IsID(requestId)) requestId = null;
             Dictionary<string, object> reply;
             try
@@ -190,23 +189,15 @@ internal sealed class FolderShare : IDisposable
                 if (request.Operation == "browse" && id != null && (id == "" || TVMessage.IsID(id)) &&
                     request.Number("offset") is int offset)
                 {
-                    var page = await Task.Run(() => folder.Page(id, offset, token, socket.SupportsTorrents), token);
+                    var page = await Task.Run(() => folder.Page(id, offset, token), token);
                     token.ThrowIfCancellationRequested();
                     if (!Online) SetStatus("电视已连接", true);
                     reply = new()
                     {
                         ["op"] = "page", ["id"] = page.Id, ["offset"] = page.Offset, ["total"] = page.Total,
-                        ["items"] = page.Items.Select(i => new
-                        {
-                            id = i.Id, name = TVMessage.Clean(i.Name, "未命名"), folder = i.Folder, size = i.Size
-                        }).ToArray()
+                        ["items"] = page.Items.Select(i => DesktopLibraryWire.Item(i, socket.SupportsEpisodes)).ToArray()
                     };
                     listed = page;
-                }
-                else if (request.Operation == "torrent" && socket.SupportsTorrents && id != null && TVMessage.IsID(id))
-                {
-                    await SendTorrentAsync(socket, folder, id, requestId, token);
-                    continue;
                 }
                 else if (request.Operation == "select" && id != null && TVMessage.IsID(id))
                 {
@@ -229,25 +220,6 @@ internal sealed class FolderShare : IDisposable
             if (requestId != null) reply["requestId"] = requestId;
             await socket.SendAsync(reply, token);
             if (listed != null && socket.SupportsThumbnails) thumbnails.SetPage(listed);
-        }
-    }
-
-    private static async Task SendTorrentAsync(ReceiverSocket socket, VideoLibrary folder, string id, string? requestId,
-        CancellationToken token)
-    {
-        // Offsets count raw bytes. Base64 expands each full chunk to 32 KiB before JSON framing.
-        const int chunk = 24 * 1024;
-        byte[] metadata = await Task.Run(() => folder.ReadTorrent(id, token), token).ConfigureAwait(false);
-        for (int offset = 0; offset < metadata.Length; offset += chunk)
-        {
-            token.ThrowIfCancellationRequested();
-            string data = Convert.ToBase64String(metadata, offset, Math.Min(chunk, metadata.Length - offset));
-            var reply = new Dictionary<string, object>
-            {
-                ["op"] = "torrent", ["id"] = id, ["offset"] = offset, ["total"] = metadata.Length, ["data"] = data
-            };
-            if (requestId != null) reply["requestId"] = requestId;
-            await socket.SendAsync(reply, token).ConfigureAwait(false);
         }
     }
 

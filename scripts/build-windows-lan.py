@@ -63,10 +63,10 @@ def package(work):
     files["README.txt"] = (f"""MiTVCast {number} Windows x64 完整版
 需要 Windows 10 或 11、.NET Framework 4.8。程序未做 Authenticode 签名。
 使用 MiTVCast-Setup-{number}.exe 安装到当前用户目录。便携使用时请完整解压，再打开 MiTVCast.exe。
-仅在可信家庭网络使用。默认允许同网设备控制和请求更新 MiTVCast，可在「电脑互控」里关闭。
+仅在可信家庭网络使用。默认允许同网电脑控制播放、访问你已向电脑共享的视频和请求更新 MiTVCast，可在「本机 → 局域网互联」关闭。
 桌面共享需要在 Windows 授权专用网络。授权后同网访客也能查看主屏幕和操作键鼠。
-在共享提示条点击「立即断开」结束本次连接。在「电脑互控 → 远程桌面」可撤销网络授权。
-Mac 版可选择「局域网传包」发送由发布密钥签名的更高版本 ZIP。投屏和桌面共享时不能更新。
+在共享提示条点击「立即断开」结束本次连接。在「本机 → 桌面授权」可撤销网络授权。
+Mac 版可从设备详情的「更多操作」选择「局域网传包」发送由发布密钥签名的更高版本 ZIP。投屏和桌面共享时不能更新。
 随附 Windows 版 FFmpeg 7.1 来自 imageio-ffmpeg 0.6.0，许可信息见同目录下的两个许可文件。
 详细使用说明见 https://github.com/ouchzsc/MiTVCast
 """).replace("\n", "\r\n").encode("utf-8-sig")

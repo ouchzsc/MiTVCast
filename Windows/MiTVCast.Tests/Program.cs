@@ -121,6 +121,8 @@ internal static class Program
         var data = File.ReadAllBytes(path);
         DevicePanelTests.Run(Check);
         HomeDeviceTests.Run(Check);
+        CatalogTests.Run(folder, Check);
+        await CollectionWireTests.RunAsync(folder, Check);
         DeviceSettingsTests.Run(folder, Check);
         LibraryShelfTests.Run(folder, Check);
         PlaybackSurfaceTests.Run(Check);
@@ -130,6 +132,7 @@ internal static class Program
             await ShelfFlowTests.RunAsync(folder, Check);
         }
         DeviceHomeTests.Run(folder, Check);
+        await StartupIntroTests.RunAsync(folder, Check);
         await PlayerTests.RunAsync(path, Check);
         await ThumbnailTests.RunAsync(folder, audio, Check);
         await SharingTests.RunAsync(folder, path, tv, audio, Check);

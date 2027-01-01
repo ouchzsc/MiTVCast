@@ -22,7 +22,8 @@ internal sealed class ThumbnailRequests : IDisposable
     {
         visible.Clear();
         foreach (var item in page.Items)
-            if (!item.Folder) visible.Add(item.Id);
+            if (!item.Folder || socket.SupportsEpisodes && item.Episodes is >= 0 && folder.IsCollection(item.Id))
+                visible.Add(item.Id);
     }
 
     public Task RequestAsync(string id, string requestId)
@@ -43,7 +44,8 @@ internal sealed class ThumbnailRequests : IDisposable
             byte[]? jpeg = null;
             try
             {
-                jpeg = await Task.Run(() => folder.Thumbnail(id, token), token).ConfigureAwait(false);
+                jpeg = await Task.Run(() => folder.Thumbnail(id, token,
+                    socket.SupportsEpisodes ? ThumbnailProfile.TV : ThumbnailProfile.Legacy), token).ConfigureAwait(false);
             }
             catch (Exception) { /* An unavailable or invalid image is just a missing preview. */ }
             finally { decoder.Release(); }
@@ -59,8 +61,9 @@ internal sealed class ThumbnailRequests : IDisposable
         socket.SendAsync(new { op = "thumbnail", id, requestId, data = jpeg == null ? "" : Convert.ToBase64String(jpeg) },
             session, token);
 
-    public void Cancel()
+    public void Cancel(bool clearPage = false)
     {
+        if (clearPage) visible.Clear();
         batch?.Cancel();
         batch?.Dispose();
         batch = null;

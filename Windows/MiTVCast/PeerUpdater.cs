@@ -438,7 +438,7 @@ internal static class PeerUpdater
                     // An older build would create a fresh ID on missing settings.
                     CheckCurrent(current, oldPath);
                     UpgradeProfile.Verify(profile, UpgradeProfile.Capture());
-                    Launch(exe, "").Dispose();
+                    Launch(exe, "--rollback").Dispose();
                 }
                 throw;
             }

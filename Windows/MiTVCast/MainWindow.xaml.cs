@@ -30,7 +30,7 @@ public partial class MainWindow : Window
     private string? movie;
     private long size;
     private Preview preview = new();
-    private bool searching, updating, busy, dragging;
+    private bool firstSearch = true, searching, updating, busy, dragging;
     private string? note;
     private Renderer? Target => Services.SelectedItem as Renderer;
 
@@ -43,7 +43,16 @@ public partial class MainWindow : Window
     public MainWindow() : this(Discovery.SearchAllAsync, Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MiTVCast", "share.json"))
     {
-        ConfigurePeers();
+        var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if (StartupIntro.Eligible(args, SystemParameters.ClientAreaAnimation, SystemParameters.HighContrast,
+                System.Windows.Forms.SystemInformation.TerminalServerSession))
+        {
+            Intro.Prepare();
+            Deactivated += (_, _) => Intro.Finish();
+            StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) Intro.Finish(); };
+        }
+        if (args.Contains("--background")) ShowActivated = false;
+        ConfigurePeers(args);
     }
 
     internal MainWindow(Func<CancellationToken, Task<Renderer[]>> discover, string settings)
@@ -76,6 +85,7 @@ public partial class MainWindow : Window
 
     private void WindowClosed(object? sender, EventArgs e)
     {
+        Intro.Finish();
         lifetime.Cancel();
         CloseLibraryPages();
         DisposePeers();
@@ -119,6 +129,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            firstSearch = false;
             searching = false;
             if (!lifetime.IsCancellationRequested)
             {
@@ -192,14 +203,14 @@ public partial class MainWindow : Window
 
     private void DragFiles(object sender, DragEventArgs e)
     {
-        bool valid = !OverlayVisible && !Viewer.IsVisible && !startingMovie && playback == null && e.Data.GetDataPresent(DataFormats.FileDrop);
+        bool valid = !Intro.IsVisible && !OverlayVisible && !Viewer.IsVisible && !startingMovie && playback == null && e.Data.GetDataPresent(DataFormats.FileDrop);
         e.Effects = valid ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
     }
 
     private async void DropFiles(object sender, DragEventArgs e)
     {
-        if (OverlayVisible || Viewer.IsVisible || startingMovie || playback != null) return;
+        if (Intro.IsVisible || OverlayVisible || Viewer.IsVisible || startingMovie || playback != null) return;
         OpenCast(sender, e);
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length == 1)
             await LoadAsync(files[0]);
@@ -380,6 +391,12 @@ public partial class MainWindow : Window
 
     private void KeyPressed(object sender, KeyEventArgs e)
     {
+        if (Intro.IsVisible)
+        {
+            Intro.Finish();
+            e.Handled = e.SystemKey != Key.F4;
+            return;
+        }
         if (OverlayVisible)
         {
             if (e.Key != Key.Escape) return;

@@ -141,9 +141,11 @@ internal sealed partial class DesktopLibrary : IDisposable
         {
             var result = await Task.Run(() =>
             {
+                // Only the library may resolve a folder's representative. Its video ID and duration stay private.
+                if (session.Files.IsCollection(id)) return (session.Files.Thumbnail(id, token, ThumbnailProfile.Desktop), 0);
                 var video = session.Files.Video(id);
                 using var pin = video.Pin();
-                byte[]? jpeg = session.Files.Thumbnail(id, token);
+                byte[]? jpeg = session.Files.Thumbnail(id, token, ThumbnailProfile.Desktop);
                 var duration = MediaTools.Inspect(video.Path, token, metadataOnly: true).Duration;
                 return (jpeg, duration);
             }, token);
