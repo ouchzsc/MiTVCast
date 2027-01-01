@@ -16,6 +16,14 @@ class LibraryCaptionTest {
         assertEquals("远方：山与海 S02E01 - 标题 1", LibraryCaption.titles(files, null).first())
     }
 
+    @Test fun singleEpisodeInSeasonFolderWithYear() {
+        for (series in listOf("剧名 第二季（2026）", "剧名 第二季 (2026)", "剧名 S02(2026)")) {
+            assertEquals(listOf("第 1 集"), titles("剧名 S02E01 - 示例.mkv", series = series))
+        }
+        assertEquals(listOf("剧名 S02E01 - 示例"),
+            titles("剧名 S02E01 - 示例.mkv", series = "剧名 第二季（加长版）"))
+    }
+
     @Test fun shortensOnlyRecognizableEpisodes() {
         assertEquals(listOf("第 1 集", "第 2 集", "第 3 集", "第 4 集", "第 5 集", "第 6 集"),
             titles("夏天 S01E01 - 车站.mkv", "夏天.EP02.日出.mp4", "第 003 集 · 海边.mov", "夏天.1x04.雪夜.mkv",

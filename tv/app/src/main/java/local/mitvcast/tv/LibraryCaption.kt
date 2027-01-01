@@ -13,7 +13,10 @@ internal object LibraryCaption {
         """|(?<![a-z0-9])(\d{1,2})x(\d{1,3})(?![a-z0-9])""" +
         """|(?:第\s*(\d{1,3})\s*季\s*)?第\s*(\d{1,4})\s*[集话話]"""
     )
-    private val seasonEnd = Regex("""(?i)(?:第\s*[0-9零〇一二三四五六七八九十百两]+\s*季|(?<![a-z0-9])s(?:eason)?[ ._-]*\d{1,3})$""")
+    private val seasonEnd = Regex(
+        """(?i)(?:第\s*[0-9零〇一二三四五六七八九十百两]+\s*季|(?<![a-z0-9])s(?:eason)?[ ._-]*\d{1,3})""" +
+        """(?:\s*(?:\(\d{4}\)|（\d{4}）))?$"""
+    )
     private val extra = Regex("""(?i)花絮|预告|預告|广告|廣告|特辑|样片|樣片|(?<![a-z0-9])(?:trailer|extras?|sample|ncop|nced|ads?)(?![a-z0-9])""")
     private val range = Regex("""(?i)^(?:[~～至到–]\s*)?(?:ep?)?\d{1,3}(?:$|[ ._-]|集)""")
     private fun String.clean() = trim(' ', '-', '.', '_', '·', '｜', '|', '—', '：', ':')
