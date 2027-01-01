@@ -67,6 +67,7 @@ public partial class MainWindow : Window
             Render();
         };
         InitializeComponent();
+        Channels.Configure(Path.GetDirectoryName(Path.GetFullPath(settings))!, () => GoHome(Channels, new RoutedEventArgs()));
         BindLibraryPages();
         VersionText.Text = VersionLabel;
         var icon = BitmapFrame.Create(new Uri("pack://application:,,,/MiTVCast;component/MiTVCast.ico"));
@@ -89,6 +90,7 @@ public partial class MainWindow : Window
     {
         Intro.Finish();
         lifetime.Cancel();
+        Channels.Leave();
         CloseLibraryPages();
         DisposePeers();
         Sharing.Dispose();
@@ -410,6 +412,14 @@ public partial class MainWindow : Window
             return;
         }
         if (Viewer.IsVisible || startingMovie) return;
+        if (Channels.IsVisible)
+        {
+            if (e.Key == Key.Escape) Channels.Back();
+            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) Channels.Refresh();
+            else return;
+            e.Handled = true;
+            return;
+        }
         if (Shelf.IsVisible)
         {
             if (e.Key == Key.Escape) ShelfBack();

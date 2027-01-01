@@ -45,18 +45,18 @@ internal static class DeviceHomeTests
             window.Width += 936 - visual.ActualWidth;
             window.Height += 594 - visual.ActualHeight;
             Layout();
-            check(AtHome() && window.SingleDevice.IsVisible && !window.DeviceScroll.IsVisible &&
-                !window.FindButton.IsVisible && window.SingleTitle.Text == "只发现了这台设备" &&
-                window.SingleRetry.IsEnabled && Descendants<Image>(window.SingleDevice).Any(LoadedImage) &&
-                window.DeviceList.Items.OfType<HomeDevice>().Single() is { Kind: HomeDeviceKind.Local, Name: local },
-                "WPF shows the single-computer discovery state with a working retry and only the local device");
+            check(AtHome() && window.SingleDevice.IsVisible && window.DeviceScroll.IsVisible &&
+                !window.FindButton.IsVisible && window.SingleTitle.Text == "未发现其他设备" &&
+                window.SingleRetry.IsEnabled && Cards().Length == 3 &&
+                window.DeviceList.Items.OfType<HomeDevice>().First() is { Kind: HomeDeviceKind.Local, Name: local },
+                "WPF keeps local and online choices available when discovery finds no other device");
             check(window.HomeMark.IsVisible && LoadedImage(window.HomeMark), "WPF loads the embedded home mark");
-            Click(window.SingleLocal);
+            Click(Cards()[0]);
             check(shelf.IsVisible && shelf.SectionTitle.Text == "本机片库" && shelf.DeviceName.Text == local &&
                 !settings.IsVisible && Equals(shelf.NoticeButton.Content, "选择本机文件夹"),
                 "the only computer opens its library without requiring another device or sharing");
             Click(shelf.BackButton);
-            check(AtHome() && window.SingleLocal.IsVisible, "Back from the local shelf restores the single device");
+            check(AtHome() && Cards()[0].IsVisible, "Back from the local shelf restores the local card");
             Click(Descendants<Button>(window.HomePage).Single(b => AutomationProperties.GetName(b) == "本机设置"));
             check(settings.IsVisible && settings.Page.IsVisible && !settings.Shade.IsVisible && !window.PageStack.IsEnabled &&
                 settings.Folders.IsVisible && settings.Desktop.IsVisible && settings.Lan.IsVisible,
@@ -77,9 +77,13 @@ internal static class DeviceHomeTests
             var cards = Cards();
             var devices = cards.Select(card => (HomeDevice)card.DataContext).ToArray();
             check(!window.SingleDevice.IsVisible && window.DeviceScroll.IsVisible && window.FindButton.IsVisible &&
-                devices.Select(d => d.Kind).SequenceEqual(new[] { HomeDeviceKind.Peer, HomeDeviceKind.TV, HomeDeviceKind.Local }) &&
+                devices.Select(d => d.Kind).SequenceEqual(new[] { HomeDeviceKind.Peer, HomeDeviceKind.TV, HomeDeviceKind.Local,
+                    HomeDeviceKind.Live, HomeDeviceKind.Vod }) &&
                 devices[0].Id == mac.Id && devices[1].Id == tv.IP && devices[2].Name == local,
-                "WPF presents the Mac, TV and local Windows computer in order");
+                "WPF preserves device order and appends live TV and online video");
+            check(cards.All(b => b.ActualWidth == cards[0].ActualWidth && b.ActualHeight == cards[0].ActualHeight &&
+                b.TranslatePoint(new Point(), window).Y == cards[0].TranslatePoint(new Point(), window).Y),
+                "all five equal cards fit on a single row");
             check(cards.All(card => card.IsVisible && Descendants<Image>(card).Any(LoadedImage)) &&
                 cards.All(card => Descendants<TextBlock>(card).Any(t => t.Text == ((HomeDevice)card.DataContext).DisplayName)),
                 "WPF renders device artwork and binds the name on every card");
@@ -174,7 +178,7 @@ internal static class DeviceHomeTests
             Layout();
             cards = Cards();
             var scroll = Descendants<ScrollViewer>(window.HomePage).FirstOrDefault(s => s.ScrollableHeight > 0);
-            check(cards.Length == 7 && scroll != null, "Seven devices occupy a scrollable home page");
+            check(cards.Length == 9 && scroll != null, "Seven devices and two online cards occupy a scrollable home page");
             scroll!.ScrollToBottom();
             Layout();
             var last = cards.Last();
@@ -196,7 +200,7 @@ internal static class DeviceHomeTests
 
     private static bool LoadedImage(Image image) => image.Source is { Width: > 0, Height: > 0 };
 
-    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    internal static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
         {
@@ -206,7 +210,7 @@ internal static class DeviceHomeTests
         }
     }
 
-    private static void Capture(FrameworkElement visual, string file)
+    internal static void Capture(FrameworkElement visual, string file)
     {
         var image = new RenderTargetBitmap((int)Math.Round(visual.ActualWidth), (int)Math.Round(visual.ActualHeight),
             96, 96, PixelFormats.Pbgra32);

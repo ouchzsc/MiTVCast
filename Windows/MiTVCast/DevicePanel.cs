@@ -5,57 +5,39 @@ namespace MiTVCast;
 
 public sealed class DevicePanel : Panel
 {
-    protected override Size MeasureOverride(Size availableSize)
-    {
-        // The scroll viewer needs the full height of every row, including margins.
-        var constraint = new Size(availableSize.Width, double.PositiveInfinity);
-        foreach (UIElement child in InternalChildren) child.Measure(constraint);
-        return LayoutRows(availableSize.Width, arrange: false);
-    }
+    // At the default window size, five choices fit without scrolling. Use equal
+    // slots and center the final row without changing child layout properties.
+    protected override Size MeasureOverride(Size availableSize) => LayoutRows(availableSize.Width, false);
 
     protected override Size ArrangeOverride(Size finalSize)
     {
-        LayoutRows(finalSize.Width, arrange: true);
+        LayoutRows(finalSize.Width, true);
         return finalSize;
     }
 
     private Size LayoutRows(double width, bool arrange)
     {
-        var children = InternalChildren;
-        double widest = 0, top = 0;
-        int start = 0;
-        while (start < children.Count)
+        var visible = InternalChildren.Cast<UIElement>().Where(c => c.Visibility != Visibility.Collapsed).ToList();
+        if (visible.Count == 0) return new Size();
+        int columns = Math.Min(5, visible.Count);
+        while (columns > 1 && columns * 140 > width) columns--;
+        double slot = Math.Min(284, Math.Floor(width / columns));
+        double top = 0;
+        for (int first = 0; first < visible.Count; first += columns)
         {
-            double rowWidth = 0, rowHeight = 0;
-            int end = start, count = 0;
-            while (end < children.Count && count < 3)
+            int count = Math.Min(columns, visible.Count - first);
+            double left = (width - slot * count) / 2;
+            double height = 0;
+            for (int i = 0; i < count; i++)
             {
-                var child = children[end];
-                if (child.Visibility != Visibility.Collapsed)
-                {
-                    var size = child.DesiredSize;
-                    if (count > 0 && rowWidth + size.Width > width) break;
-                    rowWidth += size.Width;
-                    rowHeight = Math.Max(rowHeight, size.Height);
-                    count++;
-                }
-                end++;
+                var child = visible[first + i];
+                if (!arrange) child.Measure(new Size(slot, double.PositiveInfinity));
+                var size = child.DesiredSize;
+                height = Math.Max(height, size.Height);
+                if (arrange) child.Arrange(new Rect(left + i * slot, top, slot, size.Height));
             }
-
-            if (arrange)
-            {
-                double left = Math.Max(0, (width - rowWidth) / 2);
-                for (int i = start; i < end; i++)
-                {
-                    var child = children[i];
-                    child.Arrange(new Rect(new Point(left, top), child.DesiredSize));
-                    left += child.DesiredSize.Width;
-                }
-            }
-            widest = Math.Max(widest, rowWidth);
-            top += rowHeight;
-            start = end;
+            top += height;
         }
-        return new Size(widest, top);
+        return new Size(slot * columns, top);
     }
 }

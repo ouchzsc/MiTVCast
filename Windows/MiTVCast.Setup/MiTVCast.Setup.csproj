@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>1.9.14</Version>
+    <Version>1.9.15</Version>
     <ApplicationIcon>../MiTVCast/MiTVCast.ico</ApplicationIcon>
     <Description>MiTVCast 当前用户安装程序</Description>
     <PackageZip Condition="'$(PackageZip)' == ''">$(MSBuildThisFileDirectory)../../dist/MiTVCast-win-x64.zip</PackageZip>

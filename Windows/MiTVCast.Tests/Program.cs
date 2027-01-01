@@ -125,6 +125,9 @@ internal static class Program
         HomeDeviceTests.Run(Check);
         CatalogTests.Run(folder, Check);
         YearOrderTests.Run(folder, Check);
+        await OnlineFeedTests.RunAsync(Check);
+        OnlinePlayerTests.Run(Check);
+        await OnlineShelfTests.RunAsync(folder, Check);
         await CollectionWireTests.RunAsync(folder, Check);
         DeviceSettingsTests.Run(folder, Check);
         LibraryShelfTests.Run(folder, Check);

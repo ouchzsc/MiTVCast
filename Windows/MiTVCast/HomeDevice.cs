@@ -4,7 +4,7 @@ using System.Windows.Media;
 
 namespace MiTVCast;
 
-internal enum HomeDeviceKind { Peer, TV, Local }
+internal enum HomeDeviceKind { Peer, TV, Local, Live, Vod }
 
 internal sealed class HomeDevice
 {
@@ -23,12 +23,20 @@ internal sealed class HomeDevice
     {
         Kind = kind;
         Id = id;
-        Key = kind switch { HomeDeviceKind.Peer => "peer:" + id, HomeDeviceKind.TV => "tv:" + id, _ => "local" };
+        Key = kind switch
+        {
+            HomeDeviceKind.Peer => "peer:" + id, HomeDeviceKind.TV => "tv:" + id,
+            HomeDeviceKind.Local => "local", _ => id
+        };
         Name = name;
         DisplayName = FitName(name);
         Caption = caption;
         Art = "pack://application:,,,/MiTVCast;component/DeviceArt/" + art;
     }
+
+    // Only the home screen gets these entries. They are never a device, TV source or peer.
+    internal static readonly HomeDevice Live = new(HomeDeviceKind.Live, "live", "电视直播", "直播频道", "live.png");
+    internal static readonly HomeDevice Vod = new(HomeDeviceKind.Vod, "vod", "在线影视", "电影 · 剧集", "vod.png");
 
     internal static HomeDevice[] Build(IEnumerable<PeerDevice> peers, IEnumerable<Renderer> devices, string localName)
     {

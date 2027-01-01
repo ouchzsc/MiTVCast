@@ -24,7 +24,7 @@ public partial class MainWindow
         {
             var focused = (Keyboard.FocusedElement as Button)?.DataContext as HomeDevice;
             cards = next;
-            DeviceList.ItemsSource = cards;
+            DeviceList.ItemsSource = cards.Concat(new[] { HomeDevice.Live, HomeDevice.Vod }).ToArray();
             if (focused != null && HomePage.IsVisible) FocusDevice(focused.Key);
         }
         RenderHomeState();
@@ -34,9 +34,8 @@ public partial class MainWindow
     private void FocusDevice(string key)
     {
         if (!IsActive) return;
-        if (key == "local" && SingleLocal.IsVisible) { SingleLocal.Focus(); return; }
         DeviceList.UpdateLayout();
-        var card = cards.FirstOrDefault(d => d.Key == key);
+        var card = DeviceList.Items.OfType<HomeDevice>().FirstOrDefault(d => d.Key == key);
         if (card != null && DeviceList.ItemContainerGenerator.ContainerFromItem(card) is ContentPresenter item
             && VisualTreeHelper.GetChildrenCount(item) > 0 && VisualTreeHelper.GetChild(item, 0) is Button button)
         {
@@ -61,6 +60,8 @@ public partial class MainWindow
             Render();
         }
         if (page != Shelf) InvalidateShelf();
+        if (page != Channels && Channels.Visibility == Visibility.Visible) Channels.Leave();
+        Channels.Visibility = Show(page == Channels);
         HomePage.Visibility = Show(page == HomePage);
         Shelf.Visibility = Show(page == Shelf);
         Viewer.Visibility = Show(page == Viewer);
@@ -85,14 +86,11 @@ public partial class MainWindow
         HomeSharing.ToolTip = "管理共享视频和本机授权";
         bool off = peers?.Enabled == false;
         bool single = off || cards.Length == 1;
-        DeviceScroll.Visibility = FindButton.Visibility = Show(!single);
+        FindButton.Visibility = Show(!single);
         bool finding = firstSearch && cards.Length == 1;
         FirstSearch.Visibility = Show(finding);
         SingleDevice.Visibility = Show(single && !finding);
-        SingleLocal.DataContext = cards.FirstOrDefault(d => d.Kind == HomeDeviceKind.Local);
-        SingleTitle.Text = off ? "已关闭局域网互联" : "只发现了这台设备";
-        SingleHint.Text = off ? "开启后，局域网中的其他设备可以发现这台电脑。" :
-            "确认其他设备已连接同一网络，并打开了 MiTVCast。";
+        SingleTitle.Text = off ? "已关闭局域网互联" : "未发现其他设备";
         SingleRetry.Content = off ? "开启互联" : searching ? "正在搜索…" : "重新搜索";
         SingleRetry.IsEnabled = off || !searching;
         RefreshLocalSettings();
@@ -120,9 +118,15 @@ public partial class MainWindow
 
     private void DeviceClicked(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: HomeDevice card } || !cards.Contains(card)) return;
+        if (sender is not Button { DataContext: HomeDevice card } || !DeviceList.Items.Contains(card)) return;
         focusKey = card.Key;
         Message(null);
+        if (card.Kind is HomeDeviceKind.Live or HomeDeviceKind.Vod)
+        {
+            ShowPage(Channels);
+            Channels.Open(card.Kind == HomeDeviceKind.Live);
+            return;
+        }
         selectedTV = card.Kind == HomeDeviceKind.TV ? card : null;
         if (selectedTV != null) ShowSources();
         else Browse(card);
