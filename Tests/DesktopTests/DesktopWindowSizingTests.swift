@@ -6,12 +6,14 @@ import Testing
 @MainActor struct DesktopWindowSizingTests {
     @Test func landscapeCanvasExcludesControlsAndFitsVisibleContent() {
         let large = DesktopWindow.contentSizes(fitting: NSSize(width: 1920, height: 1080))
-        #expect(large.initial == NSSize(width: 960, height: 540 + 59))
+        #expect(large.initial == NSSize(width: 960, height: 540 + 65))
         #expect(large.minimum == NSSize(width: 680, height: 448))
+        #expect(DesktopWindow.viewport(content: large.initial, scale: 2) == DesktopViewport(width: 1920, height: 1080))
+        #expect(DesktopWindow.viewport(content: NSSize(width: 960, height: 65), scale: 2) == nil)
 
         let narrow = DesktopWindow.contentSizes(fitting: NSSize(width: 800, height: 1200))
-        #expect(narrow.initial == NSSize(width: 800, height: 450 + 59))
-        let short = DesktopWindow.contentSizes(fitting: NSSize(width: 1280, height: 450 + 59))
+        #expect(narrow.initial == NSSize(width: 800, height: 450 + 65))
+        let short = DesktopWindow.contentSizes(fitting: NSSize(width: 1280, height: 450 + 65))
         #expect(short.initial == narrow.initial)
 
         let small = NSSize(width: 640, height: 400)

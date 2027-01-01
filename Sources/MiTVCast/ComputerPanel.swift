@@ -72,11 +72,11 @@ struct ComputerPanel: View {
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: link.enabled ? "moon" : "network.slash").font(.largeTitle)
-                    Text(link.enabled ? "这台电脑已离线" : "局域网互控已关闭")
+                    Text(link.enabled ? "这台电脑已离线" : "局域网互联已关闭")
                         .font(.title2.bold())
                     Text("设备 " + id.prefix(8).uppercased()).font(.caption.monospaced())
                     Text(link.enabled ? "请确认对方已唤醒并正在运行 MiTVCast，再重新搜索。" :
-                         "请返回全部设备，在设置中开启局域网互控。")
+                         "请在「本机设置」中开启局域网互联。")
                 }
                 .foregroundStyle(Color.soft)
                 .frame(maxWidth: .infinity, minHeight: 235)
@@ -97,8 +97,6 @@ struct ComputerPanel: View {
                 Spacer()
                 Toggle("登录后自动运行", isOn: Binding(get: { model.loginEnabled }, set: model.login))
                     .toggleStyle(.checkbox)
-                Toggle("局域网互控", isOn: Binding(get: { link.enabled }, set: model.enable))
-                    .toggleStyle(.switch).controlSize(.small)
             }
             if let problem = link.error ?? model.loginMessage {
                 Text(problem).foregroundStyle(.orange).font(.callout)
@@ -111,7 +109,7 @@ struct ComputerPanel: View {
                     Text("·  " + link.localID.prefix(8).uppercased()).monospaced().foregroundStyle(Color.soft).fixedSize()
                     AppVersionLabel().padding(.leading, 4)
                     Spacer()
-                    Text("同网设备默认可控制和更新 MiTVCast").foregroundStyle(Color.soft)
+                    Text("同网电脑默认可控制播放、访问共享视频和请求更新").foregroundStyle(Color.soft)
                 }.font(.callout)
                 HStack(alignment: .top, spacing: 12) {
                     sidebar.frame(width: 226)
@@ -128,8 +126,7 @@ struct ComputerPanel: View {
                     Text("本机已隐藏").font(.title3.bold())
                     Text("开启后，同一局域网的设备默认能控制本机 MiTVCast 并请求更新。\n请只在可信家庭网络中开启。")
                         .multilineTextAlignment(.center).lineSpacing(5).foregroundStyle(Color.soft)
-                    Button("开启局域网互控") { model.enable(true) }
-                        .buttonStyle(KeyButton(primary: true, compact: true)).padding(.top, 5)
+                    Text("请在「本机设置」中开启局域网互联。").font(.callout)
                 }.frame(maxWidth: .infinity).frame(height: 295)
                     .background(Color.card, in: RoundedRectangle(cornerRadius: 14))
             }
@@ -340,7 +337,7 @@ struct ComputerPanel: View {
     @ViewBuilder private func permissions(_ device: PeerComputer) -> some View {
         Text("此设备在本机的权限").font(.callout.bold())
         HStack(spacing: 18) {
-            Toggle("允许控制本机投屏", isOn: Binding(get: { device.allowsControl },
+            Toggle("允许控制播放和访问共享视频", isOn: Binding(get: { device.allowsControl },
                     set: { link.setControl($0, for: device.id) }))
                 .disabled(device.address == nil && !device.allowsControl)
             Toggle("允许更新本机 MiTVCast", isOn: Binding(get: { device.allowsUpdates },

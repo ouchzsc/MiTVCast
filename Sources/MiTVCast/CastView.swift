@@ -1,113 +1,22 @@
 import SwiftUI
 import CastCore
 
-struct CastView: View {
+/// Kept for individual files, manual DLNA targets and audio compatibility.
+struct ManualCastView: View {
     let model: CastController
-    @State private var showingPlayer = false
-    @State private var localPage = false
+    let localPage: Bool
+    let back: () -> Void
     @State private var showHelp = false
     @State private var settings = false
-    private struct PeerSelection: Identifiable { let id: String }
-    @State private var computer: PeerSelection?
-    @State private var discoveryHelp = false
-    @State private var showAddress = false
-    @State private var problem: String?
-
-    private var peers: [PeerComputer] {
-        model.computers.link.enabled ? model.computers.link.computers : []
-    }
 
     var body: some View {
-        Group {
-            if showingPlayer {
-                player
-            } else {
-                let devices = HomeDevice.list(localName: model.computers.link.name, peers: peers, televisions: model.televisions)
-                DeviceHome(devices: devices, refreshing: model.searching, choose: choose,
-                           refresh: model.refreshDevices, settings: { settings = true }, help: { discoveryHelp = true })
-                    .overlay(alignment: .bottomTrailing) {
-                        if model.active {
-                            Button { showingPlayer = true } label: {
-                                Label(model.summary, systemImage: "airplayvideo")
-                            }.buttonStyle(KeyButton(primary: true, compact: true)).padding(20)
-                        }
-                    }
-            }
-        }
-        .frame(minWidth: 750, minHeight: 494)
-        .background(Color.base.ignoresSafeArea())
-        .foregroundStyle(.white)
-        .tint(Color.sea)
-        .onChange(of: model.movie) { _, url in
-            if url != nil, !showingPlayer {
-                localPage = true
-                showingPlayer = true
-            }
-        }
-        .onChange(of: model.warning) { _, message in
-            if !showingPlayer, let message { problem = message }
-        }
-        .sheet(item: $computer) { selection in
-            ComputerPanel(model: model.computers, deviceID: selection.id)
-        }
-        .sheet(isPresented: $settings) { ComputerPanel(model: model.computers) }
-        .sheet(isPresented: $discoveryHelp) { discovery }
-        .alert("MiTVCast", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-            Button("好") { problem = nil }
-        } message: { Text(problem ?? "") }
-    }
-
-    private func choose(_ device: HomeDevice) {
-        switch device.destination(peers: peers, televisions: model.televisions) {
-        case .peer(let id):
-            computer = PeerSelection(id: id)
-        case .television(let renderer):
-            if model.active, model.selected?.ip != renderer.ip {
-                problem = "正在向另一台电视投屏。请先停止当前播放，再选择这台电视。"
-                return
-            }
-            localPage = false
-            if model.selected?.ip != renderer.ip { model.select(renderer) }
-            showingPlayer = true
-        case .local:
-            localPage = true
-            showingPlayer = true
-        case nil:
-            problem = "设备已离线，请重新搜索。"
-        }
-    }
-
-    private var discovery: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("找不到设备？").font(.title2.bold())
-            Text("请确认设备连接到同一局域网，并在「系统设置 → 隐私与安全性 → 本地网络」中允许 MiTVCast 访问。")
-            Label("电脑", systemImage: "desktopcomputer").font(.headline)
-            Text("在两台电脑上打开 MiTVCast，在设置中确认「局域网互控」已开启。只在受信任的网络中开启。")
-            Label("电视", systemImage: "tv").font(.headline)
-            Text("在电视上打开 MiTVCast 或启用 DLNA。也可以输入电视端显示的接收地址。")
-            if let hint = model.searchHint { Text(hint).font(.callout).foregroundStyle(.orange) }
-            HStack {
-                Button("添加电视端") { showAddress = true }
-                    .disabled(model.active)
-                    .popover(isPresented: $showAddress) {
-                        ReceiverAddressForm(model: model) { discoveryHelp = false }
-                    }
-                Spacer()
-                Button("返回") { discoveryHelp = false }.keyboardShortcut(.cancelAction)
-                Button("重新搜索") {
-                    discoveryHelp = false
-                    model.refreshDevices()
-                }.buttonStyle(KeyButton(primary: true, compact: true))
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .lineSpacing(3).padding(26).frame(width: 450).background(Color.base)
+        player.sheet(isPresented: $settings) { ComputerPanel(model: model.computers) }
     }
 
     private var player: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button { showingPlayer = false } label: {
+                Button(action: back) {
                     Label("全部设备", systemImage: "chevron.left")
                 }
                 .buttonStyle(.plain).foregroundStyle(Color.soft).keyboardShortcut(.cancelAction)
@@ -115,7 +24,7 @@ struct CastView: View {
                 Text(verbatim: localPage ? model.computers.link.name + " · 本机" : model.television?.displayName ?? "电视已离线")
                     .lineLimit(1).truncationMode(.middle).font(.system(size: 18, weight: .semibold))
                 Spacer()
-                FolderShareButton(model: model)
+                FolderShareButton(model: model).disabled(!model.computers.link.enabled)
                 if localPage {
                     Divider().frame(height: 16).padding(.horizontal, 5)
                     Button { settings = true } label: {
@@ -438,7 +347,7 @@ private struct TelevisionList: View {
     }
 }
 
-private struct ReceiverAddressForm: View {
+struct ReceiverAddressForm: View {
     let model: CastController
     @Environment(\.dismiss) private var dismiss
     @State private var address: String

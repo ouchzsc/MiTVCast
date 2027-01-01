@@ -19,11 +19,11 @@ final class ComputerControl {
     @ObservationIgnored var revealWindow: (() -> Void)?
     @ObservationIgnored private var desktop: DesktopWindow?
 
-    func showDesktop(_ target: PeerComputer) {
+    func showDesktop(_ target: PeerComputer, connect: Bool = false) {
         guard !updating else { return }
         if let desktop {
             if desktop.matches(target) {
-                desktop.show()
+                desktop.show(connect: connect)
                 return
             }
             guard !desktop.isBusy else {
@@ -34,7 +34,7 @@ final class ComputerControl {
         }
         let window = DesktopWindow(device: target, link: link) { [weak self] in self?.desktop = nil }
         desktop = window
-        window.show()
+        window.show(connect: connect)
     }
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var restoring: Task<Void, Never>?

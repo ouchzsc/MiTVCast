@@ -27,6 +27,8 @@ struct DeviceHome: View {
     let refresh: () -> Void
     let settings: () -> Void
     let help: () -> Void
+    var linkEnabled = true
+    var enable: () -> Void = {}
     @FocusState private var focusedID: String?
 
     var body: some View {
@@ -34,61 +36,58 @@ struct DeviceHome: View {
             let columns = min(3, max(1, Int(area.size.width / 224)))
             let scale = min(1, area.size.width / CGFloat(columns * 312), max(0.8, area.size.height / 520))
             VStack(spacing: 0) {
-                header.frame(height: 64 * scale)
-                GeometryReader { content in
-                    ScrollView {
-                        VStack(spacing: 47 * scale) {
-                            Text("选择设备")
-                                .font(.system(size: 31 * scale, weight: .semibold))
-                                .tracking(scale)
-                                .accessibilityAddTraits(.isHeader)
-                            rows(columns: columns, scale: scale)
+                DeviceTitleBar(home: true, refreshing: refreshing, action: refresh, settings: settings)
+                    .frame(height: 64 * scale)
+                if !linkEnabled || devices.count == 1 {
+                    empty.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    GeometryReader { content in
+                        ScrollView {
+                            VStack(spacing: 47 * scale) {
+                                Text("选择设备")
+                                    .font(.system(size: 31 * scale, weight: .semibold))
+                                    .tracking(scale)
+                                    .accessibilityAddTraits(.isHeader)
+                                rows(columns: columns, scale: scale)
+                            }
+                            .padding(.top, 12)
+                            .padding(.bottom, 21)
+                            .frame(maxWidth: .infinity, minHeight: content.size.height)
                         }
-                        .padding(.top, 12)
-                        .padding(.bottom, 21)
-                        .frame(maxWidth: .infinity, minHeight: content.size.height)
+                        .scrollBounceBehavior(.basedOnSize)
                     }
-                    .scrollBounceBehavior(.basedOnSize)
+                    Button(action: help) {
+                        Label("找不到设备？", systemImage: "questionmark.circle")
+                            .font(.system(size: 13)).foregroundStyle(.white.opacity(0.68))
+                            .padding(10).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(height: 82 * scale)
                 }
-                Button(action: help) {
-                    Label("找不到设备？", systemImage: "questionmark.circle")
-                        .font(.system(size: 13)).foregroundStyle(.white.opacity(0.68))
-                        .padding(10).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .frame(height: 82 * scale)
             }
         }
         .foregroundStyle(.white)
         .background(Color.base.ignoresSafeArea())
     }
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            HomeArtwork.image("mark", fallback: "m.square.fill")
-                .resizable().scaledToFit().frame(width: 25, height: 21)
-                .foregroundStyle(.red).accessibilityHidden(true)
-            Text("MiTVCast").font(.system(size: 18, weight: .bold)).tracking(-0.5)
-        }
-        .frame(maxWidth: .infinity)
-        .overlay(alignment: .trailing) {
-            HStack(spacing: 7) {
-                Button(action: refresh) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .frame(width: 36, height: 36).contentShape(Circle())
+    private var empty: some View {
+        VStack(spacing: 13) {
+            HomeArtwork.image("mac", fallback: "macbook")
+                .resizable().scaledToFit().frame(width: 202).accessibilityHidden(true)
+            Text(linkEnabled ? "只发现了这台设备" : "已关闭局域网互联")
+                .font(.system(size: 22, weight: .semibold)).padding(.top, 14)
+            Text(linkEnabled ? "确认其他设备已连接同一网络，并打开了 MiTVCast。" : "开启后，局域网中的其他设备可以发现这台电脑。")
+                .font(.system(size: 14)).foregroundStyle(Color.soft)
+            HStack(spacing: 11) {
+                Button("查看帮助", action: help).buttonStyle(KeyButton())
+                if linkEnabled {
+                    Button(refreshing ? "正在搜索…" : "重新搜索", action: refresh)
+                        .disabled(refreshing)
+                } else {
+                    Button("开启互联", action: enable)
                 }
-                .disabled(refreshing)
-                .accessibilityLabel(refreshing ? "正在搜索设备" : "重新搜索设备")
-                .help("重新搜索设备")
-                Button(action: settings) {
-                    Image(systemName: "gearshape").frame(width: 36, height: 36).contentShape(Circle())
-                }
-                .accessibilityLabel("设置").help("设置")
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 16))
-            .padding(.trailing, 28)
-        }
+            }.buttonStyle(KeyButton(primary: true)).padding(.top, 17)
+        }.padding(.bottom, 42)
     }
 
     // Center each row independently so a lone device or a partial last row
@@ -148,7 +147,7 @@ private struct DeviceLabel: View {
     }
 }
 
-private enum HomeArtwork {
+enum HomeArtwork {
     private static let images: [String: NSImage] = {
         var result = [String: NSImage]()
         for item in DeviceArtwork.allCases {
@@ -160,5 +159,39 @@ private enum HomeArtwork {
     static func image(_ name: String, fallback: String) -> Image {
         if let image = images[name] { return Image(nsImage: image) }
         return Image(systemName: fallback)
+    }
+}
+
+struct DeviceTitleBar: View {
+    let home: Bool
+    let refreshing: Bool
+    let action: () -> Void
+    let settings: () -> Void
+    var body: some View {
+        HStack(spacing: 8) {
+            HomeArtwork.image("mark", fallback: "m.square.fill")
+                .resizable().scaledToFit().frame(width: 25, height: 21)
+                .foregroundStyle(.red).accessibilityHidden(true)
+            Text("MiTVCast").font(.system(size: 18, weight: .bold)).tracking(-0.5)
+        }
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .trailing) {
+            HStack(spacing: 7) {
+                Button(action: action) {
+                    Image(systemName: home ? "arrow.triangle.2.circlepath" : "questionmark.circle")
+                        .frame(width: 36, height: 36).contentShape(Circle())
+                }
+                .disabled(refreshing)
+                .accessibilityLabel(home ? (refreshing ? "正在搜索设备" : "重新搜索设备") : "使用帮助")
+                .help(home ? "重新搜索设备" : "使用帮助")
+                Button(action: settings) {
+                    Image(systemName: "gearshape").frame(width: 36, height: 36).contentShape(Circle())
+                }
+                .accessibilityLabel("设置").help("设置")
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 16))
+            .padding(.trailing, 28)
+        }
     }
 }
