@@ -214,15 +214,29 @@ public actor VideoLibrary {
         thumbnailPage = nil
         guard offset >= 0, offset.isMultiple(of: Self.pageSize) else { throw LibraryError.invalid }
         let parent = try entry(id, folder: true)
-        var children = try contents(parent, includeTorrents: includeTorrents).flatMap { child in
+        // Rank only playable movies, once per entry, before slicing into pages.
+        // The actual URL, identity and ordering of the remaining items stay intact.
+        let sortMovies = !parent.season && !LibraryNames.recording(parent.url.lastPathComponent)
+        var children: [(file: Entry, year: Int)] = []
+        for child in try contents(parent, includeTorrents: includeTorrents) {
             try Task.checkCancellation()
-            return (try? movies(child, includeTorrents: includeTorrents)) ?? [child]
+            let expanded = try? movies(child, includeTorrents: includeTorrents)
+            let single = expanded?.count == 1 ? child.url.lastPathComponent : nil
+            for file in expanded ?? [child] {
+                let year = sortMovies && !file.folder && !file.torrent
+                    ? LibraryNames.movieYear(file.stem, singleMovieFolder: single) : nil
+                children.append((file, year ?? 0))
+            }
         }
-        children.sort(by: Self.ordered)
+        children.sort {
+            if $0.year != $1.year { return $0.year > $1.year }
+            return Self.ordered($0.file, $1.file)
+        }
         let previews = PreviewPage()
         let start = min(offset, max(0, (children.count - 1) / Self.pageSize * Self.pageSize))
-        let items = try children.dropFirst(start).prefix(Self.pageSize).map { child in
+        let items = try children.dropFirst(start).prefix(Self.pageSize).map { row in
             try Task.checkCancellation()
+            let child = row.file
             let key: String
             if let old = ids[child.url], let prior = entries[old], child.parents == prior.parents,
                child.sameObject(as: prior) {

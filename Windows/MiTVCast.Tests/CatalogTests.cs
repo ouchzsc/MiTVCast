@@ -50,6 +50,8 @@ internal static class CatalogTests
             File.SetAttributes(Put(@"single\hidden.mp4"), FileAttributes.Hidden);
             Put("hidden.TORRENT");
             Put(@"empty\only.torrent");
+            Directory.CreateDirectory(Path.Combine(root, "folder10"));
+            Directory.CreateDirectory(Path.Combine(root, "folder2"));
             Put(@"single-episode\第一集.mov");
             Put(@"ad-title\广告故事 S01E01.mkv");
             Put(@"mixed\发布会 2025-01-26.mp4");
@@ -69,7 +71,7 @@ internal static class CatalogTests
             Put(@"deep\a\b\c\电影 (2016).mp4");
             Put(@"series\广告 EP01.mp4");
             Put(@"series\影片 (2022).mp4");
-            Put(@"series\影集 EP10.mp4");
+            Put(@"series\影集 EP10 (2026).mp4");
             Put(@"series\影集 第 02 集.mkv");
             Put(@"series\影集 第三话.mkv");
             Put(@"series\影集 S02E01.mp4");
@@ -86,6 +88,9 @@ internal static class CatalogTests
             var library = new VideoLibrary(root);
             var page = library.Page("", 0, default);
             LibraryItem Item(string name) => page.Items.Single(i => i.Name == name);
+            check(page.Items.Where(i => i.Folder && i.Name.StartsWith("folder", StringComparison.Ordinal))
+                .Select(i => i.Name).SequenceEqual(new[] { "folder2", "folder10" }),
+                "Ordinary directories retain natural numeric order");
             var movie = Item("旅行 (2024).mkv");
             check(!movie.Folder && movie.Size == 3 && movie.Episodes == null && library.Video(movie.Id).Path == lone &&
                 !library.IsCollection(movie.Id) && Denied(() => library.Page(movie.Id, 0, default)),
@@ -110,8 +115,8 @@ internal static class CatalogTests
             var content = library.Page(series.Id, 0, default);
             check(series.Folder && series.Episodes == 5 && library.IsCollection(series.Id) && Denied(() => library.Video(series.Id)) &&
                 Width(library, series.Id) == 32 && content.Total == 7 && content.Items.Take(5).Select(i => i.Name).SequenceEqual(
-                    new[] { "影集 S01E01.mp4", "影集 第 02 集.mkv", "影集 第三话.mkv", "影集 EP10.mp4", "影集 S02E01.mp4" }),
-                "The first episode supplies the cover, numeric order and count exclude ads without hiding extras");
+                    new[] { "影集 S01E01.mp4", "影集 第 02 集.mkv", "影集 第三话.mkv", "影集 EP10 (2026).mp4", "影集 S02E01.mp4" }),
+                "Episode order and cover follow season and episode numbers even with a newer year on episode ten");
             var split = Item("split");
             var merged = library.Page(split.Id, 0, default);
             check(split.Episodes == 6 && merged.Items.Select(i => i.Name).SequenceEqual(
@@ -142,21 +147,58 @@ internal static class CatalogTests
             catch (OperationCanceledException) { check(true, "Collection thumbnails honor cancellation"); }
 
             root = Path.Combine(sandbox, "pages");
-            for (int i = 1; i <= 31; i++) Put($"clip{i}.mp4");
-            Put(@"set\movie (2008).mp4");
-            Put(@"set\movie (2010).mp4");
-            Put(@"other\movie (2008).mp4");
+            var sameYear = Enumerable.Range(1, 30).Select(i => $"clip{i} (2022).mp4").ToArray();
+            foreach (var name in sameYear.Reverse()) Put(name);
+            Put("a (1999).mp4");
+            Put("0.mp4");
+            Cover(Put(@"set\movie (2008).mp4"), 32);
+            string newest = Put(@"set\movie（2025）.mp4");
+            Cover(Put(@"other\movie (2008).mp4"), 48);
             var paged = new VideoLibrary(root);
             var one = paged.Page("", 0, default);
             var two = paged.Page("", 32, default);
-            var twins = one.Items.Concat(two.Items).Where(i => i.Name == "movie (2008).mp4").ToArray();
-            check(one.Total == 34 && one.Items.Count == 32 && two.Items.Count == 2 && twins.Length == 2 &&
-                twins.Select(i => paged.Video(i.Id).Path).Distinct().Count() == 2 &&
-                two.Items.Select(i => i.Id).SequenceEqual(paged.Page("", 32, default).Items.Select(i => i.Id)),
-                "Promotion precedes pagination and duplicate display names keep distinct stable video IDs");
+            check(one.Total == 35 && one.Items.Count == 32 && two.Total == 35 && two.Items.Count == 3 &&
+                paged.Video(one.Items[0].Id).Path == newest && one.Items.Skip(1).Take(30).Select(i => i.Name).SequenceEqual(sameYear) &&
+                two.Items.Skip(1).Select(i => i.Name).SequenceEqual(new[] { "a (1999).mp4", "0.mp4" }),
+                "Promoted and loose films sort together before paging, newest year first, natural ties and undated last");
+            var twins = new[] { one.Items.Last(), two.Items.First() };
+            check(twins.All(i => i.Name == "movie (2008).mp4") && twins.Select(i => paged.Video(i.Id).Path).Distinct().Count() == 2 &&
+                twins.Select(i => Width(paged, i.Id)).OrderBy(n => n).SequenceEqual(new[] { 32, 48 }),
+                "Identical movie names across the page boundary retain distinct file identities and covers");
+            var ids = one.Items.Concat(two.Items).Select(i => i.Id).ToArray();
+            check(ids.Distinct().Count() == 35 && ids.SequenceEqual(paged.Page("", 0, default).Items
+                .Concat(paged.Page("", 32, default).Items).Select(i => i.Id)),
+                "Year sorting preserves the same ordered IDs across repeated reads of both pages");
 
             if (CreateHardLinkW(Path.Combine(root, "linked.mp4"), first, IntPtr.Zero))
-                check(paged.Page("", 0, default).Total == 34, "Do not expand a hard-linked media alias");
+                check(paged.Page("", 0, default).Total == 35, "Do not expand a hard-linked media alias");
+
+            check(LibraryEntry.FilmYear("1917 (2019)") == 2019 && LibraryEntry.FilmYear("电影 (2025) 1920x1080") == 2025 &&
+                LibraryEntry.FilmYear("2001 太空漫游") == 0 && LibraryEntry.FilmYear("Film.2025.1080p") == 2025 &&
+                LibraryEntry.FilmYear("影片【2004】") == 2004 && LibraryEntry.FilmYear("Film [2020]") == 2020,
+                "prefer explicit years over numbers in movie titles and technical tags");
+            check(new[] { "1917", "录像 1920×1080", "录像 1920 x 1080", "录像 1080 x 1920", "录像 2160p",
+                "片段 2026-01-30 20-30", "片段 2026.01.30", "片段 30-01-2026", "片段 20260130", "片段 2026年1月30日" }
+                .All(title => LibraryEntry.FilmYear(title) == 0), "dimensions, dates and numeric titles are not film years");
+
+            root = Path.Combine(sandbox, "mixed-years");
+            Put(@"甲片 (2023)\正片.mp4");
+            Put(@"乙片 (2026)\1917 (2019).mp4");
+            Put(@"影集 (2027)\影集 S01E01.mkv");
+            Put(@"Captures\A (2019).mp4");
+            Put(@"Captures\B (2025).mp4");
+            Put("2001 太空漫游.mkv");
+            Put("电影 (2025) 1920x1080.mkv");
+            Put("电影 (2026) 预告片.mkv");
+            var films = new VideoLibrary(root);
+            var rows = films.Page("", 0, default).Items;
+            check(rows.Take(3).Select(item => item.Name).SequenceEqual(new[] {
+                    "电影 (2025) 1920x1080.mkv", "正片.mp4", "1917 (2019).mp4" }) &&
+                rows.Skip(3).Take(2).All(item => item.Folder) && rows[5].Name == "2001 太空漫游.mkv" &&
+                rows[6].Name == "电影 (2026) 预告片.mkv",
+                "file year wins over the single movie folder, dated features precede groups, unknown years and trailers");
+            var recordings = films.Page(rows.Single(item => item.Name == "Captures").Id, 0, default);
+            check(recordings.Items[0].Name == "A (2019).mp4", "screen recordings keep their original natural order");
         }
         finally
         {

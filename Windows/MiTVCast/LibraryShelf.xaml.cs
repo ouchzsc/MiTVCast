@@ -88,7 +88,7 @@ public partial class LibraryShelf : UserControl
         // Keep the featured item stable while images arrive. Use only a real playable item
         // or an explorable collection. Do not repeat it among the cards.
         var featured = offset != 0 ? null : episodeView ? tiles.FirstOrDefault(t => !t.Folder) :
-            tiles.Where(t => !t.PlainFolder).OrderBy(t => t.Priority).FirstOrDefault();
+            tiles.FirstOrDefault(t => t.FeatureCandidate) ?? tiles.FirstOrDefault(t => !t.PlainFolder);
         Feature.DataContext = featured;
         Feature.Visibility = Show(featured != null);
         var rest = tiles.Where(tile => tile != featured).ToArray();
@@ -172,7 +172,8 @@ public partial class LibraryShelf : UserControl
         public bool PlainFolder => Folder && !Collection;
         public string Action { get; }
         public string Kind { get; private set; }
-        public int Priority { get; }
+        // Follow the source's ordering even for a compact encode of the newest film.
+        internal bool FeatureCandidate => !Folder && !LibraryEntry.IsExtraTitle(Title);
         public string Time { get; private set; } = "";
         public ImageSource? Poster { get; private set; }
         public event PropertyChangedEventHandler? PropertyChanged;
@@ -186,8 +187,6 @@ public partial class LibraryShelf : UserControl
             if (Collection) Time = item.Episodes > 0 ? $"{item.Episodes} 集" : "合集";
             Action = !Folder ? "播放" : item.Episodes > 0 ? "选集" : "打开";
             Kind = Folder ? (item.Episodes > 0 ? "剧集" : "视频合集") : "视频";
-            // Avoid promoting trailers, short clips, screen capture folders or other collections above a feature.
-            Priority = Folder ? (item.Episodes > 0 ? 1 : 3) : item.Size >= 256L * 1024 * 1024 ? 0 : 2;
             int dot = Name.LastIndexOf('.');
             Title = !Folder && dot > 0 && VideoServer.Formats.ContainsKey(Name.Substring(dot))
                 ? Name.Substring(0, dot) : Name;
@@ -199,9 +198,6 @@ public partial class LibraryShelf : UserControl
             @"(?<![a-z0-9])(?:(?:S(?:eason)?[ ._-]*(?<season>[0-9]{1,2})[ ._-]*)?Ep?[ ._-]*|(?<season>[0-9]{1,2})x)(?<number>[0-9]{1,3})(?![a-z0-9])" +
             @"|(?:第\s*(?<season>[0-9]{1,2})\s*季\s*)?第\s*(?<number>[0-9]{1,4})\s*集",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        private static readonly Regex Extra = new(
-            @"(?<![\p{L}0-9])(?:广告|廣告|预告片?|預告片?|样片|樣片|花絮)(?!\p{L})|(?<![a-z0-9])(?:ads?|sample|trailer|ncop|nced)(?![a-z0-9])",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly char[] Separators = { ' ', '.', '-', '_', '·', '—' };
 
         internal static void CompactEpisodes(Tile[] tiles, string folder, bool paged)
@@ -209,7 +205,7 @@ public partial class LibraryShelf : UserControl
             var episodes = new List<(Tile Tile, string Show, int? Season, int Number, string Caption)>();
             foreach (var tile in tiles)
             {
-                if (tile.Folder || Extra.IsMatch(tile.Title)) continue;
+                if (!tile.FeatureCandidate) continue;
                 var match = Episode.Match(tile.Title);
                 if (!match.Success || match.NextMatch().Success) continue;
                 var season = match.Groups["season"];

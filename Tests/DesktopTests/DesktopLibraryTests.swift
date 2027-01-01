@@ -91,6 +91,30 @@ import UniformTypeIdentifiers
         await #expect(throws: PeerFailure.self) { try await pair.viewer.page(peer, folder: "", offset: 0) }
     }
 
+    @Test func peerAndLocalYearOrderAgreeEvenWhenTheMovieYearIsOnlyInItsFolder() async throws {
+        let pair = try Pair()
+        defer { pair.close() }
+        let peer = try #require(pair.viewerLink.computers.first)
+        let newest = pair.media.appending(path: "Z (2026)")
+        try FileManager.default.createDirectory(at: newest, withIntermediateDirectories: false)
+        try Data([1]).write(to: newest.appending(path: "Z.mp4"))
+        let dated = (1994...2025).reversed().map { "Film (\($0)).mp4" }
+        let remaining = dated + ["Archive.mp4"]
+        for name in remaining { try Data([2]).write(to: pair.media.appending(path: name)) }
+        try pair.source.share(pair.media)
+        var titles = [String]()
+        for offset in [0, VideoLibrary.pageSize] {
+            let local = try await pair.source.page(nil, folder: "", offset: offset)
+            let remote = try await pair.viewer.page(peer, folder: "", offset: offset)
+            #expect(local.items.map(\.name) == remote.items.map(\.name))
+            let gallery = GalleryContents(page: remote, folder: LibraryPath().current)
+            if offset == 0 { #expect(gallery.feature?.name == "Z.mp4") }
+            else { #expect(gallery.feature == nil) }
+            titles += ([gallery.feature].compactMap { $0 } + gallery.tiles).map(\.name)
+        }
+        #expect(titles == ["Z.mp4"] + remaining)
+    }
+
     @Test func folderPagesAndCoverTravelThroughSignedOffers() async throws {
         let pair = try Pair()
         defer { pair.close() }

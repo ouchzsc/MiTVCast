@@ -129,6 +129,18 @@ internal static class LibraryShelfTests
             var mix = new LibraryItem("extras", "幕后花絮", true, 0, 0);
             var hidden = new LibraryItem("old", "legacy.ToRrEnt", false, 22);
             var feature = new LibraryItem("movie", "去看海的夏天 (2026).mp4", false, 1L << 30);
+            var byYear = new[] { new LibraryItem("latest", "新片 (2026).mkv", false, 80L << 20),
+                new LibraryItem("older", "旧片 (2019).mkv", false, 3L << 30), collection, mix };
+            Show(new LibraryPage("", 0, byYear.Length, byYear));
+            check(shelf.FeaturedId == "latest" && shelf.Movies.Items.Count == 3 &&
+                HasText(shelf.Feature, "新片 (2026)") && HasText(shelf.Movies, "旧片 (2019)"),
+                "the first source movie leads even when smaller than a later release file");
+            var withTrailer = new[] { new LibraryItem("ad", "新片 (2026) 预告片.mp4", false, 1L << 30), byYear[0] };
+            Show(new LibraryPage("", 0, withTrailer.Length, withTrailer));
+            check(shelf.FeaturedId == "latest", "a trailer cannot displace the first film on the shelf");
+            Show(new LibraryPage("", 32, 36, byYear));
+            check(!shelf.Feature.IsVisible && shelf.Movies.Items.Count == byYear.Length,
+                "later pages do not promote or drop their first movie");
             var list = new[] { collection, mix, feature, hidden, new LibraryItem("city", "山城夜色.mp4", false, 200),
                 new LibraryItem("long", "从山顶到海岸线的漫长旅途，第四季最终章.mkv", false, 500) };
             Show(new LibraryPage("", 0, list.Length, list));

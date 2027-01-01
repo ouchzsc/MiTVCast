@@ -41,15 +41,63 @@ struct LibraryShelfTests {
     @Test func expandMovieGroupsBeforeSortingAndPaging() async throws {
         var names = (1...30).map { "film\($0).mp4" }
         names += ["a/film31 (2024).mkv", "a/film32.mp4", "a/film33.mp4",
-                  "b/film34.mkv", "b/film35 - 花絮.mp4"]
+                  "b/film34 (2025).mkv", "b/film35 - 花絮.mp4"]
         let root = try shelf(names)
         defer { try? files.removeItem(at: root) }
         let library = try VideoLibrary(root: root)
         let first = try await library.page(id: "", offset: 0)
         let last = try await library.page(id: "", offset: 32)
         #expect(first.total == 35 && first.items.count == 32 && last.total == 35)
-        #expect(last.items.map(\.name) == ["film33.mp4", "film34.mkv", "film35 - 花絮.mp4"])
+        #expect(first.items.prefix(2).map(\.name) == ["film34 (2025).mkv", "film31 (2024).mkv"])
+        #expect(last.items.map(\.name) == ["film32.mp4", "film33.mp4", "film35 - 花絮.mp4"])
+        #expect(Set((first.items + last.items).map(\.id)).count == 35)
         #expect(try await library.page(id: "", offset: 0) == first)
+    }
+
+    @Test func markedMoviesLeadTheShelfWithoutReorderingOtherEntries() async throws {
+        let movies = ["电影 (2025) 1920x1080.mkv", "Film 2 [2024].mp4", "Film 10 [2024].mp4",
+                      "Film.2021.1080p.mkv", "1917 (2019).mkv", "Classic (1968).mp4"]
+        let others = ["2001 太空漫游.mkv", "Clip 1920×1080.mov", "Extra (2026) 花絮.mp4",
+                      "Screen Recording 2026-10-02 12-34-56.mov", "Undated.mp4"]
+        let episodes = ["Show S01E02 (2020).mp4", "Show S01E10 (2026).mp4"]
+        let root = try shelf(movies + others + episodes.map { "Series/\($0)" } + ["Notes/readme.txt"])
+        defer { try? files.removeItem(at: root) }
+        let library = try VideoLibrary(root: root)
+        let page = try await library.page(id: "", offset: 0)
+        let natural = others.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        #expect(page.items.map(\.name) == movies + ["Notes", "Series"] + natural)
+        let series = try #require(page.items.first { $0.name == "Series" })
+        let season = try await library.page(id: series.id, offset: 0)
+        #expect(season.items.map(\.name) == episodes)
+    }
+
+    @Test func distinguishReleaseTagsFromTitlesAndVideoMetadata() {
+        for (name, year) in [("1917 (2019)", 2019), ("电影 (2025) 1920x1080", 2025),
+                             ("旅途（2026）", 2026), ("Film [2025] 2020", 2025),
+                             ("Film.2024.1080p.WEB-DL", 2024), ("Film 2023", 2023)] {
+            #expect(LibraryNames.movieYear(name) == year)
+        }
+        for name in ["2001 太空漫游", "1917", "2046.1080p", "电影 1920×1080", "Film 1080 x 1920",
+                     "Clip 1920 x 1080", "Clip 2160p", "Film 2026-06-30", "Film 2026.01.02",
+                     "Film2022", "Film S02E01 (2026)", "Film 2025 sample", "Sample (2026)"] {
+            #expect(LibraryNames.movieYear(name) == nil)
+        }
+        #expect(LibraryNames.movieYear("预告片", singleMovieFolder: "电影 (2025)") == nil)
+        #expect(LibraryNames.movieYear("Sample", singleMovieFolder: "电影 (2025)") == nil)
+    }
+
+    @Test func onlySingleMovieFoldersSupplyAMissingReleaseYear() async throws {
+        let root = try shelf(["Solo (2024)/Main.mp4", "Solo (2024)/Main.jpg",
+                              "Other (2026)/Cut (2020).mkv", "Group (2025)/First (2023).mp4",
+                              "Group (2025)/Second.mp4", "Classic (1999).mp4"])
+        defer { try? files.removeItem(at: root) }
+        let library = try VideoLibrary(root: root)
+        let page = try await library.page(id: "", offset: 0)
+        #expect(page.items.map(\.name) == ["Main.mp4", "First (2023).mp4", "Cut (2020).mkv",
+                                           "Classic (1999).mp4", "Second.mp4"])
+        let first = try #require(page.items.first)
+        let selected = try await library.video(id: first.id)
+        #expect(selected.url == library.root.appendingPathComponent("Solo (2024)/Main.mp4"))
     }
 
     @Test func seasonCollectionsAndRecordingsRetainTheirOwnNavigation() async throws {

@@ -151,11 +151,13 @@ internal sealed class VideoLibrary
             using var pin = parent.Pin();
             var children = new List<LibraryEntry>();
             var promotedFolders = new List<(string Id, LibraryEntry Entry)>();
+            bool sortFilms;
             try
             {
                 var direct = parent.Children(token);
                 LibraryEntry.MergeSeason(direct, token);
                 bool season = direct.Any(x => x.IsEpisode);
+                sortFilms = !parent.IsRecordingFolder && (id == "" || !season);
                 foreach (var child in direct)
                 {
                     token.ThrowIfCancellationRequested();
@@ -169,7 +171,9 @@ internal sealed class VideoLibrary
                 }
             }
             catch (Exception e) when (IsFileError(e)) { throw Unavailable(); }
-            children.Sort(LibraryEntry.Compare);
+            // Sort the merged list once at the source. TV and computer clients receive
+            // the same page boundaries, including films lifted out of their folders.
+            children.Sort(sortFilms ? LibraryEntry.CompareFilms : LibraryEntry.Compare);
             token.ThrowIfCancellationRequested();
             int start = Math.Min(offset, Math.Max(0, children.Count - 1) / PageSize * PageSize);
             var items = new List<LibraryItem>();
@@ -216,13 +220,39 @@ internal sealed class LibraryEntry
         @"|第\s*(?<e>[0-9]{1,4}|[零〇一二三四五六七八九十百两]{1,6})\s*[集话話回期]",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Extra = new(
-        @"(?<![\p{L}0-9])(?:广告|廣告|预告片?|預告片?|样片|樣片)(?!\p{L})|(?<![a-z0-9])(?:ads?|sample|trailer|ncop|nced)(?![a-z0-9])",
+        @"(?<![\p{L}0-9])(?:广告|廣告|预告片?|預告片?|样片|樣片|花絮)(?!\p{L})|(?<![a-z0-9])(?:ads?|sample|trailer|featurette|ncop|nced)(?![a-z0-9])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    internal static bool IsExtraTitle(string title) => Extra.IsMatch(title);
     private static readonly Regex MovieYear = new(@"\((?:18|19|20)[0-9]{2}\)|（(?:18|19|20)[0-9]{2}）");
     private static readonly Regex ExtrasFolder = new(
         @"^(?:trailers?|extras?|samples?|featurettes?|附片|花絮|预告片?|預告片?|样片|樣片)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private readonly bool extra;
+    private int releaseYear;
+    internal bool IsRecordingFolder => Name.Equals("Captures", StringComparison.OrdinalIgnoreCase)
+        || Name is "捕获" or "录屏" or "屏幕录制";
+
+    // Year inference is separate from the rules for flattening a directory. A bare
+    // number in a title must never cause a previously grouped folder to disappear.
+    private const string YearDigits = @"(?:188[89]|189[0-9]|(?:19|20)[0-9]{2})";
+    private static readonly Regex TaggedYear = new(
+        @"(?:\(\s*(?<year>" + YearDigits + @")\s*\)|（\s*(?<year>" + YearDigits + @")\s*）|" +
+        @"\[\s*(?<year>" + YearDigits + @")\s*\]|【\s*(?<year>" + YearDigits + @")\s*】)");
+    private static readonly Regex BareYear = new(
+        @"(?<=[\s._-])" + YearDigits + @"(?=$|[\s._-])");
+    private static readonly Regex DimensionsOrDate = new(
+        @"\d{3,5}\s*[xX×*]\s*\d{3,5}|\d{4}[-_. /年]\d{1,2}[-_. /月]\d{1,2}(?!\d)|\d{1,2}[-_. /]\d{1,2}[-_. /]\d{4}");
+
+    internal static int FilmYear(string title)
+    {
+        var tag = TaggedYear.Match(title);
+        if (tag.Success) return int.Parse(tag.Groups["year"].Value);
+        // "2001 太空漫游" is a title, whereas "Film.2025.1080p" has a release year.
+        if (!BareYear.IsMatch(title)) return 0;
+        string clean = DimensionsOrDate.Replace(title, " ").Trim(' ', '.', '_', '-');
+        var year = BareYear.Match(clean);
+        return year.Success ? int.Parse(year.Value) : 0;
+    }
     private readonly int episodeOrder = int.MaxValue;
     private readonly string? series;
     private string? label;
@@ -254,7 +284,7 @@ internal sealed class LibraryEntry
         if (!Folder && VideoServer.Formats.ContainsKey(System.IO.Path.GetExtension(path)))
         {
             string stem = System.IO.Path.GetFileNameWithoutExtension(path);
-            extra = Extra.IsMatch(stem);
+            extra = IsExtraTitle(stem);
             var match = Episode.Match(stem);
             if (!extra && match.Success)
             {
@@ -262,6 +292,7 @@ internal sealed class LibraryEntry
                     + Number(match.Groups["e"].Value);
                 series = stem.Substring(0, match.Index).Trim(' ', '.', '-', '_', '[', '(');
             }
+            else if (!extra) releaseYear = FilmYear(stem);
         }
     }
 
@@ -341,11 +372,15 @@ internal sealed class LibraryEntry
         MergeSeason(items, token);
         var videos = items.Where(x => !x.Folder).ToList();
         if (videos.Count == 0) return null;
-        if (allowPromotion && !Name.Equals("Captures", StringComparison.OrdinalIgnoreCase) && Name is not ("捕获" or "录屏" or "屏幕录制") &&
-            videos.All(x => x.series == null))
+        if (allowPromotion && !IsRecordingFolder && videos.All(x => x.series == null))
         {
             bool feature = videos.Any(x => !x.extra && MovieYear.IsMatch(x.Name));
-            if (videos.Count == items.Count && (videos.Count == 1 || feature)) return videos;
+            if (videos.Count == items.Count && (videos.Count == 1 || feature))
+            {
+                if (videos.Count == 1 && !videos[0].extra && videos[0].releaseYear == 0)
+                    videos[0].releaseYear = FilmYear(Name);
+                return videos;
+            }
             if (feature && videos.Count == 1 && items.Count == 2)
             {
                 var extras = items.Single(x => x.Folder);
@@ -472,6 +507,12 @@ internal sealed class LibraryEntry
         {
             while (handles.Count > 0) handles.Pop().Dispose();
         }
+    }
+
+    internal static int CompareFilms(LibraryEntry a, LibraryEntry b)
+    {
+        int year = b.releaseYear.CompareTo(a.releaseYear);
+        return year != 0 ? year : Compare(a, b);
     }
 
     internal static int Compare(LibraryEntry a, LibraryEntry b)

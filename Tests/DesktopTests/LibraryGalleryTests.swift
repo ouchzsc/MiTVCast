@@ -55,6 +55,15 @@ struct LibraryGalleryTests {
         #expect(second.feature == nil && second.tiles == [series, movie])
     }
 
+    @Test func newestMovieRemainsFeaturedRegardlessOfSizeOrFolderArtwork() {
+        let newest = Item(id: "new", name: "远方（2026）.mp4", folder: false, size: 1)
+        let items = [newest, movie, series, collection]
+        let first = gallery(items)
+        #expect(first.feature == newest && first.tiles == [movie, series, collection])
+        let later = gallery(items, offset: VideoLibrary.pageSize)
+        #expect(later.feature == nil && later.tiles == items)
+    }
+
     @Test func episodeTitlesAreOnlySimplifiedInsideTheMatchingSeries() {
         let one = Item(id: "one", name: "山路 S01E01 - 车站.mkv", folder: false, size: 12)
         let two = Item(id: "two", name: "s01e02.MP4", folder: false, size: 9)

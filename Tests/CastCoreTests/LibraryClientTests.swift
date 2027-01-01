@@ -48,6 +48,43 @@ import Testing
         await #expect(throws: CancellationError.self) { try await task.value }
     }
 
+    @Test func tvReceivesTheSameYearOrderAcrossPageBoundaries() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Alphabetical order is deliberately different from the expected chronology.
+        let names = (1994...2026).reversed().map { "Film (\($0)).mp4" } + ["Archive.mp4"]
+        for name in names { try Data([1]).write(to: root.appending(path: name)) }
+        let library = try VideoLibrary(root: root)
+        let tv = try LibraryTV()
+        let renderer = try await tv.start()
+        var selected: String?
+        let task = Task {
+            try await LibraryClient().run(tv: renderer, name: "电影", onConnected: { _ in },
+                browse: { id, offset, _ in try await library.page(id: id, offset: offset) },
+                select: { selected = $0 })
+        }
+        defer { task.cancel(); tv.close() }
+        try await tv.wait { tv.messages.count == 1 }
+        var received = [LibraryItem]()
+        for offset in [0, VideoLibrary.pageSize] {
+            let previous = tv.messages.count
+            tv.send(#"{"op":"browse","id":"","offset":\#(offset)}"#)
+            try await tv.wait { tv.messages.count > previous }
+            let data = try JSONSerialization.data(withJSONObject: tv.messages[previous])
+            let page = try JSONDecoder().decode(LibraryPage.self, from: data)
+            #expect(page.offset == offset && page.total == names.count)
+            received += page.items
+        }
+        #expect(received.map(\.name) == names)
+        #expect(Set(received.map(\.id)).count == names.count)
+        let next = try #require(received.dropFirst(VideoLibrary.pageSize).first)
+        tv.send(#"{"op":"select","id":"\#(next.id)"}"#)
+        try await tv.wait { selected != nil }
+        let id = try #require(selected)
+        #expect(try await library.video(id: id).url.lastPathComponent == "Film (1994).mp4")
+    }
+
     @Test func announcesStableInstallationAndForwardsOnlyValidSelectionRequests() async throws {
         let suite = "MiTVCast.Test.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
