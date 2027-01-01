@@ -11,6 +11,32 @@ internal static class DesktopVideoTests
         check(DesktopVideo.Fit(1080, 1920, 1920, 1080, 30) == (608, 1080), "Desktop portrait retains aspect");
         check(DesktopVideo.Fit(1025, 769, 1920, 1080, 30) == (1024, 768), "Desktop does not upscale odd dimensions");
         check(DesktopVideo.Fit(1600, 1200, 1280, 720, 30) == (960, 720), "Desktop 4:3 fits 720p");
+        check(DesktopVideo.Fit(3840, 2160, 2560, 1440, 30) == (2560, 1440) &&
+              DesktopVideo.Fit(7680, 4320, 3840, 2160, 30) == (3840, 2160) &&
+              DesktopVideo.Fit(1920, 1080, 3840, 2160, 30) == (1920, 1080),
+              "1440p and 4K fit a larger desktop and never upscale");
+        check(DesktopVideo.Fit(5120, 1440, 3840, 2160, 30) == (3840, 1080) &&
+              DesktopVideo.Fit(2160, 3840, 2560, 1440, 30) == (810, 1440),
+              "fixed presets retain aspect on ultrawide and rotated screens");
+        check(DesktopVideo.Fit(3440, 1440, 0, 0, 30) == (3440, 1440) &&
+              DesktopVideo.Fit(2160, 3840, 0, 0, 30) == (2160, 3840) &&
+              DesktopVideo.Fit(3001, 2001, 0, 0, 30) == (3000, 2000),
+              "native keeps primary pixels with even dimensions");
+        check(DesktopVideo.Fit(4096, 2160, 0, 0, 30) == (4096, 2160) &&
+              DesktopVideo.Fit(2160, 4096, 0, 0, 30) == (2160, 4096) &&
+              DesktopVideo.Fit(3200, 2700, 0, 0, 30) == (3200, 2700),
+              "native accepts both orientations and non-16:9 screens within the pixel budget");
+        check(DesktopVideo.Fit(4097, 1080, 0, 0, 30) == (0, 0) &&
+              DesktopVideo.Fit(1080, 4097, 0, 0, 30) == (0, 0) &&
+              DesktopVideo.Fit(4096, 2161, 0, 0, 30) == (0, 0) &&
+              DesktopVideo.Fit(3000, 3000, 0, 0, 30) == (0, 0) &&
+              DesktopVideo.Fit(7680, 4320, 0, 0, 30) == (0, 0),
+              "native refuses oversized originals before rounding instead of scaling them");
+        foreach (var size in new[] { (2560, 1440), (3840, 2160), (0, 0) })
+        {
+            try { DesktopVideo.Fit(3840, 2160, size.Item1, size.Item2, 60); throw new Exception("Invalid 60 fps preset"); }
+            catch (ArgumentOutOfRangeException) { check(true, $"Reject 60 fps for {size}"); }
+        }
         try { DesktopVideo.Fit(1920, 1080, 3840, 2160, 120); throw new Exception("Invalid desktop quality accepted"); }
         catch (ArgumentOutOfRangeException) { check(true, "Only predefined desktop presets"); }
 

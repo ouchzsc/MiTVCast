@@ -8,7 +8,8 @@ let package = Package(
     targets: [
         .target(name: "CastCore"),
         .executableTarget(name: "MiTVCast", dependencies: ["CastCore"]),
-        .testTarget(name: "CastCoreTests", dependencies: ["CastCore"])
+        .testTarget(name: "CastCoreTests", dependencies: ["CastCore"]),
+        .testTarget(name: "DesktopTests", dependencies: ["CastCore", "MiTVCast"])
     ],
     swiftLanguageModes: [.v5]
 )

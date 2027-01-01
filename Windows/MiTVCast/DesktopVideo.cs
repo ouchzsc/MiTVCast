@@ -57,8 +57,13 @@ internal sealed class DesktopVideo : IDisposable
 
     internal static (int width, int height) Fit(int width, int height, int maxWidth, int maxHeight, int fps)
     {
-        if ((maxWidth, maxHeight, fps) is not ((1280, 720, 30) or (1920, 1080, 30) or (1920, 1080, 60)))
+        if (!DesktopQuality.IsPreset(maxWidth, maxHeight, fps))
             throw new ArgumentOutOfRangeException(nameof(fps), "不支持该桌面画质。");
+        if ((maxWidth, maxHeight, fps) == DesktopQuality.Native)
+        {
+            // Reject an oversized source before rounding. Never silently scale native.
+            return DesktopQuality.FitsFrame(width, height) ? (width & ~1, height & ~1) : (0, 0);
+        }
         if (width < 2 || height < 2 || (long)width * height > 33554432)
             throw new IOException("主屏幕尺寸超出支持范围。");
         double scale = Math.Min(1, Math.Min((double)maxWidth / width, (double)maxHeight / height));

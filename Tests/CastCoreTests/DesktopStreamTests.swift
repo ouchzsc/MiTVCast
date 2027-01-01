@@ -109,7 +109,7 @@ import Testing
         let ticket = try #require(DesktopInvitation(address: "192.168.1.18", offer: "MCD1:" + hash, identity: id))
         let nonce = PeerMessage.randomID()
         let challenge = Data(nonce.utf8)
-        for mode: UInt8 in [0, 1, 2] {
+        for mode: UInt8 in [0, 1, 2, 3, 4, 5] {
             let response = try ticket.answer(challenge, mode: mode)
             #expect(response.first == mode)
             let fields = String(decoding: response.dropFirst(), as: UTF8.self).split(separator: ".")
@@ -121,13 +121,13 @@ import Testing
             let signature = try P256.Signing.ECDSASignature(rawRepresentation: raw)
             let header = "MCD1|\(hash)|\(nonce)|\(mode)"
             #expect(key.isValidSignature(signature, for: Data(header.utf8)))
-            #expect(!key.isValidSignature(signature, for: Data("MCD1|\(hash)|\(nonce)|3".utf8)))
+            #expect(!key.isValidSignature(signature, for: Data("MCD1|\(hash)|\(nonce)|\((mode + 1) % 6)".utf8)))
         }
         for malformed in [Data(), Data(nonce.dropFirst().utf8), challenge + Data([0]), Data(repeating: 255, count: 32),
                           Data(repeating: 65, count: 32)] {
             #expect(throws: PeerFailure.self) { try ticket.answer(malformed, mode: 0) }
         }
-        for mode: UInt8 in [3, 127, 255] {
+        for mode: UInt8 in [6, 127, 255] {
             #expect(throws: PeerFailure.self) { try ticket.answer(challenge, mode: mode) }
         }
     }

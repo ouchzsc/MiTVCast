@@ -52,15 +52,8 @@ import Security
         connection = NWConnection(host: NWEndpoint.Host(invitation.address), port: 18769, using: parameters)
     }
 
-    public func connect(width: Int, height: Int, fps: Int) async throws -> CGSize {
+    public func connect(quality: DesktopQuality) async throws -> CGSize {
         guard !closed, timeout == nil else { throw CancellationError() }
-        let mode: UInt8
-        switch (width, height, fps) {
-        case (1280, 720, 30): mode = 0
-        case (1920, 1080, 30): mode = 1
-        case (1920, 1080, 60): mode = 2
-        default: throw PeerFailure("画质设置无效。")
-        }
         timeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(11)) } catch { return }
             self?.close()
@@ -68,13 +61,15 @@ import Security
         connection.start(queue: queue)
         do {
             let challenge = try await read(32)
-            let answer = try offer.answer(challenge, mode: mode)
+            let answer = try offer.answer(challenge, mode: quality.rawValue)
             send(answer)
-            let header = try await read(4)
-            let w = Int(header[0]) * 256 + Int(header[1])
-            let h = Int(header[2]) * 256 + Int(header[3])
-            guard (2...width).contains(w), (2...height).contains(h), w % 2 == 0, h % 2 == 0
-            else { throw PeerFailure("无法启动 Windows 画面，请检查主显示器和完整安装包。") }
+            let header: Data
+            do { header = try await read(4) }
+            catch where quality.requiresNewHost {
+                // Legacy hosts close after receiving an unknown signed mode.
+                throw PeerFailure("Windows 未确认所选画质。请确认 Windows 版已升级至 1.9.3 或更高版本，或改用 1080p。")
+            }
+            let size = try quality.negotiatedSize(header)
             ready = true
             timeout?.cancel()
             timeout = Task { [weak self] in
@@ -84,7 +79,7 @@ import Security
                     self.ping()
                 }
             }
-            return CGSize(width: w, height: h)
+            return size
         } catch {
             close()
             throw error

@@ -18,7 +18,7 @@ final class DesktopMedia: @unchecked Sendable {
 
     /// After dropping a reference frame, skip dependent frames until the
     /// encoder supplies an IDR with a fresh set of SPS/PPS headers.
-    func submitVideo(_ data: Data) -> Bool {
+    func submitVideo(_ data: Data, size: CGSize) -> Bool {
         videoLock.withLock {
             guard !ended else { return false }
             if renderer.requiresFlushToResumeDecoding || renderer.status == .failed {
@@ -27,7 +27,7 @@ final class DesktopMedia: @unchecked Sendable {
             }
             guard renderer.isReadyForMoreMediaData,
                   let frame = DesktopFrame(data),
-                  let sample = try? frame.makeSample(format: &format) else {
+                  let sample = try? frame.makeSample(format: &format, size: size) else {
                 if format != nil { renderer.flush() }
                 format = nil
                 return false
@@ -49,7 +49,7 @@ final class DesktopMedia: @unchecked Sendable {
 /// Convert a complete H.264 Annex B access unit to the length-prefixed format
 /// expected by Core Media. Ranges are offsets relative to the first byte, even
 /// when the caller supplies a Data slice with a nonzero startIndex.
-private struct DesktopFrame {
+struct DesktopFrame {
     let data: Data
     private var slices = [Range<Int>]()
     private var sps: Data?
@@ -97,12 +97,13 @@ private struct DesktopFrame {
         return true
     }
 
-    func makeSample(format: inout CMVideoFormatDescription?) throws -> CMSampleBuffer? {
+    func makeSample(format: inout CMVideoFormatDescription?, size: CGSize) throws -> CMSampleBuffer? {
         if idr {
             guard let sps, let pps else { return nil }
             let next = try CMVideoFormatDescription(h264ParameterSets: [sps, pps])
-            let size = next.dimensions
-            guard (1...4096).contains(size.width), (1...4096).contains(size.height) else { return nil }
+            // The canvas and pointer mapping use the negotiated pixel dimensions.
+            let pixels = next.dimensions
+            guard CGFloat(pixels.width) == size.width, CGFloat(pixels.height) == size.height else { return nil }
             format = next
         }
         guard let format else { return nil }

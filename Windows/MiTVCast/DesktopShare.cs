@@ -119,6 +119,12 @@ internal sealed class DesktopShare
             var mode = await wire!.AuthenticateAsync(stream, id, token);
             await CheckNetworkAsync();
             using var video = new DesktopVideo(mode.width, mode.height, mode.fps);
+            if (video.Width == 0)
+            {
+                // Native is unavailable. The Mac can offer a fixed preset instead.
+                await DesktopWire.SizeAsync(stream, 0, 0, token);
+                return;
+            }
             bar = ShowIndicator();
             // Let WPF present the local stop control before sending any pixels.
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);

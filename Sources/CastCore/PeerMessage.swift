@@ -156,7 +156,8 @@ public struct DesktopInvitation: Sendable {
     }
 
     func answer(_ challenge: Data, mode: UInt8) throws -> Data {
-        guard let nonce = String(data: challenge, encoding: .ascii), PeerMessage.isID(nonce), mode <= 2
+        guard let nonce = String(data: challenge, encoding: .ascii), PeerMessage.isID(nonce),
+              DesktopQuality(rawValue: mode) != nil
         else { throw PeerFailure("远程桌面握手无效。") }
         let header = "MCD1|\(fingerprint)|\(nonce)|\(mode)"
         let signature = try identity.key.signature(for: Data(header.utf8))

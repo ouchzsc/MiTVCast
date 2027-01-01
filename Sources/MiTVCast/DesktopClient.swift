@@ -8,18 +8,18 @@ import Foundation
     var rtt: Int? { stream?.rtt }
     var encoderLabel: String? { stream?.encoderLabel }
 
-    func start(_ invitation: DesktopInvitation, width: Int, height: Int, fps: Int, media: DesktopMedia,
+    func start(_ invitation: DesktopInvitation, quality: DesktopQuality, media: DesktopMedia,
                onFailure: @escaping @MainActor (String) -> Void) async throws -> CGSize {
         let channel = DesktopStream(invitation)
         stream = channel
-        let size = try await channel.connect(width: width, height: height, fps: fps)
+        let size = try await channel.connect(quality: quality)
         try Task.checkCancellation()
         receive = Task { [weak self] in
             do {
                 while !Task.isCancelled {
                     let frame = try await channel.nextFrame()
                     let accepted = await Task.detached(priority: .userInitiated) {
-                        media.submitVideo(frame)
+                        media.submitVideo(frame, size: size)
                     }.value
                     if accepted { self?.frames += 1 }
                 }

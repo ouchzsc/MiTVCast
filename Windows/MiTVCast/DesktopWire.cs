@@ -38,10 +38,11 @@ internal sealed class DesktopWire : IDisposable
 
     internal static (int width, int height, int fps) Verify(byte[] answer, string id, string hash, string challenge)
     {
-        if (answer.Length != 178 || answer[0] > 2 || !PeerPacket.ValidHex(hash, 64) || !PeerPacket.ValidHex(challenge) ||
+        if (answer.Length != 178 || DesktopQuality.FromMode(answer[0]) is not { } quality ||
+            !PeerPacket.ValidHex(hash, 64) || !PeerPacket.ValidHex(challenge) ||
             !PeerIdentity.Verify($"MCD1|{hash}|{challenge}|{(char)('0' + answer[0])}", id, Encoding.ASCII.GetString(answer, 1, 177)))
             throw new AuthenticationException("桌面身份核验失败。");
-        return answer[0] switch { 0 => (1280, 720, 30), 1 => (1920, 1080, 30), _ => (1920, 1080, 60) };
+        return quality;
     }
 
     internal async Task<(int width, int height, int fps)> AuthenticateAsync(SslStream stream, string id, CancellationToken token)

@@ -2,6 +2,20 @@ import AppKit
 import SwiftUI
 import CastCore
 
+private extension DesktopQuality {
+    var title: String {
+        guard let limit else { return "跟随 Windows 主屏 · \(fps) FPS" }
+        let name = self == .uhd ? "4K (2160p)" : "\(limit.height)p"
+        return "\(name) · \(fps) FPS"
+    }
+
+    var detail: String {
+        let size = limit.map { "最高 \($0.width) × \($0.height) · 等比缩放" } ?? "主屏原始分辨率 · 奇数边长减 1 像素"
+        let note = requiresNewHost ? "需要 Windows 版 1.9.3 或更高版本" : "H.264 · 仅画面 · 优先使用硬件编码"
+        return size + "\n" + note
+    }
+}
+
 @MainActor final class DesktopWindow: NSObject, NSWindowDelegate {
     private let session: DesktopSession
     private let window: NSWindow
@@ -96,7 +110,7 @@ private struct DesktopView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("仅在受信任的家庭网络共享", systemImage: "lock.shield")
                         .font(.headline).foregroundStyle(Color.sea)
-                    Text("请在 Windows 版 MiTVCast 1.9.0 或更高版本的「电脑互控 → 远程桌面」中为当前专用网络开启共享。")
+                    Text("请在 Windows 版 MiTVCast 的「电脑互控 → 远程桌面」中为当前专用网络开启共享。")
                     Text("连接后可查看和操作对方桌面。双方都能随时断开。")
                         .foregroundStyle(Color.soft)
                 }
@@ -114,7 +128,7 @@ private struct DesktopView: View {
                 Circle().fill(Color.sea).frame(width: 7, height: 7)
                 Text(session.metrics.isEmpty ? "已连接" : session.metrics)
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
-                    .layoutPriority(1).help(session.metrics)
+                    .layoutPriority(1).help(session.quality.title + "\n" + session.metrics + "\n断开连接后可切换画质。")
                 Spacer(minLength: 0)
                 ViewThatFits(in: .horizontal) {
                     Text("点画面控制 · ⌘ 快捷键留在 Mac").fixedSize()
@@ -127,9 +141,11 @@ private struct DesktopView: View {
             } else {
                 Picker("画质", selection: Binding(get: { session.quality }, set: session.selectQuality)) {
                     ForEach(DesktopQuality.allCases, id: \.self) { item in Text(item.title).tag(item) }
-                }.frame(width: 193).disabled(session.busy)
-                Text("H.264 · 仅画面\n优先使用显卡编码，不可用时自动切换至软件编码")
-                    .font(.callout).foregroundStyle(Color.soft).lineLimit(2)
+                }
+                .frame(width: 252).disabled(session.busy)
+                .help("连接前选择画质。Mac 会记住这台电脑的选择。")
+                Text(session.quality.detail)
+                    .font(.callout).foregroundStyle(Color.soft).monospacedDigit().lineLimit(2)
                 Spacer(minLength: 0)
             }
             if session.busy {

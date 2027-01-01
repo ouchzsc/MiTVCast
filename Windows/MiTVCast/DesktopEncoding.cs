@@ -13,11 +13,13 @@ internal static class DesktopEncoding
     {
         if (screenWidth < 2 || screenHeight < 2 || (long)screenWidth * screenHeight > 33554432)
             throw new ArgumentOutOfRangeException(nameof(screenWidth));
-        if (width < 2 || width > 1920 || width > screenWidth || (width & 1) != 0)
+        if (width < 2 || width > screenWidth || (width & 1) != 0)
             throw new ArgumentOutOfRangeException(nameof(width));
-        if (height < 2 || height > 1080 || height > screenHeight || (height & 1) != 0)
+        if (height < 2 || height > screenHeight || (height & 1) != 0)
             throw new ArgumentOutOfRangeException(nameof(height));
-        if (fps is not (30 or 60)) throw new ArgumentOutOfRangeException(nameof(fps));
+        if (!DesktopQuality.FitsFrame(width, height)) throw new ArgumentOutOfRangeException(nameof(width));
+        if (fps is not (30 or 60) || (fps == 60 && (width > 1920 || height > 1080)))
+            throw new ArgumentOutOfRangeException(nameof(fps));
 
         // FFmpeg 7.1 ddagrab produces D3D11 with BGRA surfaces. NVENC can
         // consume these directly and convert to 4:2:0. AMF's format map in
@@ -36,7 +38,16 @@ internal static class DesktopEncoding
                 "-f gdigrab -framerate {0} -draw_mouse 1 -offset_x 0 -offset_y 0 -video_size {1}x{2} " +
                 "-i desktop -map 0:v:0 -filter_threads 2 -vf {3}", fps, screenWidth, screenHeight, scale);
 
-        int rate = height <= 720 ? 6000 : fps == 60 ? 18000 : 11000;
+        // Preserve the existing rates within 1080p. Beyond it, use area so a
+        // wide or rotated native screen gets an appropriate bitrate.
+        int rate = (width * height) switch
+        {
+            _ when width <= 1920 && height <= 1080 => height <= 720 ? 6000 : fps == 60 ? 18000 : 11000,
+            <= 1280 * 720 => 6000,
+            <= 1920 * 1080 => 11000,
+            <= 2560 * 1440 => 20000,
+            _ => 40000
+        };
         string bitrate = FormattableString.Invariant($" -b:v {rate}k");
         string encoder = codec switch
         {

@@ -1,0 +1,67 @@
+import AVFoundation
+import Foundation
+import Testing
+@testable import CastCore
+@testable import MiTVCast
+
+struct DesktopPresentationTests {
+    private static let ffmpeg = ProcessInfo.processInfo.environment["MITVCAST_FFMPEG"].map(URL.init(fileURLWithPath:))
+        ?? AACStream.executable
+
+    @MainActor @Test func preferenceFollowsDeviceNotAddress() throws {
+        let suite = UUID().uuidString
+        let settings = try #require(UserDefaults(suiteName: suite))
+        defer { settings.removePersistentDomain(forName: suite) }
+        let link = PeerControl(file: FileManager.default.temporaryDirectory.appendingPathComponent(suite), name: "Test")
+        func session(_ id: String, _ address: String) -> DesktopSession {
+            let device = PeerComputer(id: id, name: "Windows", platform: "Windows", address: address,
+                                      allowsControl: true, allowsUpdates: true, canControl: true, canUpdate: true)
+            return DesktopSession(device: device, link: link, defaults: settings)
+        }
+        let first = session("one", "192.168.1.10")
+        #expect(first.quality == .smooth)
+        for quality in DesktopQuality.allCases {
+            first.selectQuality(quality)
+            #expect(session("one", "192.168.1.11").quality == quality)
+            #expect(session("two", "192.168.1.10").quality == .smooth)
+        }
+    }
+
+    @MainActor @Test func pointerCoordinatesUseTheRealStreamSize() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 960, height: 540)
+        for (w, h) in [(2560, 1440), (3840, 2160), (3440, 1440), (2160, 3840)] {
+            let size = CGSize(width: w, height: h)
+            let center = try #require(DesktopCanvas.position(CGPoint(x: 480, y: 270), in: bounds, video: size, dragging: false))
+            #expect(Int(center.0) == w / 2 && Int(center.1) == h / 2)
+            let edge = try #require(DesktopCanvas.position(CGPoint(x: 961, y: -1), in: bounds, video: size, dragging: true))
+            #expect(Int(edge.0) == w - 1 && Int(edge.1) == h - 1)
+            if w * 9 != h * 16 {
+                #expect(DesktopCanvas.position(.zero, in: bounds, video: size, dragging: false) == nil)
+            }
+        }
+    }
+
+    // Generate a single IDR locally. No desktop capture or network connection.
+    @Test(.enabled(if: DesktopPresentationTests.ffmpeg != nil),
+          arguments: [(1920, 1080), (2560, 1440), (3840, 2160), (3440, 1440), (2160, 3840), (1366, 768)])
+    func h264MatchesTheNegotiatedSize(width: Int, height: Int) throws {
+        let job = Process()
+        let output = Pipe()
+        let tool = try #require(Self.ffmpeg)
+        job.executableURL = tool
+        job.arguments = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=\(width)x\(height):r=30",
+                         "-frames:v", "1", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+                         "-x264-params", "aud=1:repeat-headers=1:annexb=1", "-f", "h264", "pipe:1"]
+        job.standardOutput = output
+        try job.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        job.waitUntilExit()
+        try #require(job.terminationStatus == 0)
+        let frame = try #require(DesktopFrame(data))
+        var format: CMVideoFormatDescription?
+        let size = CGSize(width: width, height: height)
+        let wrong = CGSize(width: width - 2, height: height)
+        #expect(try frame.makeSample(format: &format, size: wrong) == nil)
+        #expect(try frame.makeSample(format: &format, size: size) != nil)
+    }
+}

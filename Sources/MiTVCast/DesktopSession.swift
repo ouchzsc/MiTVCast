@@ -2,17 +2,6 @@ import AppKit
 import CastCore
 import Observation
 
-enum DesktopQuality: String, CaseIterable {
-    case smooth = "1080p60"
-    case sharp = "1080p30"
-    case standard = "720p30"
-
-    var width: Int { self == .standard ? 1280 : 1920 }
-    var height: Int { self == .standard ? 720 : 1080 }
-    var fps: Int { self == .smooth ? 60 : 30 }
-    var title: String { "\(height)p · \(fps) FPS" }
-}
-
 @MainActor @Observable
 final class DesktopSession {
     enum Phase: Equatable {
@@ -47,14 +36,15 @@ final class DesktopSession {
         self.link = link
         self.defaults = defaults
         qualityKey = "MiTVCast.desktop.quality." + device.id
-        quality = defaults.string(forKey: qualityKey).flatMap(DesktopQuality.init(rawValue:)) ?? .smooth
+        quality = DesktopQuality(preference: defaults.string(forKey: qualityKey))
     }
 
     // Preserve the user's choice across DHCP changes and encoder fallbacks.
     func selectQuality(_ choice: DesktopQuality) {
-        guard !busy else { return }
+        guard !busy, choice != quality else { return }
         quality = choice
-        defaults.set(choice.rawValue, forKey: qualityKey)
+        defaults.set(choice.preference, forKey: qualityKey)
+        phase = .idle
     }
 
     func connect() {
@@ -76,16 +66,12 @@ final class DesktopSession {
                 self.phase = .starting
                 let media = DesktopMedia()
                 self.media = media
-                let size = try await client.start(invitation, width: self.quality.width, height: self.quality.height,
-                                                  fps: self.quality.fps, media: media) { [weak self, weak client] reason in
+                let size = try await client.start(invitation, quality: self.quality, media: media) { [weak self, weak client] reason in
                     guard let self, let client, self.client === client else { return }
                     self.stop(reason: reason)
                 }
                 try Task.checkCancellation()
                 guard self.link.desktopDestination(for: self.device) == target else { throw PeerFailure(Self.changed) }
-                guard (1...4096).contains(size.width), (1...4096).contains(size.height) else {
-                    throw PeerFailure("对方返回的桌面尺寸无效，请重新连接。")
-                }
                 self.canvas = DesktopCanvas(client: client, media: media, size: size)
                 self.phase = .live
             } catch {
