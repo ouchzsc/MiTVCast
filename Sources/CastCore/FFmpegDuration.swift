@@ -17,7 +17,6 @@ public final class FFmpegDurationParser: @unchecked Sendable {
                 remaining -= 1
                 if byte == 10 || byte == 13 {
                     defer { line.removeAll(keepingCapacity: true) }
-                    guard line.starts(with: "  Duration: ".utf8) else { continue }
                     let text = String(decoding: line, as: UTF8.self)
                     guard let range = text.range(of: #"^  Duration: [0-9]{2,6}:[0-5][0-9]:[0-5][0-9]\.[0-9]+,"#,
                                                  options: .regularExpression) else { continue }
