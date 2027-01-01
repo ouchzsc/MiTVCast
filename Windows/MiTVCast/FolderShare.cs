@@ -12,6 +12,7 @@ internal sealed class FolderShare : IDisposable
     private Renderer[] available = Array.Empty<Renderer>();
     private CancellationTokenSource? session;
     private VideoLibrary? library;
+    private bool paused;
     private string? receiverID;
     public string? Root => library?.Root;
     public string Address { get; private set; } = "";
@@ -106,6 +107,11 @@ internal sealed class FolderShare : IDisposable
     private void Connect(VideoLibrary folder)
     {
         library = folder;
+        if (paused)
+        {
+            SetStatus("局域网互联已关闭，共享已暂停");
+            return;
+        }
         session = new CancellationTokenSource();
         SetStatus("正在连接电视…");
         _ = ReconnectAsync(folder, session.Token);
@@ -243,6 +249,22 @@ internal sealed class FolderShare : IDisposable
             if (requestId != null) reply["requestId"] = requestId;
             await socket.SendAsync(reply, token).ConfigureAwait(false);
         }
+    }
+
+    // Pausing is reversible and also applies when Restore runs after a slow discovery.
+    public void Pause()
+    {
+        paused = true;
+        Dispose();
+        ConnectedReceiver = null;
+        if (library != null) SetStatus("局域网互联已关闭，共享已暂停");
+    }
+
+    public void Resume()
+    {
+        if (!paused) return;
+        paused = false;
+        if (library != null) Connect(library);
     }
 
     public void Stop()

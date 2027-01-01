@@ -16,11 +16,14 @@ internal sealed class LibraryItem
     public long Size { get; }
 
     internal LibraryItem(string id, LibraryEntry entry)
+        : this(id, entry.Name, entry.Folder, entry.Size) { }
+
+    internal LibraryItem(string id, string name, bool folder, long size)
     {
         Id = id;
-        Name = entry.Name;
-        Folder = entry.Folder;
-        Size = entry.Size;
+        Name = name;
+        Folder = folder;
+        Size = size;
     }
 }
 

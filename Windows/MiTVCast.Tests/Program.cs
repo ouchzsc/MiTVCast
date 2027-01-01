@@ -87,6 +87,9 @@ internal static class Program
         UpgradeProfileTests.Run(folder, Check);
         DesktopWireTests.Run(Check);
         await PeerHostTests.RunAsync(folder, Check);
+        await PeerLibraryTests.RunAsync(folder, Check);
+        await DesktopLibraryTests.RunAsync(folder, Check);
+        await LibraryBlobTests.RunAsync(Check);
         PeerReleaseTests.Run();
         VideoLibraryTests.Run(folder, Check);
         using var receiver = new Receiver();
