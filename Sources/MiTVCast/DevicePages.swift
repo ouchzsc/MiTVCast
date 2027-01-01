@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 struct CastView: View {
     let model: CastController
     private enum Route: Equatable {
-        case home, settings, sources(HomeDevice), library, desktop, manual(Bool)
+        case home, settings, sources(HomeDevice), library, desktop, manual(Bool), online(OnlineKind)
     }
     private enum Dialog {
         case help, details(LibrarySource), output, confirm(MovieChoice, HomeDevice)
@@ -115,6 +115,8 @@ struct CastView: View {
             TelevisionControls(session: tv, back: { viewing.showTV = false }) { action, seconds in
                 Task { await viewing.control(action, seconds: seconds, on: model.library) }
             }
+        } else if case let .online(kind) = route {
+            OnlineLibrary(kind: kind, back: home).id(kind)
         } else if case let .manual(local) = route {
             ManualCastView(model: model, localPage: local, back: home)
         } else {
@@ -178,7 +180,7 @@ struct CastView: View {
                              manual: { manual(tv) })
             } else { offline }
         case .library, .desktop: offline
-        case .home, .manual: EmptyView()
+        case .home, .manual, .online: EmptyView()
         }
     }
 
@@ -415,6 +417,10 @@ struct CastView: View {
     }
 
     private func choose(_ device: HomeDevice) {
+        if device.kind == .live || device.kind == .vod {
+            route = .online(device.kind == .live ? .live : .vod)
+            return
+        }
         switch device.destination(peers: peers, televisions: model.televisions) {
         case .local, .peer: browse(device, via: nil)
         case .television: route = .sources(device)

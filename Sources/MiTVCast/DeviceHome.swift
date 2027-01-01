@@ -3,13 +3,15 @@ import DeviceArtwork
 
 struct HomeDevice: Identifiable, Equatable {
     enum Kind: String {
-        case windows = "win", tv, mac
+        case windows = "win", tv, mac, live, vod
 
         var symbol: String {
             switch self {
             case .windows: return "pc"
             case .tv: return "tv"
             case .mac: return "macbook"
+            case .live: return "antenna.radiowaves.left.and.right"
+            case .vod: return "play.rectangle"
             }
         }
     }
@@ -30,31 +32,65 @@ struct DeviceHome: View {
     var linkEnabled = true
     var enable: () -> Void = {}
     @FocusState private var focusedID: String?
+    @State private var leadingID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // This row alone includes online destinations. Pickers for LAN sources,
+    // TV outputs and sharing still operate on the actual device list.
+    static func cards(_ devices: [HomeDevice]) -> [HomeDevice] {
+        devices + [
+            HomeDevice(id: "online:live", name: "电视直播", subtitle: "频道与分组", kind: .live),
+            HomeDevice(id: "online:vod", name: "在线影视", subtitle: "电影与剧集", kind: .vod)
+        ]
+    }
 
     var body: some View {
         GeometryReader { area in
-            let columns = min(3, max(1, Int(area.size.width / 224)))
-            let scale = min(1, area.size.width / CGFloat(columns * 312), max(0.8, area.size.height / 520))
+            let cards = Self.cards(devices)
+            let columns = min(5, cards.count)
+            let scale = min(1, (area.size.width - 64) / CGFloat(columns * 280 - 24), area.size.height / 510)
             VStack(spacing: 0) {
-                DeviceTitleBar(home: true, refreshing: refreshing, action: refresh, settings: settings)
-                    .frame(height: 64 * scale)
-                if (!linkEnabled || devices.count == 1), let local = devices.first(where: { $0.id == "local" }) {
-                    localOnly(local, scale: scale).frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    GeometryReader { content in
-                        ScrollView {
-                            VStack(spacing: 47 * scale) {
-                                Text("选择设备")
-                                    .font(.system(size: 31 * scale, weight: .semibold))
-                                    .tracking(scale)
-                                    .accessibilityAddTraits(.isHeader)
-                                rows(columns: columns, scale: scale)
-                            }
-                            .padding(.top, 12)
-                            .padding(.bottom, 21)
-                            .frame(maxWidth: .infinity, minHeight: content.size.height)
+                DeviceTitleBar(home: true, refreshing: refreshing, action: refresh,
+                               settings: settings)
+                    .frame(height: 64)
+                Spacer()
+                Text("选择设备")
+                    .font(.system(size: 30, weight: .semibold)).tracking(1)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.bottom, 38)
+                ScrollView(.horizontal) {
+                    HStack(spacing: 24 * scale) {
+                        ForEach(cards) { device in
+                            deviceButton(device, scale: scale).id(device.id)
                         }
-                        .scrollBounceBehavior(.basedOnSize)
+                    }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, 32).padding(.vertical, 17)
+                    .frame(minWidth: area.size.width)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollPosition(id: $leadingID, anchor: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .overlay {
+                    if CGFloat(cards.count * 280 - 24) * scale > area.size.width - 63 {
+                        HStack {
+                            scrollButton(cards, delta: -3)
+                            Spacer()
+                            scrollButton(cards, delta: 3)
+                        }
+                    }
+                }
+                Spacer()
+                HStack(spacing: 16) {
+                    if !linkEnabled || devices.count == 1 {
+                        Text(linkEnabled ? (refreshing ? "正在搜索其他设备…" : "暂未发现其他设备") : "局域网互联已关闭")
+                            .font(.system(size: 13)).foregroundStyle(Color.soft)
+                        if linkEnabled {
+                            Button(refreshing ? "正在搜索…" : "重新搜索", action: refresh)
+                                .buttonStyle(KeyButton(compact: true)).disabled(refreshing)
+                        } else {
+                            Button("开启互联", action: enable).buttonStyle(KeyButton(compact: true))
+                        }
                     }
                     Button(action: help) {
                         Label("找不到设备？", systemImage: "questionmark.circle")
@@ -62,29 +98,26 @@ struct DeviceHome: View {
                             .padding(10).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .frame(height: 82 * scale)
                 }
+                .frame(height: 72)
             }
         }
         .foregroundStyle(.white)
         .background(Color.base.ignoresSafeArea())
     }
 
-    private func localOnly(_ local: HomeDevice, scale: CGFloat) -> some View {
-        VStack(spacing: 16) {
-            deviceButton(local, scale: scale)
-            Text(linkEnabled ? (refreshing ? "正在搜索其他设备…" : "暂未发现其他设备") : "局域网互联已关闭")
-                .font(.system(size: 13)).foregroundStyle(Color.soft).padding(.top, 16)
-            HStack(spacing: 11) {
-                Button("查看帮助", action: help).buttonStyle(KeyButton())
-                if linkEnabled {
-                    Button(refreshing ? "正在搜索…" : "重新搜索", action: refresh)
-                        .disabled(refreshing)
-                } else {
-                    Button("开启互联", action: enable)
-                }
-            }.buttonStyle(KeyButton(compact: true))
-        }.padding(.bottom, 24)
+    private func scrollButton(_ cards: [HomeDevice], delta: Int) -> some View {
+        Button {
+            let current = cards.firstIndex { $0.id == leadingID } ?? 0
+            let next = min(max(current + delta, 0), cards.count - 1)
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                leadingID = cards[next].id
+            }
+        } label: {
+            Image(systemName: delta < 0 ? "chevron.left" : "chevron.right")
+                .frame(width: 30, height: 42).background(Color.base.opacity(0.9), in: Capsule())
+        }
+        .buttonStyle(.plain).accessibilityLabel(delta < 0 ? "向左滚动" : "向右滚动")
     }
 
     private func deviceButton(_ device: HomeDevice, scale: CGFloat) -> some View {
@@ -94,22 +127,14 @@ struct DeviceHome: View {
         }
         .buttonStyle(.plain)
         .focused($focusedID, equals: device.id)
+        .onMoveCommand { direction in
+            let cards = Self.cards(devices)
+            guard let index = cards.firstIndex(of: device), direction == .left || direction == .right else { return }
+            let next = index + (direction == .left ? -1 : 1)
+            if cards.indices.contains(next) { focusedID = cards[next].id }
+        }
         .accessibilityLabel(Text(verbatim: label))
         .help(Text(verbatim: device.id == "local" ? "打开本机片库" : device.name))
-    }
-
-    // Center each row independently so a lone device or a partial last row
-    // stays aligned with the title even while discovery updates the list.
-    private func rows(columns: Int, scale: CGFloat) -> some View {
-        LazyVStack(spacing: 36 * scale) {
-            ForEach(0..<((devices.count + columns - 1) / columns), id: \.self) { row in
-                HStack(spacing: 28 * scale) {
-                    ForEach(devices.dropFirst(row * columns).prefix(columns)) { device in
-                        deviceButton(device, scale: scale)
-                    }
-                }
-            }
-        }
     }
 }
 

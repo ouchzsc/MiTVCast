@@ -84,7 +84,7 @@ struct LibraryPlayer: View {
     }
 }
 
-private struct PlayerSurface: NSViewRepresentable {
+struct PlayerSurface: NSViewRepresentable {
     let player: AVPlayer
 
     func makeNSView(context: Context) -> NSView {
