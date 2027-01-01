@@ -3,12 +3,12 @@ namespace MiTVCast;
 internal static class DesktopQuality
 {
     // MCD1 signs the single-digit index, never a peer-supplied pixel size.
-    // Keep the original three indices stable. Native has no fixed bounding box.
-    internal static readonly (int width, int height, int fps) Native = (0, 0, 30);
+    // Append only. A 0 x 0 bounding box requests the primary screen's own size.
     private static readonly (int width, int height, int fps)[] Modes =
     {
         (1280, 720, 30), (1920, 1080, 30), (1920, 1080, 60),
-        (2560, 1440, 30), (3840, 2160, 30), Native
+        (2560, 1440, 30), (3840, 2160, 30), (0, 0, 30),
+        (2560, 1440, 60), (3840, 2160, 60), (0, 0, 60)
     };
 
     internal static (int width, int height, int fps)? FromMode(byte mode) =>

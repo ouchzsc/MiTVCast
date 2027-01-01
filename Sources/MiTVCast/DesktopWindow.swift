@@ -2,16 +2,20 @@ import AppKit
 import SwiftUI
 import CastCore
 
-private extension DesktopQuality {
+private extension DesktopQuality.Resolution {
     var title: String {
-        guard let limit else { return "跟随 Windows 主屏 · \(fps) FPS" }
-        let name = self == .uhd ? "4K (2160p)" : "\(limit.height)p"
-        return "\(name) · \(fps) FPS"
+        guard let limit else { return "跟随 Windows 主屏" }
+        return self == .uhd ? "4K (2160p)" : "\(limit.height)p"
     }
+}
+
+private extension DesktopQuality {
+    var title: String { "\(resolution.title) · \(fps) FPS" }
 
     var detail: String {
         let size = limit.map { "最高 \($0.width) × \($0.height) · 等比缩放" } ?? "主屏原始分辨率 · 奇数边长减 1 像素"
-        let note = requiresNewHost ? "需要 Windows 版 1.9.3 或更高版本" : "H.264 · 仅画面 · 优先使用硬件编码"
+        let note = minimumHostVersion.map { "需要 Windows 版 \($0) 或更高版本" }
+            ?? (self == .standard ? "720p 仅支持 30 FPS" : "H.264 · 仅画面 · 优先使用硬件编码")
         return size + "\n" + note
     }
 }
@@ -139,11 +143,22 @@ private struct DesktopView: View {
                     InlineIcon(symbol: "arrow.up.left.and.arrow.down.right", color: .white)
                 }.buttonStyle(.plain).fixedSize().help("切换全屏")
             } else {
-                Picker("画质", selection: Binding(get: { session.quality }, set: session.selectQuality)) {
-                    ForEach(DesktopQuality.allCases, id: \.self) { item in Text(item.title).tag(item) }
+                Picker("画质", selection: Binding(get: { session.quality.resolution }, set: { resolution in
+                    session.selectQuality(resolution.quality(fps: session.quality.fps))
+                })) {
+                    ForEach(DesktopQuality.Resolution.allCases, id: \.self) { item in Text(item.title).tag(item) }
                 }
-                .frame(width: 252).disabled(session.busy)
+                .frame(width: 194).disabled(session.busy)
                 .help("连接前选择画质。Mac 会记住这台电脑的选择。")
+                Picker("帧率", selection: Binding(get: { session.quality.fps }, set: { rate in
+                    session.selectQuality(session.quality.resolution.quality(fps: rate))
+                })) {
+                    Text("30 FPS").tag(30)
+                    Text("60 FPS").tag(60)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 136)
+                .disabled(session.busy || session.quality == .standard)
+                .help("60 FPS 更流畅，实际帧率取决于 Windows 性能和网络。720p 仅支持 30 FPS。")
                 Text(session.quality.detail)
                     .font(.callout).foregroundStyle(Color.soft).monospacedDigit().lineLimit(2)
                 Spacer(minLength: 0)

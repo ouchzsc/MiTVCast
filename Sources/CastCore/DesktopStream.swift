@@ -65,9 +65,11 @@ import Security
             send(answer)
             let header: Data
             do { header = try await read(4) }
-            catch where quality.requiresNewHost {
+            catch {
                 // Legacy hosts close after receiving an unknown signed mode.
-                throw PeerFailure("Windows 未确认所选画质。请确认 Windows 版已升级至 1.9.3 或更高版本，或改用 1080p。")
+                guard let version = quality.minimumHostVersion else { throw error }
+                let alternative = quality.fps == 60 ? "30 FPS 或 1080p" : "1080p"
+                throw PeerFailure("Windows 未确认所选画质。请升级 Windows 版至 \(version) 或更高版本，或改用 \(alternative)。")
             }
             let size = try quality.negotiatedSize(header)
             ready = true
@@ -86,20 +88,32 @@ import Security
         }
     }
 
-    // Receive may split at any byte, including in a TLS record header.
     private func read(_ count: Int) async throws -> Data {
+        guard !closed, let data = await Self.readExactly(count, from: connection), !closed else {
+            throw PeerFailure(error)
+        }
+        return data
+    }
+
+    // Receive may split at any byte. Assemble fragments off the main actor,
+    // so a large keyframe doesn't schedule a UI turn per TLS record.
+    nonisolated static func readExactly(_ count: Int, from connection: NWConnection) async -> Data? {
+        guard (1...8_388_608).contains(count) else { return nil }
         var data = Data()
         while data.count < count {
-            guard !closed else { throw PeerFailure(error) }
+            guard !Task.isCancelled else { return nil }
             let remaining = count - data.count
             let chunk: Data? = await withCheckedContinuation { resume in
-                connection.receive(minimumIncompleteLength: min(remaining, 16384),
-                                   maximumLength: remaining) { data, _, _, _ in
-                    resume.resume(returning: data)
+                connection.receive(minimumIncompleteLength: min(remaining, 65_536),
+                                   maximumLength: remaining) { data, _, done, err in
+                    let truncated = (done || err != nil) && data?.count != remaining
+                    resume.resume(returning: truncated ? nil : data)
                 }
             }
-            guard !closed, let chunk, !chunk.isEmpty else { throw PeerFailure(error) }
-            if data.isEmpty { data = chunk } else { data.append(chunk) }
+            guard let chunk, !chunk.isEmpty else { return nil }
+            if chunk.count == count { return chunk }
+            if data.isEmpty { data.reserveCapacity(count) }
+            data.append(chunk)
         }
         return data
     }

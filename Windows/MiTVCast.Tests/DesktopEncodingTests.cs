@@ -33,7 +33,14 @@ internal static class DesktopEncodingTests
                   new[] { uhd, portrait }.All(s => s.Contains("-g 30 -maxrate 40000k -bufsize 20000k")) &&
                   native.Contains("-g 60 -maxrate 18000k") && gdi.Contains("-g 30 -maxrate 6000k"),
                   $"{codec} 4K rate budget works in both orientations and preserves legacy rates");
-            check(new[] { native, staged, scaled, gdi }.All(command =>
+            string qhd60 = DesktopEncoding.Arguments(3840, 2160, 2560, 1440, 60, true, codec);
+            string uhd60 = DesktopEncoding.Arguments(3840, 2160, 3840, 2160, 60, true, codec);
+            string portrait60 = DesktopEncoding.Arguments(2160, 3840, 2160, 3840, 60, false, codec);
+            check(qhd60.Contains("framerate=60") && qhd60.Contains("-maxrate 30000k") &&
+                  uhd60.Contains("framerate=60") && uhd60.Contains("-maxrate 60000k") &&
+                  portrait60.Contains("-framerate 60") && portrait60.Contains("-maxrate 60000k"),
+                  $"{codec} requests 60 fps with 1440p and 4K rate budgets in both orientations");
+            check(new[] { native, staged, scaled, gdi, qhd60, uhd60, portrait60 }.All(command =>
                 command.Contains("-nostdin") && command.Contains("-xerror") &&
                 command.Contains("-an -sn -dn -fps_mode passthrough") &&
                 command.Contains("-profile:v high -flags:v +cgop -bf 0 -g " + (command == gdi ? "30 " : "60 ")) &&
@@ -60,7 +67,9 @@ internal static class DesktopEncodingTests
         Reject(check, () => DesktopEncoding.Arguments(1920, 1080, 1919, 1080, 30, true, DesktopCodec.Qsv), "odd output");
         Reject(check, () => DesktopEncoding.Arguments(1280, 720, 1920, 1080, 30, false, DesktopCodec.Amf), "upscaling");
         Reject(check, () => DesktopEncoding.Arguments(int.MaxValue, int.MaxValue, 1280, 720, 30, false, DesktopCodec.X264), "invalid source");
-        Reject(check, () => DesktopEncoding.Arguments(3840, 2160, 3840, 2160, 60, true, DesktopCodec.Nvenc), "4K at 60 fps");
+        Reject(check, () => DesktopEncoding.Arguments(3840, 2160, 3840, 2160, 120, true, DesktopCodec.Nvenc), "4K at 120 fps");
+        Reject(check, () => DesktopEncoding.Arguments(5120, 1440, 5120, 1440, 60, true, DesktopCodec.Nvenc), "oversized edge at 60 fps");
+        Reject(check, () => DesktopEncoding.Arguments(3000, 3000, 3000, 3000, 60, false, DesktopCodec.Amf), "oversized frame area at 60 fps");
         Reject(check, () => DesktopEncoding.Arguments(5120, 1440, 5120, 1440, 30, true, DesktopCodec.Nvenc), "oversized edge");
         Reject(check, () => DesktopEncoding.Arguments(3000, 3000, 3000, 3000, 30, false, DesktopCodec.X264), "oversized frame area");
         Reject(check, () => DesktopEncoding.Arguments(3840, 2160, 0, 0, 30, false, DesktopCodec.X264), "native refusal marker");
