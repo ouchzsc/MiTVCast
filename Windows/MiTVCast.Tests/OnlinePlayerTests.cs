@@ -36,6 +36,9 @@ internal static class OnlinePlayerTests
         OnlinePlayerAudio.Adjust(values, 6, 0);
         Check(values.All(n => n == 0), "Mute zeros the private stream without a system mixer change");
 
+        Check(OnlinePlayer.EndedEarly(8, 12) && !OnlinePlayer.EndedEarly(9, 12) && !OnlinePlayer.EndedEarly(8, 0),
+            "A real cutoff still fails outside the existing three-second tolerance");
+
         if (!MediaTools.Available) return;
         using var media = new Media();
         using var timeout = new CancellationTokenSource(20000);
@@ -74,6 +77,14 @@ internal static class OnlinePlayerTests
         Check(slow.SequenceEqual(new long[] { 0, 1000, 2000 }) && end == 3000,
             "The final silent frame remains visible for its entire second");
 
+        var slides = new List<long>();
+        int length = 0;
+        long slideEnd = OnlinePlayerDecoder.Decode(media.Url("slides.mp4"), 0, timeout.Token, seconds => length = seconds,
+            (_, _, _, ms) => slides.Add(ms), (_, _) => { });
+        Check(slides.SequenceEqual(new long[] { 0, 4000, 8000 }) && length == 12 && slideEnd == 12000 &&
+            !OnlinePlayer.EndedEarly((int)(slideEnd / 1000), length),
+            "A four-second final frame completes at the decoded end instead of failing at its start");
+
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         int live = 0;
         try
@@ -105,6 +116,7 @@ internal static class OnlinePlayerTests
                 Generate(folder, "-f lavfi -i color=c=red:s=1920x1080:r=60000/1001 -frames:v 30 " +
                     "-c:v libx264 -preset ultrafast -threads 2 -movflags +faststart hd.mp4");
                 Generate(folder, "-f lavfi -i color=s=64x36:r=1:d=3 -c:v libx264 -preset ultrafast -movflags +faststart slow.mp4");
+                Generate(folder, "-f lavfi -i color=s=64x36:r=1/4:d=12 -c:v libx264 -preset ultrafast -movflags +faststart slides.mp4");
                 Generate(folder, "-f lavfi -i color=c=blue:s=3840x2160:r=25:d=0.4 " +
                     "-vf \"select='eq(n,0)+eq(n,1)+eq(n,3)+eq(n,4)+eq(n,9)'\" -fps_mode vfr " +
                     "-c:v libx264 -preset ultrafast -threads 2 -movflags +faststart variable.mp4");

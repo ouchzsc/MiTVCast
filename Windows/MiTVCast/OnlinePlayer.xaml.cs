@@ -118,10 +118,12 @@ internal partial class OnlinePlayer : Window
         Retry.Content = "重试";
     }
 
+    internal static bool EndedEarly(int position, int length) => length > 0 && position < length - 3;
+
     private void Complete()
     {
         if (live) { Failed("直播已中断，可以重试连接。"); return; }
-        if (duration > 0 && elapsed + 3 < duration) { Failed(); return; }
+        if (EndedEarly(elapsed, duration)) { Failed(); return; }
         Stop();
         ended = true;
         Status.Text = "播放结束";
@@ -166,7 +168,13 @@ internal partial class OnlinePlayer : Window
         Task painting = Task.CompletedTask;
         try
         {
-            await Task.Run(() => Stream(offset, token, (buffer, width, height, position, length, silent) =>
+            var progress = new Progress<int>(position =>
+            {
+                if (request != attempt || paused || !Play.IsEnabled || position <= elapsed) return;
+                inactivity.Restart();
+                Display(position, duration);
+            });
+            var end = await Task.Run(() => Stream(offset, token, progress, (buffer, width, height, position, length, silent) =>
             {
                 // Two alternating buffers let the decoder read ahead during a
                 // compositor update. Never queue more than one pending UI copy.
@@ -191,7 +199,11 @@ internal partial class OnlinePlayer : Window
                 }, DispatcherPriority.Normal, token).Task;
             }), token);
             await painting;
-            if (request == attempt) Complete();
+            if (request != attempt) return;
+            // The last picture can be held for seconds after its presentation timestamp.
+            // Use the decoded endpoint, never the advertised duration, to detect a cutoff.
+            Display(end.Position, end.Length);
+            Complete();
         }
         catch (Exception) { if (request == attempt) Failed(); }
     }
@@ -199,12 +211,13 @@ internal partial class OnlinePlayer : Window
     // Both clocks begin at zero after each seek. PCM is interleaved about
     // 180 ms ahead of the images. If the connection stalls, rebase at the
     // next packet instead of playing the backlog in a burst.
-    private void Stream(int offset, CancellationToken token, Action<byte[], int, int, int, int, bool> show)
+    private (int Position, int Length) Stream(int offset, CancellationToken token, IProgress<int> progress,
+        Action<byte[], int, int, int, int, bool> show)
     {
         using var sound = new OnlinePlayerAudio();
         var clock = new Stopwatch();
         long bytes = 0, correction = 0;
-        int length = 0;
+        int length = 0, lastSecond = 0;
         bool silent = false;
         const int rate = OnlinePlayerDecoder.BytesPerSecond;
         void Pace(long due, bool writing = false)
@@ -221,11 +234,19 @@ internal partial class OnlinePlayer : Window
                     clock.Start();
                     sound.Pause(false);
                 }
-                long delay = due - clock.ElapsedMilliseconds - correction;
+                long now = clock.ElapsedMilliseconds + correction;
+                long delay = due - now;
                 if (delay <= 0 && (!writing || sound.Queued < rate / 3))
                 {
                     if (delay < -250) correction += delay;
                     return;
+                }
+                // Only advance while waiting for a known timestamp. A blocked network
+                // read never enters this loop and still triggers the inactivity timeout.
+                if (delay > 0 && now / 1000 > lastSecond)
+                {
+                    lastSecond = (int)(now / 1000);
+                    progress.Report(offset + lastSecond);
                 }
                 token.WaitHandle.WaitOne((int)Math.Max(1, Math.Min(12, delay)));
             }
@@ -234,7 +255,8 @@ internal partial class OnlinePlayer : Window
             (data, width, height, ms) =>
             {
                 Pace(ms);
-                show(data, width, height, offset + (int)(ms / 1000), length, silent);
+                lastSecond = (int)(ms / 1000);
+                show(data, width, height, offset + lastSecond, length, silent);
             },
             (data, count) =>
             {
@@ -243,9 +265,11 @@ internal partial class OnlinePlayer : Window
                 if (!sound.Play(data, count, volume)) silent = true;
                 bytes += count;
             });
-        Pace(Math.Max(videoEnd, bytes * 1000 / rate));
+        long end = Math.Max(videoEnd, bytes * 1000 / rate);
+        Pace(end);
         while (sound.Queued > 0)
             if (token.WaitHandle.WaitOne(10)) token.ThrowIfCancellationRequested();
+        return (offset + (int)(end / 1000), length);
     }
 
     private void Ready()
