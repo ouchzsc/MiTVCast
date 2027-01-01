@@ -219,7 +219,7 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         c.label(arrows, 325f, 635f, 21f, if (fineSeek) white else secondary)
         if (seekable) c.label("菜单  从头播放", 664f, 635f, 21f, secondary)
         if (hasSubtitles) c.label("下键  字幕", 894f, 635f, 21f, white)
-        c.label("返回  结束播放", 1204f, 635f, 21f, secondary, right = true)
+        c.label("返回  收起进度条", 1204f, 635f, 21f, secondary, right = true)
     }
 
     private fun Canvas.label(text: String, x: Float, y: Float, size: Float, color: Int,

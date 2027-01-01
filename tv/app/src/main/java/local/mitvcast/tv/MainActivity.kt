@@ -51,6 +51,8 @@ class MainActivity : Activity(), Player.Listener {
     private var player: ExoPlayer? = null
     private var remoteSeek: RemoteSeek? = null
     private var pausedForSeek = false
+    // A user dismissal survives buffering and a replacement stream for the same seek.
+    private var controlsDismissed = false
     private var aspectRatio = 16f / 9
     private val client = OkHttpClient.Builder()
         .proxy(Proxy.NO_PROXY)
@@ -68,7 +70,7 @@ class MainActivity : Activity(), Player.Listener {
         liveSeek?.clear()
         player?.let { checkPlaybackEnd(it) }
         publish()
-        showControls()
+        if (!controlsDismissed) showControls()
     }
     private var offset = 0
     private var elapsed = 0
@@ -84,12 +86,25 @@ class MainActivity : Activity(), Player.Listener {
         }
     }
     private val hide = Runnable {
-        if (state == "PLAYING" && remoteSeek == null) {
-            overlay.visibility = View.INVISIBLE
-            subtitles.setControlsVisible(false)
-            overlay.resumedAt = null
-        }
+        if (state == "PLAYING" && remoteSeek == null) hideControls()
     }
+
+    private fun hideControls() {
+        handler.removeCallbacks(hide)
+        overlay.visibility = View.INVISIBLE
+        subtitles.setControlsVisible(false)
+        overlay.resumedAt = null
+    }
+
+    private fun dismissProgress(): Boolean {
+        if (player == null || subtitles.menu.opened || overlay.visibility != View.VISIBLE) return false
+        // Cancel a held preview without committing a seek. Only resume if the hold paused playback.
+        finishRemoteSeek()
+        controlsDismissed = true
+        hideControls()
+        return true
+    }
+
     private val endFineSeek = Runnable { overlay.fineSeek = false }
     private val previewSeek = object : Runnable {
         override fun run() {
@@ -221,7 +236,7 @@ class MainActivity : Activity(), Player.Listener {
             "seek" -> seek(json.optLong("seconds", 0) * 1000L)
         }
         publish()
-        showControls()
+        if (op != "load" || !controlsDismissed) showControls()
     }
 
     private fun load(json: JSONObject) {
@@ -388,6 +403,7 @@ class MainActivity : Activity(), Player.Listener {
     }
 
     private fun releasePlayer(completed: Boolean = false, continuing: Boolean = false) {
+        if (!continuing) controlsDismissed = false
         finishRemoteSeek(restorePlayback = false)
         handler.removeCallbacks(endFineSeek)
         overlay.fineSeek = false
@@ -522,10 +538,11 @@ class MainActivity : Activity(), Player.Listener {
         val target = liveSeek?.target
         overlay.render(if (target != null) "TRANSITIONING" else state, title, target ?: (elapsed + offset),
             if (duration > 0) duration + offset else 0, error, exo != null && seekable(exo))
-        if (old != state || exo == null) showControls()
+        if (exo == null || (old != state && !controlsDismissed)) showControls()
     }
 
     private fun showControls() {
+        controlsDismissed = false
         val browsing = state == "STOPPED" && library.opened
         online.display(browsing)
         library.display(browsing && !online.opened)
@@ -546,6 +563,11 @@ class MainActivity : Activity(), Player.Listener {
             return true
         }
         val first = event.repeatCount == 0
+        // Handle the physical press before auto-hide can run between DOWN and UP.
+        if (first && keyCode == KeyEvent.KEYCODE_BACK && dismissProgress()) {
+            skipKey = keyCode
+            return true
+        }
         if (state == "STOPPED" && online.opened) {
             return online.keyDown(keyCode, first) || super.onKeyDown(keyCode, event)
         }
@@ -621,6 +643,7 @@ class MainActivity : Activity(), Player.Listener {
         when {
             intro != null -> intro?.dismiss()
             subtitles.menu.opened -> { subtitles.menu.close(); showControls() }
+            dismissProgress() -> return
             player != null || error.isNotEmpty() -> stopPlayback()
             online.opened -> { online.back(); showControls() }
             library.back() -> showControls()
