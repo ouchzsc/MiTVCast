@@ -23,7 +23,6 @@ class LibrarySwitcherTest {
         assertSame(mac, devices.focused)
         assertEquals(0, devices.focusedIndex)
         assertEquals(1, devices.count)
-        assertEquals(2, devices.itemCount)
         devices.choose()
         assertSame(mac, devices.active)
         val request = devices.newSelection(mac)!!
@@ -100,27 +99,27 @@ class LibrarySwitcherTest {
         assertSame(mac, devices.focused)
     }
 
-    @Test fun receiverItemTracksTheEndAndDoesNotReplaceThePreferredComputer() {
+    @Test fun movingPastLastComputerKeepsPreferredFocusThroughReconnect() {
         devices.connect(mac)
         devices.connect(pc)
         devices.choose()
         val request = devices.newSelection(pc)!!
         devices.devices()
         devices.move(1)
-        assertNull(devices.focused)
-        assertEquals(2, devices.focusedIndex)
+        assertSame(pc, devices.focused)
+        assertEquals(1, devices.focusedIndex)
         val third = source(null, "192.168.1.6")
         devices.connect(third)
-        assertNull(devices.focused)
-        assertEquals(3, devices.focusedIndex)
-        assertEquals(4, devices.itemCount)
+        assertSame(pc, devices.focused)
+        assertEquals(1, devices.focusedIndex)
+        assertEquals(3, devices.count)
         val replacement = source(pc.key, "192.168.1.8")
         devices.connect(replacement)
         devices.disconnect(pc)
         devices.disconnect(third)
-        assertNull(devices.focused)
-        assertEquals(2, devices.focusedIndex)
-        devices.choose()
+        assertSame(replacement, devices.focused)
+        assertEquals(1, devices.focusedIndex)
+        devices.back()
         assertFalse(devices.opened)
         assertNull(devices.active)
         assertFalse(devices.acceptSelection(pc.peer, request))
@@ -130,9 +129,10 @@ class LibrarySwitcherTest {
         assertSame(replacement, devices.focused)
         devices.choose()
         assertSame(replacement, devices.active)
+        assertFalse(devices.acceptSelection(replacement.peer, request))
     }
 
-    @Test fun pageMovesClampToFirstComputerAndLocalTV() {
+    @Test fun pageMovesClampToFirstAndLastComputer() {
         val computers = List(7) { source(null, "192.168.1.${it + 2}") }
         computers.forEach { devices.connect(it) }
         devices.move(-1)
@@ -141,33 +141,38 @@ class LibrarySwitcherTest {
         devices.move(3)
         assertSame(computers.last(), devices.focused)
         devices.move(3)
-        assertEquals(7, devices.focusedIndex)
-        assertNull(devices.focused)
+        assertEquals(6, devices.focusedIndex)
+        assertSame(computers.last(), devices.focused)
         devices.move(1)
-        assertNull(devices.focused)
+        assertSame(computers.last(), devices.focused)
         devices.move(-3)
-        assertSame(computers[4], devices.focused)
+        assertSame(computers[3], devices.focused)
         devices.move(-9)
         assertSame(computers.first(), devices.focused)
     }
 
-    @Test fun receiverReturnsToAvailableComputerIfPreferredOneLeft() {
+    @Test fun reopeningFallsBackToAvailableComputerIfPreferredOneLeft() {
         devices.connect(mac)
         devices.move(1)
         devices.connect(pc)
-        assertNull(devices.focused)
-        devices.choose()
+        assertSame(mac, devices.focused)
+        devices.move(1)
+        assertSame(pc, devices.focused)
+        devices.back()
         devices.disconnect(pc)
         devices.open()
         assertSame(mac, devices.focused)
         assertNull(devices.active)
         devices.move(1)
         devices.choose()
+        assertSame(mac, devices.active)
         devices.disconnect(mac)
         devices.open()
+        devices.move(1)
         assertFalse(devices.opened)
         assertEquals(0, devices.count)
-        assertEquals(1, devices.itemCount)
+        assertNull(devices.focused)
+        assertNull(devices.active)
     }
 
     @Test fun duplicateAnnouncementReplacesOnlyTheMatchingInstallation() {

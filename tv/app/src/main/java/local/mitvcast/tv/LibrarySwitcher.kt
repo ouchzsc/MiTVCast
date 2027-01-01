@@ -33,9 +33,7 @@ internal class LibrarySwitcher(private var preferred: String?) {
     private val online = linkedMapOf<String, LibrarySource>()
     val sources get() = online.values.toList()
     val count get() = online.size
-    // The last picker item is this TV. It has no library, socket or persisted key.
-    val itemCount get() = count + 1
-    val focusedIndex get() = focused?.let { online.values.indexOf(it) } ?: count
+    val focusedIndex get() = focused?.let { online.values.indexOf(it) } ?: 0
     var opened = false
         private set
     var active: LibrarySource? = null
@@ -80,20 +78,18 @@ internal class LibrarySwitcher(private var preferred: String?) {
     fun move(delta: Int) {
         if (!opened || active != null) return
         interacted = true
-        focused = online.values.elementAtOrNull((focusedIndex + delta).coerceIn(0, count))
+        focused = online.values.elementAt((focusedIndex + delta).coerceIn(0, count - 1))
     }
 
     fun open() {
         if (opened || count == 0) return
         opened = true
         interacted = true
-        // Confirm on the receiver screen should lead back to a computer, not a loop.
-        if (focused == null) focused = online[preferred] ?: online.values.first()
     }
 
     fun choose() {
         if (!opened || active != null) return
-        val source = focused ?: return back()
+        val source = focused ?: return
         interacted = true
         active = source
         preferred = source.key

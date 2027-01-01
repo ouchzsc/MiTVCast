@@ -22,8 +22,7 @@ internal class MediaLibraries(
     private val focus = PickerFocus(devices)
     private val picker = DevicePicker(context, devices, focus) { pages[it]?.status.orEmpty() }
     private val current get() = pages[devices.active]
-    // The local TV always has a tile, even before the first share arrives. Only
-    // an explicit choice of that tile or Back may reveal the receiver address.
+    // Back opens the receiver address even when no computer is connected.
     private var showingReceiver = false
     val opened get() = !showingReceiver
 
@@ -112,7 +111,6 @@ internal class MediaLibraries(
 
     fun back(): Boolean {
         if (!opened) return false
-        picker.finishDiscovery()
         devices.interact()
         if (current?.back() != true) {
             showingReceiver = current == null
@@ -129,7 +127,6 @@ internal class MediaLibraries(
         if (!opened) {
             if (!confirm) return false
             if (first) {
-                focus.reset()
                 showingReceiver = false
                 devices.open()
                 render()
@@ -141,11 +138,9 @@ internal class MediaLibraries(
             devices.interact()
             return true
         }
-        picker.finishDiscovery()
         when {
             confirm -> if (first) {
-                focus.kind?.let { openOnline(it); return true }
-                showingReceiver = devices.focused == null
+                focus.confirm()?.let { openOnline(it); return true }
                 devices.choose()
                 devices.active?.let { prefs.edit().putString("preferred", it.key).apply() }
             }

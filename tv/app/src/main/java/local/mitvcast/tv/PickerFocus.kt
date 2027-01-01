@@ -5,18 +5,23 @@ internal enum class OnlineKind(val title: String, val subtitle: String, val hint
     VOD("在线影视", "电影 · 剧集", "添加在线片单、点播接口或视频地址")
 }
 
-/** Extra tiles are peers of the physical devices, never fake LAN connections. */
+/** An implicit first tile yields to discovery. An explicit choice survives reconnects. */
 internal class PickerFocus(private val devices: LibrarySwitcher) {
-    var kind: OnlineKind? = null
-        private set
-    val size get() = devices.itemCount + OnlineKind.entries.size
-    val index get() = kind?.let { devices.itemCount + it.ordinal } ?: devices.focusedIndex
+    private var selected: OnlineKind? = null
+    val kind get() = selected ?: OnlineKind.LIVE.takeIf { devices.count == 0 }
+    val size get() = devices.count + OnlineKind.entries.size
+    val index get() = kind?.let { devices.count + it.ordinal } ?: devices.focusedIndex
 
     fun move(delta: Int) {
         val target = (index + delta).coerceIn(0, size - 1)
         devices.interact()
-        kind = OnlineKind.entries.getOrNull(target - devices.itemCount)
-        if (kind == null) devices.move(target - devices.focusedIndex)
+        selected = OnlineKind.entries.getOrNull(target - devices.count)
+        if (selected == null) devices.move(target - devices.focusedIndex)
     }
-    fun reset() { kind = null }
+
+    fun confirm(): OnlineKind? {
+        devices.interact()
+        selected = kind
+        return selected
+    }
 }
