@@ -3,6 +3,27 @@ import Testing
 @testable import CastCore
 
 struct SubtitleTrackTests {
+    @Test func firstVideoIgnoresCoverArtAndOutputMapping() {
+        #expect(SubtitleTrack.usesHEVC("  Stream #0:0: Video: hevc (Main 10), yuv420p10le"))
+        #expect(SubtitleTrack.usesHEVC("  Stream #0:0: Video: mjpeg (attached pic)\n  Stream #0:1[0x2](und): Video: hevc"))
+        #expect(!SubtitleTrack.usesHEVC("  Stream #0:0: Video: h264\n  Stream #0:1: Video: hevc"))
+        #expect(!SubtitleTrack.usesHEVC("Stream mapping:\n  Stream #0:0: Video: hevc"))
+        #expect(!SubtitleTrack.usesHEVC("        title : Video: hevc"))
+    }
+
+    @Test func fullDialogueBeforeSignsSongsAndForcedTracks() {
+        for title in ["Signs & Songs", "Forced", "Songs and Signs", "简体强制"] {
+            let signs = SubtitleTrack(id: 2, language: "chi", title: "简中 " + title, codec: "subrip",
+                                      isDefault: true, forced: false)
+            let forced = SubtitleTrack(id: 3, language: "chi", title: "简体", codec: "subrip",
+                                       isDefault: false, forced: true)
+            let full = SubtitleTrack(id: 4, language: "chi", title: "简中", codec: "ass",
+                                     isDefault: false, forced: false)
+            #expect(SubtitleTrack.preferred(in: [signs, forced, full]) == full)
+            #expect(SubtitleTrack.preferred(in: [signs]) == signs)
+        }
+    }
+
     @Test func titlesLanguagesAndSupportedCodecs() throws {
         let tracks = SubtitleTrack.parse("""
           Stream #0:0: Video: h264

@@ -103,6 +103,52 @@ import CastCore
         #expect(session.caption == nil && session.subtitles.isEmpty && session.player.items().isEmpty)
     }
 
+    @Test func subtitleConversionFailureFallsBackWithoutLosingPosition() async throws {
+        let tool = try #require(LibraryPlayerTests.ffmpeg)
+        let dir = try directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try movie(tool, directory: dir, native: false)
+        let wrapper = dir.appendingPathComponent("simulate subtitle error")
+        let attempts = dir.appendingPathComponent("attempts")
+        // Keep the tool path out of the script. Probes and video-only remuxes
+        // pass through unchanged, including FFmpeg's inherited input descriptor.
+        try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent("ffmpeg"),
+                                                  withDestinationURL: tool)
+        try """
+        #!/bin/sh
+        for arg in "$@"; do
+            if [ "$arg" = "pipe:1" ]; then
+                printf x >> "${0%/*}/attempts"
+                exit 1
+            fi
+        done
+        exec "${0%/*}/ffmpeg" "$@"
+        """.write(to: wrapper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: wrapper.path)
+
+        let session = LibraryPlayerSession(executable: wrapper)
+        defer { session.stop() }
+        session.player.isMuted = true
+        session.start(url: file, duration: 28)
+        try await ready(session)
+        try #require(session.subtitles.map(\.id) == [2, 3])
+        #expect(try String(contentsOf: attempts, encoding: .utf8) == "x")
+        #expect(!session.paused && session.selectedSubtitle == nil && session.caption == nil)
+        #expect(session.player.currentItem?.presentationSize.width == 128)
+
+        session.toggle()
+        session.seek(14)
+        try await ready(session)
+        try #require(session.paused && abs(session.elapsed - 14) < 0.4)
+        session.selectSubtitle(2)
+        try await ready(session)
+        #expect(try String(contentsOf: attempts, encoding: .utf8) == "xx")
+        #expect(session.selectedSubtitle == nil && session.caption == nil)
+        #expect(session.paused && session.player.rate == 0)
+        #expect(abs(session.elapsed - 14) < 0.4)
+        #expect(session.player.currentItem?.presentationSize.width == 128)
+    }
+
     @Test func nativeMovieSelectsChineseAndCanDisableIt() async throws {
         let tool = try #require(LibraryPlayerTests.ffmpeg)
         let dir = try directory()

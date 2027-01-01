@@ -29,8 +29,10 @@ public struct SubtitleTrack: Equatable, Sendable, Identifiable {
         let traditional = ["繁体","繁體","繁中","繁字","traditional","hant","zh-tw","zh_tw","cht"].contains(where: label.contains)
         let family = simplified ? 0 : chinese && !traditional ? 1 : traditional ? 2 : 3
         let format = ["subrip", "srt"].contains(codec) ? 0 : ["ass", "ssa"].contains(codec) ? 1 : 2
-        // Prefer full dialogue over signs-only. Outside Chinese keep the film's default.
-        return family * 100 + (forced ? 250 : 0) + (family < 3 ? format * 4 : 0) + (isDefault ? 0 : 1)
+        // Many containers name a signs-only track without setting the forced flag.
+        let partial = forced || label.range(of: #"\b(?:forced|signs?(?:\s*(?:&|and|\+)\s*songs?)?|songs? only)\b|强制|強制|仅标牌|僅標牌"#,
+                                            options: .regularExpression) != nil
+        return family * 100 + (partial ? 400 : 0) + (family < 3 ? format * 4 : 0) + (isDefault ? 0 : 1)
     }
 
     public static func preferred(in tracks: [Self]) -> Self? {
@@ -39,9 +41,27 @@ public struct SubtitleTrack: Equatable, Sendable, Identifiable {
 
     public static func inspect(_ source: URL, selection: LibraryVideo? = nil,
                                executable: URL? = AACStream.executable) async -> [Self] {
+        await inspectMedia(source, selection: selection, executable: executable).subtitles
+    }
+
+    /// The same bounded input header query identifies the primary video codec.
+    public static func inspectMedia(_ source: URL, selection: LibraryVideo? = nil,
+                                    executable: URL? = AACStream.executable) async -> (subtitles: [Self], isHEVC: Bool) {
         guard let executable, !Task.isCancelled,
-              ["mkv", "mp4", "m4v", "mov"].contains(source.pathExtension.lowercased()) else { return [] }
-        return await SubtitleProbe().read(source, selection: selection, tool: executable)
+              ["mkv", "mp4", "m4v", "mov"].contains(source.pathExtension.lowercased()) else { return ([], false) }
+        let header = await SubtitleProbe().read(source, selection: selection, tool: executable)
+        return (parse(header), usesHEVC(header))
+    }
+
+    static func usesHEVC(_ log: String) -> Bool {
+        for line in log.split(separator: "\n") {
+            if line.hasPrefix("Output #") || line.hasPrefix("Stream mapping:") { break }
+            guard line.hasPrefix("  Stream #0:"), !line.contains("(attached pic)"),
+                  let match = line.firstMatch(of: #/^  Stream #0:[0-9]+(?:\[[^\]]+\])?(?:\([^)]*\))?: Video: ([a-z0-9_]+)\b/#)
+            else { continue }
+            return match.1 == "hevc"
+        }
+        return false
     }
 
     // Bundled FFmpeg prints the container summary before its output mapping.
@@ -98,35 +118,35 @@ private final class SubtitleProbe: @unchecked Sendable {
         }
     }
 
-    func read(_ source: URL, selection: LibraryVideo?, tool: URL) async -> [SubtitleTrack] {
+    func read(_ source: URL, selection: LibraryVideo?, tool: URL) async -> String {
         DispatchQueue.global().asyncAfter(deadline: .now() + 4) { [weak self] in self?.cancel() }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async { [self] in
-                    continuation.resume(returning: (try? probe(source, selection: selection, tool: tool)) ?? [])
+                    continuation.resume(returning: (try? probe(source, selection: selection, tool: tool)) ?? "")
                 }
             }
         } onCancel: { cancel() }
     }
 
-    private func probe(_ source: URL, selection: LibraryVideo?, tool: URL) throws -> [SubtitleTrack] {
+    private func probe(_ source: URL, selection: LibraryVideo?, tool: URL) throws -> String {
         let matroska = source.pathExtension.lowercased() == "mkv"
         var args = ["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info", "-threads", "1",
                     "-max_streams", "256", "-max_alloc", "67108864", "-probesize", "2097152",
                     "-analyzeduration", "1500000", "-f", matroska ? "matroska" : "mov"]
         if source.isFileURL {
             let fd = open(source.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY)
-            guard fd >= 0 else { return [] }
+            guard fd >= 0 else { return "" }
             let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0,
-                  selection?.matches(source, info) != false else { return [] }
+                  selection?.matches(source, info) != false else { return "" }
             job.standardInput = file
             if !matroska { args += ["-enable_drefs", "0", "-use_absolute_path", "0"] }
             args += ["-protocol_whitelist", "fd", "-i", "fd:"]
         } else {
             guard matroska, selection == nil, source.scheme == "http", source.host == "127.0.0.1",
-                  source.port != nil, source.user == nil, source.password == nil else { return [] }
+                  source.port != nil, source.user == nil, source.password == nil else { return "" }
             job.standardInput = FileHandle.nullDevice
             args += ["-protocol_whitelist", "http,tcp", "-rw_timeout", "3000000", "-i", source.absoluteString]
         }
@@ -147,11 +167,11 @@ private final class SubtitleProbe: @unchecked Sendable {
         }
         var data = Data()
         while let chunk = try pipe.fileHandleForReading.read(upToCount: 8192), !chunk.isEmpty {
-            guard data.count + chunk.count <= 256 * 1024 else { return [] }
+            guard data.count + chunk.count <= 256 * 1024 else { return "" }
             data.append(chunk)
         }
         job.waitUntilExit()
-        guard job.terminationStatus == 0, !lock.withLock({ cancelled }) else { return [] }
-        return SubtitleTrack.parse(String(decoding: data, as: UTF8.self))
+        guard job.terminationStatus == 0, !lock.withLock({ cancelled }) else { return "" }
+        return String(decoding: data, as: UTF8.self)
     }
 }

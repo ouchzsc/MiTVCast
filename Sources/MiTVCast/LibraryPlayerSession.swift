@@ -21,6 +21,7 @@ final class LibraryPlayerSession {
     private var prepared: URL?
     private var relay: LibraryPlayerRelay?
     private var remux: PlayerRemux?
+    private var isHEVC = false
     private var clock: Task<Void, Never>?
     private var finished = false
     private var errorObserver: NSObjectProtocol?
@@ -60,10 +61,11 @@ final class LibraryPlayerSession {
                 }
                 try Task.checkCancellation()
                 if media.pathExtension.lowercased() == "mkv" {
-                    let tracks = await SubtitleTrack.inspect(media, executable: self?.executable)
+                    let info = await SubtitleTrack.inspectMedia(media, executable: self?.executable)
                     try Task.checkCancellation()
-                    self?.subtitles = tracks
-                    self?.selectedSubtitle = SubtitleTrack.preferred(in: tracks)?.id
+                    self?.isHEVC = info.isHEVC
+                    self?.subtitles = info.subtitles
+                    self?.selectedSubtitle = SubtitleTrack.preferred(in: info.subtitles)?.id
                     self?.prepared = media
                     try self?.restart(at: 0)
                 } else {
@@ -149,13 +151,21 @@ final class LibraryPlayerSession {
         remux?.stop()
         caption = nil
         remux = try PlayerRemux(source: prepared, position: position, executable: executable,
-                                subtitle: selectedSubtitle)
+                                subtitle: selectedSubtitle, isHEVC: isHEVC)
         loading = true
     }
 
     private func update() throws {
         if let remux {
-            try remux.fill(player: player, paused: paused)
+            do {
+                try remux.fill(player: player, paused: paused)
+            } catch PlayerFailure.captionedRemux {
+                // An unusable text stream must not prevent playback. Try once
+                // with only the original video and audio, keeping the clock.
+                selectedSubtitle = nil
+                try restart(at: elapsed)
+                return
+            }
             if remux.duration > 0 { duration = remux.duration }
         }
         guard player.status != .failed else { throw PlayerFailure.unavailable }
@@ -202,6 +212,7 @@ final class LibraryPlayerSession {
         player.removeAllItems()
         remux?.stop()
         remux = nil
+        isHEVC = false
         relay?.stop()
         relay = nil
         original = nil
@@ -217,7 +228,7 @@ final class LibraryPlayerSession {
 }
 
 private enum PlayerFailure: Error {
-    case unavailable
+    case unavailable, captionedRemux
 }
 
 /// AVFoundation does not demux Matroska. Feed AVQueuePlayer independent short
@@ -237,7 +248,8 @@ final class PlayerRemux {
     private(set) var duration = 0.0
     private let log = Pipe()
 
-    init(source: URL, position: Double, executable: URL? = AACStream.executable, subtitle: Int? = nil) throws {
+    init(source: URL, position: Double, executable: URL? = AACStream.executable,
+         subtitle: Int? = nil, isHEVC: Bool = false) throws {
         guard let executable else { throw PlayerFailure.unavailable }
         self.position = position
         // Reading a short lead-in preserves a cue that began before the seek.
@@ -271,13 +283,17 @@ final class PlayerRemux {
             }
             if start > 0 { args += ["-ss", String(start), "-noaccurate_seek"] }
             // MP4's edit list hides samples before the requested position.
-            // hvc1 enables HEVC playback; segment chooses avc1 for H.264.
             args += ["-i", input, "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1",
-                                    "-map_chapters", "-1", "-c:v", "copy", "-tag:v", "hvc1", "-c:a", "aac",
-                                    "-ac", "2", "-ar", "48000", "-b:a", "192k", "-avoid_negative_ts", "disabled",
-                                    "-f", "segment", "-segment_format", "mp4", "-segment_time", "6",
-                                    "-reset_timestamps", "1", "-segment_list_type", "csv", "-segment_list_size", "16",
-                                    "-segment_list", "ready.csv", "%06d.mp4"]
+                     "-map_chapters", "-1", "-c:v", "copy", "-tag:v", "hvc1"]
+            if isHEVC {
+                // Normalize HEVC parameter sets before segmenting. Some MKVs
+                // otherwise produce empty hvcC boxes that AVFoundation rejects.
+                args += ["-bsf:v", "hevc_mp4toannexb"]
+            }
+            args += ["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k",
+                     "-avoid_negative_ts", "disabled", "-f", "segment", "-segment_format", "mp4",
+                     "-segment_time", "6", "-reset_timestamps", "1", "-segment_list_type", "csv",
+                     "-segment_list_size", "16", "-segment_list", "ready.csv", "%06d.mp4"]
             if let subtitle {
                 // Same demuxer, one selected text track. Never pass titles or remote paths
                 // as arguments and never extract a complete movie to display subtitles.
@@ -312,13 +328,18 @@ final class PlayerRemux {
 
     func fill(player: AVQueuePlayer, paused: Bool) throws {
         let current = player.items()
+        // The queue may drop a failed item between clock ticks. Never keep
+        // opening subsequent segments indefinitely after a decoder failure.
+        guard !parts.keys.contains(where: { $0.status == .failed }) else { throw PlayerFailure.unavailable }
         for (item, part) in parts where !current.contains(item) {
             parts.removeValue(forKey: item)
             try? FileManager.default.removeItem(at: part.file)
         }
         guard !exhausted else { return }
         let running = job.isRunning
-        if !running && job.terminationStatus != 0 { throw PlayerFailure.unavailable }
+        if !running && job.terminationStatus != 0 {
+            throw captions == nil ? PlayerFailure.unavailable : PlayerFailure.captionedRemux
+        }
         try checkBudget()
         if let csv = try? String(contentsOf: directory.appendingPathComponent("ready.csv"), encoding: .utf8) {
             for row in csv.split(separator: "\n") {
