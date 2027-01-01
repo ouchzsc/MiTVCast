@@ -93,6 +93,11 @@ final class CastController {
         }
     }
 
+    func refreshDevices() {
+        computers.link.discover()
+        Task { await refresh() }
+    }
+
     func refresh(silent: Bool = false) async {
         guard !active, !searching else { return }
         searching = true

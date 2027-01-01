@@ -22,15 +22,15 @@ struct MiTVCastApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
-        .defaultSize(width: 824, height: 536)
+        .defaultSize(width: 936, height: 594)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("选择视频…") { model.chooseMovie() }
                     .keyboardShortcut("o")
                     .disabled(model.active)
-                Button("重新搜索电视") { Task { await model.refresh() } }
+                Button("重新搜索设备") { model.refreshDevices() }
                     .keyboardShortcut("r")
-                    .disabled(model.searching || model.active)
+                    .disabled(model.searching && !model.computers.link.enabled)
             }
         }
         MenuBarExtra("MiTVCast", systemImage: "airplayvideo", isInserted: Binding(

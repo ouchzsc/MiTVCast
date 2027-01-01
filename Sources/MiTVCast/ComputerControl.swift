@@ -8,6 +8,7 @@ final class ComputerControl {
     let link = PeerControl()
     var loginEnabled = false
     var loginMessage: String?
+    var desktopNotice: String?
     var updateMessage: String?
     private(set) var updating = false
     @ObservationIgnored private var lastCheck: Date?
@@ -21,8 +22,12 @@ final class ComputerControl {
     func showDesktop(_ target: PeerComputer) {
         guard !updating else { return }
         if let desktop {
-            if desktop.matches(target) || desktop.isBusy {
+            if desktop.matches(target) {
                 desktop.show()
+                return
+            }
+            guard !desktop.isBusy else {
+                desktopNotice = "另一台电脑的远程桌面仍在使用。请先断开，再连接这台电脑。"
                 return
             }
             desktop.close()
