@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"path"
@@ -16,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/anacrolix/dht/v2"
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/iplist"
@@ -127,23 +129,6 @@ func (peerFilter) Lookup(ip net.IP) (iplist.Range, bool) {
 }
 func (peerFilter) NumRanges() int { return 1 }
 
-func trackerDial(ctx context.Context, _ string, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, err
-	}
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
-	if err != nil {
-		return nil, err
-	}
-	for _, ip := range ips {
-		if publicIP(ip) {
-			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp4", net.JoinHostPort(ip.String(), port))
-		}
-	}
-	return nil, invalid
-}
-
 type trackerSocket struct{ net.PacketConn }
 
 func (s trackerSocket) WriteTo(b []byte, addr net.Addr) (int, error) {
@@ -161,15 +146,18 @@ func clientConfig(m *metadata) *torrent.ClientConfig {
 	cfg.NoUpload = true
 	cfg.Seed = false
 	cfg.AnonymousMode = true
+	// Tracker errors and Web Seed requests can contain tokens and file names.
+	cfg.Slogger = slog.New(slog.DiscardHandler)
 	cfg.DisableIPv6 = true
 	cfg.DisableWebtorrent = true
-	cfg.DisableWebseeds = true
+	cfg.DisableWebseeds = len(m.mi.UrlList) == 0
+	cfg.WebTransport = newSeedTransport()
 	cfg.EstablishedConnsPerTorrent = 24
 	cfg.HalfOpenConnsPerTorrent = 6
 	cfg.PieceHashersPerTorrent = 1
 	cfg.MaxUnverifiedBytes = max(32<<20, 2*m.info.PieceLength)
 	cfg.IPBlocklist = peerFilter{}
-	cfg.TrackerDialContext = trackerDial
+	cfg.TrackerDialContext = publicDial
 	cfg.TrackerListenPacket = func(network, addr string) (net.PacketConn, error) {
 		conn, err := net.ListenPacket(network, addr)
 		if err != nil {
@@ -178,6 +166,7 @@ func clientConfig(m *metadata) *torrent.ClientConfig {
 		return trackerSocket{conn}, nil
 	}
 	if m.info.Private != nil && *m.info.Private {
+		cfg.DisableWebseeds = true
 		cfg.NoDHT = true
 		cfg.DisablePEX = true
 		cfg.PeriodicallyAnnounceTorrentsToDht = false
@@ -220,6 +209,10 @@ type session struct {
 	done               chan struct{}
 	mu                 sync.Mutex
 	pos                atomic.Int64
+	seenPeers          atomic.Bool
+	trackers, webSeeds int64
+	transport          *seedTransport
+	diag               *diagnostics
 	offset, length, pl int64
 }
 
@@ -238,28 +231,66 @@ func start(m *metadata, index int, root string, limit int64, cfg *torrent.Client
 	if err != nil {
 		return nil, err
 	}
-	spec.Webseeds = nil
+	if cfg.DisableWebseeds {
+		spec.Webseeds = nil
+	} else {
+		spec.Webseeds = webSeeds(m)
+	}
 	spec.DhtNodes = nil
 	spec.Trackers = trackers(spec.Trackers)
+	// A nonempty announce-list overrides announce even if none of its
+	// protocols are supported by the TV.
+	if len(spec.Trackers) == 0 && m.mi.Announce != "" {
+		spec.Trackers = trackers([][]string{{m.mi.Announce}})
+	}
 	cache, err := newCache(root, limit)
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	transport, _ := cfg.WebTransport.(*seedTransport)
+	var trackerCount int64
+	for _, tier := range spec.Trackers {
+		trackerCount += int64(len(tier))
+	}
+	var diag *diagnostics
+	if diagnosticSink != nil {
+		diag = &diagnostics{write: diagnosticSink}
+		diag.configure(cfg, spec.Trackers)
+		if transport != nil {
+			transport.configureDiagnostics(diag, spec.Webseeds)
+		}
+		diag.event("start dht=%t pex=%t trackers=%d web=%d", !cfg.NoDHT, !cfg.DisablePEX, trackerCount, len(spec.Webseeds))
+	}
+	if !cfg.NoDHT {
+		nodes := bootstrapNodes(ctx, m.mi.Nodes)
+		cfg.DhtStartingNodes = func(string) dht.StartingNodesGetter {
+			return func() ([]dht.Addr, error) {
+				addrs, err := nodes()
+				diag.event("dht bootstrap=%d result=%s", len(addrs), diagnosticError(err))
+				return addrs, err
+			}
+		}
+	}
 	cfg.DefaultStorage = cache
 	cl, err := torrent.NewClient(cfg)
 	if err != nil {
+		diag.event("start failed=client result=%s", diagnosticError(err))
+		cancel()
 		cache.close()
 		return nil, err
 	}
 	ok := false
 	defer func() {
 		if !ok {
+			cancel()
 			cl.Close()
 			cache.close()
 		}
 	}()
 	t, _, err := cl.AddTorrentSpec(spec)
 	if err != nil {
+		diag.event("start failed=torrent result=%s", diagnosticError(err))
 		return nil, err
 	}
 	files := t.Files()
@@ -267,8 +298,8 @@ func start(m *metadata, index int, root string, limit int64, cfg *torrent.Client
 		return nil, invalid
 	}
 	f := files[index]
-	ctx, cancel := context.WithCancel(context.Background())
 	s := &session{cl: cl, t: t, reader: f.NewReader(), cache: cache, ctx: ctx, cancel: cancel,
+		diag: diag, transport: transport, trackers: trackerCount, webSeeds: int64(len(spec.Webseeds)),
 		done: make(chan struct{}), offset: f.Offset(), length: size, pl: m.info.PieceLength}
 	// Only a file reader requests pieces. No torrent-wide DownloadAll.
 	s.reader.SetReadahead(min(32<<20, limit/4))
@@ -314,8 +345,32 @@ func (s *session) read(pos int64, out []byte, timeout time.Duration) (int, error
 	return n, err
 }
 
-func (s *session) stats() [4]int64 {
+func (s *session) networkStats(final bool) (torrent.TorrentStats, int64) {
 	stats := s.t.Stats()
+	var nodes, queries int64
+	servers := s.cl.DhtServers()
+	if len(servers) == 0 {
+		nodes = -1
+	}
+	for _, server := range servers {
+		if st, ok := server.Stats().(dht.ServerStats); ok {
+			nodes += int64(st.Nodes)
+			queries += st.OutboundQueriesAttempted
+		}
+	}
+	s.diag.sample(&stats, nodes, queries, final)
+	return stats, nodes
+}
+
+func (s *session) stats() [10]int64 {
+	stats, nodes := s.networkStats(false)
+	if stats.TotalPeers > 0 {
+		s.seenPeers.Store(true)
+	}
+	var seen int64
+	if s.seenPeers.Load() {
+		seen = 1
+	}
 	pos := s.offset + s.pos.Load()
 	end := pos
 	c := s.cache
@@ -328,7 +383,10 @@ func (s *session) stats() [4]int64 {
 		}
 		end = min((end/s.pl+1)*s.pl, s.offset+s.length)
 	}
-	return [4]int64{int64(stats.ActivePeers), stats.BytesReadUsefulData.Int64(), end - pos, c.used}
+	// Keep in sync with TorrentStats in TorrentDataSource.kt. Web Seeds
+	// contribute useful bytes but are never counted in ActivePeers.
+	return [10]int64{int64(stats.ActivePeers), stats.BytesReadUsefulData.Int64(), end - pos, c.used,
+		int64(stats.TotalPeers), nodes, s.trackers, seen, s.webSeeds, stats.WebSeeds.BytesReadUsefulData.Int64()}
 }
 
 func (s *session) close() {
@@ -336,7 +394,13 @@ func (s *session) close() {
 	<-s.done
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.diag != nil {
+		s.networkStats(true)
+	}
 	s.reader.Close()
 	s.cl.Close()
+	if s.transport != nil {
+		s.transport.CloseIdleConnections()
+	}
 	s.cache.close()
 }

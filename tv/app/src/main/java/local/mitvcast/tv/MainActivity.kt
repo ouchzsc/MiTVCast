@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.json.JSONObject
@@ -79,6 +80,7 @@ class MainActivity : Activity(), Player.Listener {
             overlay.resumedAt = null
         }
     }
+    private val endFineSeek = Runnable { overlay.fineSeek = false }
     private val previewSeek = object : Runnable {
         override fun run() {
             val gesture = remoteSeek ?: return
@@ -227,7 +229,12 @@ class MainActivity : Activity(), Player.Listener {
         // Only the extension is used for extractor selection. No HTTP server or local URI is exposed.
         val ext = video.name.substringAfterLast('.').lowercase()
         val source = ProgressiveMediaSource.Factory { TorrentDataSource(session) }
-            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
+            .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(0) {
+                // The session has already retried the read for 90 seconds.
+                // A Media3 retry would start a fresh timeout and hide the failure.
+                override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+                    if (session.failure.isNotEmpty()) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+            })
             .createMediaSource(MediaItem.fromUri("btstream:///video.$ext"))
         startPlayer(source)
         publish()
@@ -267,10 +274,11 @@ class MainActivity : Activity(), Player.Listener {
 
     private fun beginRemoteSeek(exo: Player, event: KeyEvent, forward: Boolean) {
         if (event.repeatCount != 0 || remoteSeek?.keyCode == event.keyCode) return
+        val fineTune = overlay.fineSeek
         finishRemoteSeek()
         if (!live && exo.isCurrentMediaItemSeekable) {
             val length = exo.duration.takeIf { it > 0 } ?: (duration * 1000L)
-            remoteSeek = RemoteSeek(event.keyCode, forward, event.eventTime, exo.currentPosition, length)
+            remoteSeek = RemoteSeek(event.keyCode, forward, event.eventTime, exo.currentPosition, length, fineTune)
             overlay.resumedAt = null
             previewSeek.run()
         }
@@ -278,13 +286,22 @@ class MainActivity : Activity(), Player.Listener {
     }
 
     private fun finishRemoteSeek(releasedAt: Long? = null, restorePlayback: Boolean = true) {
+        handler.removeCallbacks(endFineSeek)
+        overlay.fineSeek = false
         val gesture = remoteSeek ?: return
         remoteSeek = null
         handler.removeCallbacks(previewSeek)
         overlay.preview = null
         val resume = pausedForSeek && restorePlayback
         pausedForSeek = false
-        if (releasedAt != null) seek(gesture.preview(releasedAt).target)
+        if (releasedAt != null) {
+            val move = gesture.preview(releasedAt)
+            seek(move.target)
+            if (move.speed > 0 || gesture.fineTune) {
+                overlay.fineSeek = true
+                handler.postAtTime(endFineSeek, releasedAt + 2_000L)
+            }
+        }
         if (resume) player?.play()
         if (restorePlayback) showControls()
     }

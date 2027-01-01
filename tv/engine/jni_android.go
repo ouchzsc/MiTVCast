@@ -1,7 +1,13 @@
 package main
 
 /*
+#cgo LDFLAGS: -llog
+#include <android/log.h>
+#include <stdlib.h>
 #include <jni.h>
+static inline void diagnosticLine(const char *line) {
+    __android_log_write(ANDROID_LOG_INFO, "MiTVCastBT", line);
+}
 static inline jint sizeOfArray(JNIEnv *env, jbyteArray data) {
     return (*env)->GetArrayLength(env,data);
 }
@@ -16,9 +22,9 @@ static inline jbyteArray bytes(JNIEnv *env, jint n,void *src) {
     if(data) copyOut(env,data,0,n,src);
     return data;
 }
-static inline jlongArray metrics(JNIEnv *env, void *src) {
-    jlongArray data=(*env)->NewLongArray(env,4);
-    if(data) (*env)->SetLongArrayRegion(env,data,0,4,src);
+static inline jlongArray metrics(JNIEnv *env, jint n, void *src) {
+    jlongArray data=(*env)->NewLongArray(env,n);
+    if(data) (*env)->SetLongArrayRegion(env,data,0,n,src);
     return data;
 }
 */
@@ -39,6 +45,14 @@ import (
 // exits playback. The cancelled context wakes them before close tears down.
 var sessions sync.Map
 var sequence atomic.Int64
+
+func init() {
+	diagnosticSink = func(line string) {
+		msg := C.CString(line)
+		C.diagnosticLine(msg)
+		C.free(unsafe.Pointer(msg))
+	}
+}
 
 func input(env *C.JNIEnv, data C.jbyteArray) []byte {
 	n := C.sizeOfArray(env, data)
@@ -114,7 +128,7 @@ func Java_local_mitvcast_tv_NativeTorrent_stats(env *C.JNIEnv, obj C.jobject, id
 		return 0
 	}
 	arr := v.(*session).stats()
-	return C.metrics(env, unsafe.Pointer(&arr[0]))
+	return C.metrics(env, C.jint(len(arr)), unsafe.Pointer(&arr[0]))
 }
 
 //export Java_local_mitvcast_tv_NativeTorrent_close

@@ -31,7 +31,7 @@ internal class TorrentView(
 ) : View(context) {
     private companion object {
         const val ROWS = 6
-        const val NOTICE = "按确定播放后，BT 节点可看到你的公网 IP。仅播放有权访问的内容。"
+        const val NOTICE = "按确定播放后，BT 节点可见公网 IP。公开种子的 HTTP 源可见 IP 和种子内文件路径。仅播放有权访问的内容。"
         const val MINT = 0xff72f0d2.toInt()
         const val WHITE = 0xfff5f9ff.toInt()
         const val SOFT = 0xffb6c6dc.toInt()

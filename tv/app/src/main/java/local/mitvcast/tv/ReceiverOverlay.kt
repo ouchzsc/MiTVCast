@@ -47,6 +47,12 @@ internal class ReceiverOverlay(context: Context) : View(context) {
     private var duration = 0
     private var error = ""
     private var seekable = false
+    var fineSeek = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var preview: RemoteSeek.Preview? = null
         set(value) {
             if (field == value) return
@@ -270,17 +276,19 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         }
         if (move != null) {
             c.label("松开定位", 76f, 635f, 21f, white, bold = true)
-            c.label("按住越久，移动越快", 255f, 635f, 21f, secondary)
+            c.label(if (move.speed > 0) "松开后可用左右键微调 5 秒" else "按住越久，移动越快",
+                255f, 635f, 21f, secondary)
             return
         }
         val center = if (state == "PAUSED_PLAYBACK") "确定  继续播放" else "确定  暂停"
         c.label(center, 76f, 635f, 21f, white)
         val arrows = when {
+            fineSeek -> "左右键  微调 5 秒"
             seekable -> "左右键  跳 10 秒，长按加速"
             torrentStatus.isNotEmpty() -> "等待可定位的视频数据"
             else -> "可在电脑上调整进度"
         }
-        c.label(arrows, 325f, 635f, 21f, secondary)
+        c.label(arrows, 325f, 635f, 21f, if (fineSeek) mint else secondary)
         if (seekable) c.label("菜单  从头播放", 664f, 635f, 21f, secondary)
         c.label(if (torrentStatus.isEmpty()) "返回  结束投屏" else "返回  停止下载并清理缓存",
             1204f, 635f, 21f, secondary, right = true)
