@@ -36,6 +36,7 @@ internal static class LibraryShelfTests
         var calls = new List<string>();
         shelf.Back += () => calls.Add("back");
         shelf.Manage += () => calls.Add("settings");
+        shelf.ChooseFolder += () => calls.Add("folder");
         shelf.Help += () => calls.Add("help");
         shelf.Details += () => calls.Add("details");
         shelf.Classic += () => calls.Add("classic");
@@ -248,7 +249,7 @@ internal static class LibraryShelfTests
             var second = Find(shelf.Sources, mac.Name);
             check(shelf.Sources.Items.Count == 2 && shelf.SectionTitle.Text == "在客厅电视上看" &&
                 first.TranslatePoint(new Point(), shelf).X < second.TranslatePoint(new Point(), shelf).X &&
-                HasText(first, "本机 · 浏览共享视频") && HasText(second, "浏览共享视频") &&
+                HasText(first, "本机 · 浏览本机片库") && HasText(second, "浏览共享视频") &&
                 shelf.ClassicButton.IsVisible && !shelf.Movies.IsVisible && !shelf.OutputButton.IsVisible && !shelf.MoreButton.IsVisible,
                 "TV source picker shows the local computer first and keeps classic file casting accessible");
             Capture("library-sources.png");
@@ -258,15 +259,15 @@ internal static class LibraryShelfTests
             check(calls.SequenceEqual(new[] { local.Key, mac.Key, "classic" }), "source picker routes device keys and classic casting");
             shelf.ShowSources(screen, new[] { local, mac }, false);
             Layout();
-            check(HasText(Find(shelf.Sources, local.Name), "本机 · 暂未共享"), "disabled sharing is visible in the TV picker");
+            check(HasText(Find(shelf.Sources, local.Name), "本机 · 选择视频文件夹"), "local videos do not require network sharing");
 
-            shelf.ShowMessage(local, screen.Name, "这台电脑还没有共享视频。", true);
+            shelf.ShowMessage(local, screen.Name, "请选择本机文件夹。", true);
             Layout();
             check(shelf.NoticeButton.IsVisible && shelf.Route.Text == screen.Name && !shelf.Sources.IsVisible &&
-                Equals(shelf.NoticeButton.Content, "管理共享"), "unshared local library offers settings with a route back to the TV");
+                Equals(shelf.NoticeButton.Content, "选择本机文件夹"), "empty local library offers a folder picker with a route back to the TV");
             Capture("library-empty.png");
             Click(shelf.NoticeButton);
-            check(calls.Last() == "settings", "empty-state link opens sharing settings");
+            check(calls.Last() == "folder", "opening a local folder does not require opening sharing settings");
             shelf.ShowMessage(mac, "全部设备", "正在读取共享视频…", false);
             Layout();
             check(shelf.Busy.IsIndeterminate && shelf.Busy.IsVisible && !shelf.NoticeButton.IsVisible,

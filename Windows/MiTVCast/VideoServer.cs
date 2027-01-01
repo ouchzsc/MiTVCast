@@ -25,6 +25,7 @@ internal sealed class VideoServer : IDisposable
     private readonly IDisposable? pin;
     private readonly IPAddress peer;
     private int offset;
+    private int? subtitleStream;
     private Uri? url;
     private readonly CancellationTokenSource stop = new();
     private int encoders;
@@ -36,7 +37,7 @@ internal sealed class VideoServer : IDisposable
     public int Offset => Math.Max(0, offset);
     public string Features => (Live ? "DLNA.ORG_OP=00;DLNA.ORG_CI=1" : "DLNA.ORG_OP=01;DLNA.ORG_CI=0") +
         ";DLNA.ORG_FLAGS=01700000000000000000000000000000";
-    public string Mime { get; }
+    public string Mime { get; private set; }
     public long Size { get; }
     public Uri Url => url ?? throw new InvalidOperationException("视频服务尚未启动。");
     public string MediaId => LibraryEntry.MediaId(file);
@@ -69,7 +70,7 @@ internal sealed class VideoServer : IDisposable
             Mime = Formats[ext];
             Size = file.Length;
             // The TV owns live resume points. Keep the file pinned while negotiating
-            // the start time and do not expose a TS source until the offset is final.
+            // the start time and container. DLNA always uses TS for converted audio.
             if (!tv.IsReceiver || !Live) Start(ext);
         }
         catch
@@ -79,11 +80,26 @@ internal sealed class VideoServer : IDisposable
         }
     }
 
-    public void StartLive(int seconds)
+    public async Task StartLiveAsync(int seconds, bool supportsSubtitleMkv, CancellationToken token)
     {
         if (!Live || url != null || seconds < 0) throw new InvalidOperationException();
-        offset = seconds;
-        Start(".ts");
+        using var pending = CancellationTokenSource.CreateLinkedTokenSource(token, stop.Token);
+        // Probe the pinned file, not a potentially stale preview. Never change the
+        // wire format of direct play or the legacy audio-only compatibility stream.
+        var info = supportsSubtitleMkv
+            ? await Task.Run(() => MediaTools.Inspect(file.Name, pending.Token, metadataOnly: true), pending.Token)
+            : null;
+        // A stopped session must not publish or reopen a listener after the probe.
+        lock (listener)
+        {
+            pending.Token.ThrowIfCancellationRequested();
+            if (url != null) throw new InvalidOperationException();
+            subtitleStream = info?.SubtitleStream;
+            offset = seconds;
+            string extension = subtitleStream.HasValue ? ".mkv" : ".ts";
+            Mime = Formats[extension];
+            Start(extension);
+        }
     }
 
     private void Start(string extension)
@@ -203,7 +219,7 @@ internal sealed class VideoServer : IDisposable
             {
                 Headers("200 OK", common + "Accept-Ranges: none\r\n");
                 failed = false;
-                if (!MediaTools.Transcode(file.Name, offset, Send, stop.Token)) failed = true;
+                if (!MediaTools.Transcode(file.Name, offset, Send, stop.Token, subtitleStream)) failed = true;
             }
             finally { Interlocked.Decrement(ref encoders); }
             return;
@@ -247,7 +263,7 @@ internal sealed class VideoServer : IDisposable
     {
         if (stop.IsCancellationRequested) return;
         stop.Cancel();
-        listener.Stop();
+        lock (listener) listener.Stop();
         lock (clients)
             foreach (var client in clients) client.Close();
         lock (file) file.Dispose();

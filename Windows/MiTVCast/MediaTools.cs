@@ -12,6 +12,7 @@ internal sealed class Preview
     public int Duration { get; set; }
     public string Codec { get; set; } = "";
     public bool Compatible { get; set; }
+    public int? SubtitleStream { get; set; }
     public bool Recommended => Compatible && Codec is "AC-3" or "E-AC-3";
     public BitmapImage? Image { get; set; }
 }
@@ -134,6 +135,7 @@ internal static class MediaTools
             string audio = Regex.Match(info, @"Stream #0:\d+.*?Audio: (\w+)").Groups[1].Value;
             preview.Compatible = extension is ".mp4" or ".mov" or ".m4v" &&
                 video is "h264" or "hevc" && audio.Length != 0;
+            if (preview.Compatible) preview.SubtitleStream = EmbeddedSubtitles.Select(info);
             preview.Codec = audio switch
             {
                 "ac3" => "AC-3", "eac3" => "E-AC-3", _ => audio.ToUpperInvariant()
@@ -158,15 +160,22 @@ internal static class MediaTools
         return preview;
     }
 
-    public static bool Transcode(string path, int offset, Action<byte[], int> send, CancellationToken token)
+    public static bool Transcode(string path, int offset, Action<byte[], int> send, CancellationToken token,
+        int? subtitleStream = null)
     {
         if (token.IsCancellationRequested) return false;
         string seek = offset > 0 ? $"-ss {offset} -noaccurate_seek " : "";
+        // Text subtitles need a container that preserves cues. Keep sparse subtitle
+        // tracks from holding back the first video/audio packets for many seconds.
+        string mux = subtitleStream is int index
+            ? $"-map 0:{index} -c:s srt -disposition:s:0 default -map_metadata:g -1 -map_chapters -1 " +
+              "-f matroska -live 1 -cluster_time_limit 1000 -max_interleave_delta 1000000"
+            : "-muxdelay 0 -f mpegts";
         try
         {
             using var proc = Start("-loglevel error -readrate 1 -readrate_initial_burst 12 " +
                 $"-f {Demuxer(".mp4")} {seek}-i \"{path}\" -map 0:V:0 -map 0:a:0 " +
-                "-c:v copy -c:a aac -profile:a aac_low -ar 48000 -ac 2 -b:a 192k -muxdelay 0 -f mpegts pipe:1");
+                $"-c:v copy -c:a aac -profile:a aac_low -ar 48000 -ac 2 -b:a 192k {mux} pipe:1");
             using var registration = token.Register(() => Kill(proc));
             try
             {

@@ -50,6 +50,7 @@ internal sealed class ReceiverSocket : IDisposable
     public bool SupportsBackdrop { get; private set; }
     public bool SupportsEpisodes { get; private set; }
     public bool SupportsResume { get; private set; }
+    public bool SupportsSubtitleMkv { get; private set; }
 
     public ReceiverSocket(bool library)
     {
@@ -90,6 +91,7 @@ internal sealed class ReceiverSocket : IDisposable
             SupportsBackdrop = SupportsThumbnails && hello.Number("backdrop") == 1;
             SupportsEpisodes = library && SupportsLibrary && hello.Number("episodes") == 1;
             SupportsResume = !library && hello.Number("resume") == 1;
+            SupportsSubtitleMkv = !library && hello.Number("subtitleMkv") == 1;
             if (library && !SupportsLibrary)
                 throw new IOException("电视端不支持目录共享，请更新 MiTVCast TV。");
             if (tv.ReceiverID != null && !string.Equals(tv.ReceiverID, ReceiverID, StringComparison.OrdinalIgnoreCase))

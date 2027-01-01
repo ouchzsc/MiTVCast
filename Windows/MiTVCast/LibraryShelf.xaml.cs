@@ -9,7 +9,7 @@ namespace MiTVCast;
 
 public partial class LibraryShelf : UserControl
 {
-    internal event Action? Back, Details, ChooseOutput, Manage, Retry, Classic, Help;
+    internal event Action? Back, Details, ChooseOutput, Manage, Retry, Classic, Help, ChooseFolder;
     internal event Action<string>? PickItem, PickComputer;
     internal event Action<int>? Page;
 
@@ -19,7 +19,7 @@ public partial class LibraryShelf : UserControl
     public static readonly DependencyProperty ColumnsProperty =
         DependencyProperty.Register(nameof(Columns), typeof(int), typeof(LibraryShelf), new PropertyMetadata(4));
     public int Columns { get => (int)GetValue(ColumnsProperty); private set => SetValue(ColumnsProperty, value); }
-    private bool manageNotice;
+    private bool chooseFolder;
 
     public LibraryShelf()
     {
@@ -51,6 +51,12 @@ public partial class LibraryShelf : UserControl
         BackButton.ToolTip = "返回" + backLabel;
         PlatformIcon.Data = IconFor(device);
         bool local = device.Kind == HomeDeviceKind.Local;
+        foreach (var button in new[] { MoreButton, CompactDetails })
+        {
+            string label = local ? "本机片库与设置" : "设备详情与权限";
+            button.ToolTip = label;
+            System.Windows.Automation.AutomationProperties.SetName(button, label);
+        }
         Platform.Text = local ? "Windows" : device.Caption;
         Status.Text = local ? "本机" : "在线";
         DeviceName.Text = device.Name;
@@ -59,7 +65,7 @@ public partial class LibraryShelf : UserControl
         MoreButton.Visibility = Show(!sources);
         ClassicButton.Visibility = Show(sources);
         OutputButton.Visibility = Visibility.Collapsed;
-        SectionTitle.Text = sources ? "在" + device.Name + "上看" : "共享视频";
+        SectionTitle.Text = sources ? "在" + device.Name + "上看" : local ? "本机片库" : "共享视频";
         SectionNote.Text = sources ? "选择提供视频的电脑" : "";
         Scroller.ScrollToTop();
     }
@@ -114,7 +120,7 @@ public partial class LibraryShelf : UserControl
 
     internal ImageSource? PreviewFor(string id) => visible.TryGetValue(id, out var item) ? item.Poster : null;
 
-    internal void ShowSources(HomeDevice tv, IReadOnlyList<HomeDevice> computers, bool localShared)
+    internal void ShowSources(HomeDevice tv, IReadOnlyList<HomeDevice> computers, bool hasLocalFolder)
     {
         Header(tv, "全部设备", true);
         var rows = computers.Where(d => d.Kind != HomeDeviceKind.TV)
@@ -122,7 +128,7 @@ public partial class LibraryShelf : UserControl
             {
                 Computer = d,
                 Icon = IconFor(d),
-                Note = d.Kind == HomeDeviceKind.Local ? "本机 · " + (localShared ? "浏览共享视频" : "暂未共享") :
+                Note = d.Kind == HomeDeviceKind.Local ? "本机 · " + (hasLocalFolder ? "浏览本机片库" : "选择视频文件夹") :
                     d.Caption.Contains(" · ") ? d.Caption : "浏览共享视频"
             }).ToArray();
         if (rows.Length == 0) { DisplayNotice("没有找到可提供视频的电脑。", false); return; }
@@ -130,19 +136,19 @@ public partial class LibraryShelf : UserControl
         Sources.Visibility = Visibility.Visible;
     }
 
-    internal void ShowMessage(HomeDevice source, string backLabel, string message, bool settings)
+    internal void ShowMessage(HomeDevice source, string backLabel, string message, bool folderPicker)
     {
         Header(source, backLabel, false);
-        DisplayNotice(message, settings, !settings && message.StartsWith("正在", StringComparison.Ordinal));
+        DisplayNotice(message, folderPicker, !folderPicker && message.StartsWith("正在", StringComparison.Ordinal));
     }
 
-    private void DisplayNotice(string message, bool settings, bool loading = false)
+    private void DisplayNotice(string message, bool folderPicker, bool loading = false)
     {
-        manageNotice = settings;
+        chooseFolder = folderPicker;
         NoticeText.Text = message;
         Notice.Visibility = Visibility.Visible;
         NoticeButton.Visibility = Show(!loading);
-        NoticeButton.Content = settings ? "管理共享" : "重新加载";
+        NoticeButton.Content = folderPicker ? "选择本机文件夹" : "重新加载";
         Busy.IsIndeterminate = loading;
         Busy.Visibility = Show(loading);
     }
@@ -272,7 +278,7 @@ public partial class LibraryShelf : UserControl
     private void ClassicClicked(object sender, RoutedEventArgs e) => Classic?.Invoke();
     private void NoticeClicked(object sender, RoutedEventArgs e)
     {
-        if (manageNotice) Manage?.Invoke();
+        if (chooseFolder) ChooseFolder?.Invoke();
         else Retry?.Invoke();
     }
     private void PreviousClicked(object sender, RoutedEventArgs e)

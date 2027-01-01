@@ -19,15 +19,19 @@ public partial class PlaybackSurface : UserControl
     private readonly DispatcherTimer opening = new() { Interval = TimeSpan.FromSeconds(25) };
     private MediaElement? video;
     private Uri? original;
-    private CancellationTokenSource? conversion;
+    private CancellationTokenSource? pending;
     private string? temporary;
+    private bool remuxed;
+    private SubtitleTrack? subtitles;
+    private bool subtitlesEnabled;
+    private TimeSpan subtitlePosition;
     private bool remote, paused, ended, scrubbing, updating;
     private int elapsed, duration;
 
     public PlaybackSurface()
     {
         InitializeComponent();
-        timer.Tick += (_, _) => ReadPosition();
+        timer.Tick += (_, _) => ReadPosition(tick: true);
         opening.Tick += (_, _) =>
         {
             if (video != null) CannotPlay(video);
@@ -35,6 +39,7 @@ public partial class PlaybackSurface : UserControl
         };
         Loaded += (_, _) => FocusPlayer();
         IsVisibleChanged += (_, _) => FocusPlayer();
+        SizeChanged += (_, _) => SubtitleText.FontSize = Math.Max(20, Math.Min(38, ActualWidth / 40));
         Unloaded += (_, _) => Reset();
         Reset();
     }
@@ -72,7 +77,8 @@ public partial class PlaybackSurface : UserControl
         original = source;
         Present(title, computer, "这台电脑", "Screen");
         EndButton.IsEnabled = true;
-        Open(source);
+        if (CompatibilityVideo.PreferFast(source)) _ = PrepareAsync(source, fast: true);
+        else Open(source);
     }
 
     private void Present(string title, string computer, string destination, string icon)
@@ -120,18 +126,71 @@ public partial class PlaybackSurface : UserControl
         Notice(null);
         paused = ended = false;
         ReadPosition();
-        if (video != null) timer.Start();
+        if (video == null || sender != video) return;
+        timer.Start();
+        if (temporary == null && original != null && pending == null) _ = LoadSubtitlesAsync(original);
     }
 
-    private void ReadPosition()
+    // Direct playback should start even if no text track can be read. Prepared files already
+    // obtained their track from the original source, before changing the container to MP4.
+    private async Task LoadSubtitlesAsync(Uri source)
+    {
+        using var request = new CancellationTokenSource();
+        pending = request;
+        SubtitleTrack? track = null;
+        try { track = await EmbeddedSubtitles.LoadAsync(source, request.Token); }
+        catch (Exception) { /* A missing or unreadable track must not stop video playback. */ }
+        if (pending != request) return;
+        pending = null;
+        SetSubtitles(track);
+    }
+
+    private void SetSubtitles(SubtitleTrack? track)
+    {
+        subtitles = track;
+        SubtitleButton.Visibility = track == null ? Visibility.Collapsed : Visibility.Visible;
+        EnableSubtitles(track != null);
+    }
+
+    private void ToggleSubtitles(object sender, RoutedEventArgs e)
+    {
+        if (subtitles != null) EnableSubtitles(!subtitlesEnabled);
+    }
+
+    private void EnableSubtitles(bool enabled)
+    {
+        subtitlesEnabled = enabled;
+        SubtitleButton.Content = enabled ? "字幕 开" : "字幕 关";
+        string action = enabled ? "关闭字幕" : "开启字幕";
+        SubtitleButton.ToolTip = action;
+        AutomationProperties.SetName(SubtitleButton, action);
+        timer.Interval = TimeSpan.FromMilliseconds(enabled ? 80 : 250);
+        ShowSubtitle(subtitlePosition);
+    }
+
+    private void ShowSubtitle(TimeSpan position)
+    {
+        subtitlePosition = position;
+        string text = subtitlesEnabled && !ended && video != null && subtitles != null ? subtitles.TextAt(position) : "";
+        if (SubtitleText.Text == text) return;
+        SubtitleText.Text = text;
+        SubtitlePanel.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ReadPosition(bool tick = false)
     {
         if (video is not { } player) return;
         try
         {
             var length = player.NaturalDuration;
             int total = length.HasTimeSpan ? (int)Math.Min(int.MaxValue, Math.Ceiling(length.TimeSpan.TotalSeconds)) : 0;
-            Render((int)Math.Min(int.MaxValue, player.Position.TotalSeconds), total, paused, true);
-            Notice(player.IsBuffering ? "正在缓冲…" : null);
+            var position = player.Position;
+            ShowSubtitle(position);
+            // Subtitle transitions need fractions of a second. The controls only display whole seconds.
+            int seconds = (int)Math.Min(int.MaxValue, position.TotalSeconds);
+            if (!tick || elapsed != seconds || duration != total) Render(seconds, total, paused, true);
+            bool buffering = player.IsBuffering;
+            if (buffering != (Status.Visibility == Visibility.Visible)) Notice(buffering ? "正在缓冲…" : null);
         }
         catch (Exception) { CannotPlay(player); }
     }
@@ -142,6 +201,7 @@ public partial class PlaybackSurface : UserControl
         timer.Stop();
         Notice(null);
         ended = true;
+        ShowSubtitle(TimeSpan.Zero);
         Render(duration > 0 ? duration : elapsed, duration, true, true);
     }
 
@@ -155,6 +215,12 @@ public partial class PlaybackSurface : UserControl
         if (video != player) return;
         CloseVideo();
         Render(0, 0, true, false);
+        if (remuxed && original != null)
+        {
+            RemoveTemporary();
+            Open(original);
+            return;
+        }
         if (temporary != null || original == null || !CompatibilityVideo.Supported(original))
         {
             Fail("Windows 无法解码此视频。请检查片源或连接，或改用 H.264 视频和 AAC 音频的 MP4 文件。");
@@ -167,31 +233,46 @@ public partial class PlaybackSurface : UserControl
         if (IsVisible) ConvertButton.Focus();
     }
 
-    private async void ConvertVideo(object sender, RoutedEventArgs e)
+    private void ConvertVideo(object sender, RoutedEventArgs e)
     {
-        if (original == null || conversion != null || ConvertButton.Visibility != Visibility.Visible) return;
+        if (original == null || pending != null || ConvertButton.Visibility != Visibility.Visible) return;
         ConvertButton.Visibility = Visibility.Collapsed;
         Focus();
+        _ = PrepareAsync(original, fast: false);
+    }
+
+    private async Task PrepareAsync(Uri source, bool fast)
+    {
         using var attempt = new CancellationTokenSource();
-        conversion = attempt;
-        Notice("正在准备兼容播放，返回可取消…");
+        pending = attempt;
+        Notice(fast ? "正在准备音轨和字幕，返回可取消…" : "正在准备兼容播放，返回可取消…");
         var progress = new Progress<int>(seconds =>
         {
-            if (conversion == attempt) Notice($"已转换 {Clock(seconds)}，返回可取消。");
+            if (pending == attempt) Notice($"已处理至 {Clock(seconds)}，返回可取消。");
         });
+        (string path, SubtitleTrack? subtitles)? result = null;
         try
         {
-            var file = await CompatibilityVideo.PrepareAsync(original, progress, attempt.Token);
-            if (conversion != attempt) { CompatibilityVideo.Remove(file); return; }
-            conversion = null;
-            temporary = file;
-            Open(new Uri(file));
+            result = fast
+                ? await CompatibilityVideo.TryPrepareFastAsync(source, progress, attempt.Token)
+                : await CompatibilityVideo.PrepareWithSubtitlesAsync(source, progress, attempt.Token);
         }
-        catch (Exception)
+        catch (Exception) { /* A failed remux can still be playable with installed system codecs. */ }
+        if (pending != attempt)
         {
-            if (conversion == attempt)
-                Fail("兼容播放准备失败。请检查连接和本机剩余空间。过长的视频或无法顺序读取的共享文件，请改用本地 MP4。");
+            CompatibilityVideo.Remove(result?.path);
+            return;
         }
+        pending = null;
+        if (result is { } prepared)
+        {
+            temporary = prepared.path;
+            remuxed = fast;
+            SetSubtitles(prepared.subtitles);
+            Open(new Uri(prepared.path));
+        }
+        else if (fast) Open(source);
+        else Fail("兼容播放准备失败。请检查连接和本机剩余空间。过长的视频或无法顺序读取的共享文件，请改用本地 MP4。");
     }
 
     private void Notice(string? message)
@@ -211,6 +292,11 @@ public partial class PlaybackSurface : UserControl
     {
         opening.Stop();
         timer.Stop();
+        var request = pending;
+        pending = null;
+        request?.Cancel();
+        subtitlePosition = TimeSpan.Zero;
+        SetSubtitles(null);
         if (video is not { } player) return;
         video = null;
         player.MediaOpened -= Opened;
@@ -224,16 +310,19 @@ public partial class PlaybackSurface : UserControl
         finally { VideoHost.Children.Clear(); }
     }
 
+    private void RemoveTemporary()
+    {
+        CompatibilityVideo.Remove(temporary);
+        temporary = null;
+        remuxed = false;
+    }
+
     internal void Reset()
     {
         remote = ended = false;
         original = null;
-        var pending = conversion;
-        conversion = null;
-        pending?.Cancel();
         CloseVideo();
-        CompatibilityVideo.Remove(temporary);
-        temporary = null;
+        RemoveTemporary();
         Cover.Source = null;
         NoCover.Visibility = ConvertButton.Visibility = Visibility.Collapsed;
         MovieTitle.Text = Origin.Text = Destination.Text = "";
@@ -325,6 +414,7 @@ public partial class PlaybackSurface : UserControl
             if (ended) player.Pause();
             ended = false;
             player.Position = TimeSpan.FromSeconds(target);
+            ShowSubtitle(TimeSpan.FromSeconds(target));
             Render(target, duration, paused, true);
         }
         catch (Exception) { CannotPlay(player); }
@@ -386,7 +476,7 @@ public partial class PlaybackSurface : UserControl
                 if (!e.IsRepeat) GoBack(this, e);
                 break;
             case Key.Space:
-                if (ConvertButton.IsKeyboardFocused) return;
+                if (ConvertButton.IsKeyboardFocused || SubtitleButton.IsKeyboardFocused) return;
                 if (!e.IsRepeat) TogglePlayback(this, e);
                 break;
             case Key.Home: Seek(0); break;

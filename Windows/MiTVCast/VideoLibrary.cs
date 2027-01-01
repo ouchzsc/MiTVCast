@@ -407,7 +407,8 @@ internal sealed class LibraryEntry
         var identity = FormattableString.Invariant(
             $"MiTVCast-win-v1\0{file.Name.ToUpperInvariant()}\0{info.Identity}:{info.Length}:{info.Written.dwHighDateTime:X8}{info.Written.dwLowDateTime:X8}");
         using var sha = SHA256.Create();
-        return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", "").ToLowerInvariant();
+        var id = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", "").ToLowerInvariant();
+        return ResumeAliases.Resolve(id);
     }
 
     internal static LibraryEntry OpenRoot(DirectoryInfo folder)

@@ -51,6 +51,12 @@ internal static class DeviceHomeTests
                 window.DeviceList.Items.OfType<HomeDevice>().Single() is { Kind: HomeDeviceKind.Local, Name: local },
                 "WPF shows the single-computer discovery state with a working retry and only the local device");
             check(window.HomeMark.IsVisible && LoadedImage(window.HomeMark), "WPF loads the embedded home mark");
+            Click(window.SingleLocal);
+            check(shelf.IsVisible && shelf.SectionTitle.Text == "本机片库" && shelf.DeviceName.Text == local &&
+                !settings.IsVisible && Equals(shelf.NoticeButton.Content, "选择本机文件夹"),
+                "the only computer opens its library without requiring another device or sharing");
+            Click(shelf.BackButton);
+            check(AtHome() && window.SingleLocal.IsVisible, "Back from the local shelf restores the single device");
             Click(Descendants<Button>(window.HomePage).Single(b => AutomationProperties.GetName(b) == "本机设置"));
             check(settings.IsVisible && settings.Page.IsVisible && !settings.Shade.IsVisible && !window.PageStack.IsEnabled &&
                 settings.Folders.IsVisible && settings.Desktop.IsVisible && settings.Lan.IsVisible,
@@ -130,10 +136,17 @@ internal static class DeviceHomeTests
             window.RenderDevices(new[] { mac }, local);
             Layout();
             Click(Cards().Single(b => b.DataContext is HomeDevice { Kind: HomeDeviceKind.Local }));
-            check(settings.Page.IsVisible && settings.Folders.IsVisible && !shelf.IsVisible &&
+            check(shelf.IsVisible && !settings.IsVisible && shelf.DeviceName.Text == local &&
+                shelf.SectionTitle.Text == "本机片库" && shelf.Route.Text == "全部设备" && shelf.NoticeButton.IsVisible,
+                "local card opens the local library even with a preselected television");
+            Click(shelf.SettingsButton);
+            check(settings.Page.IsVisible && settings.Folders.IsVisible && !shelf.IsEnabled &&
                 settings.MachineName.Text.Length > 0 && settings.MachineName.Text != tv.Name && settings.MachineName.Text != other.Name,
                 "a preselected TV never replaces the computer in local settings");
             Click(settings.ReturnHome);
+            check(shelf.IsVisible && shelf.IsEnabled && !settings.IsVisible, "local settings return to the same library");
+            Click(shelf.BackButton);
+            check(AtHome(), "local library returns to all devices");
             Click(Cards().Single(b => b.DataContext is HomeDevice { Kind: HomeDeviceKind.TV } d && d.Id == other.IP));
             check(shelf.IsVisible && shelf.Sources.IsVisible && shelf.DeviceName.Text == other.Name &&
                 shelf.Sources.Items.Count == 2 && shelf.ClassicButton.IsVisible && !window.HomePage.IsVisible &&

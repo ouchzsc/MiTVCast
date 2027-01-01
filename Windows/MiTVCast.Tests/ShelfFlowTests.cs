@@ -36,7 +36,7 @@ internal static class ShelfFlowTests
         using var peers = new PeerHost(Path.Combine(sandbox, "peers.bin"), (_, _) => Task.FromResult(""), new Offline());
         using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
             { Timeout = TimeSpan.FromSeconds(5) };
-        MainWindow window = new MainWindow(_ => Task.FromResult(new[] { tv.Target }), Path.Combine(sandbox, "tv.json"))
+        MainWindow window = new MainWindow(_ => Task.FromResult(new[] { tv.Target }), Path.Combine(sandbox, "tv.json"), deviceName: local)
         {
             WindowStartupLocation = WindowStartupLocation.Manual, Top = -20000, Left = -20000,
             ShowActivated = false, ShowInTaskbar = false
@@ -162,6 +162,48 @@ internal static class ShelfFlowTests
             check(!viewer.IsVisible && !window.DialogShade.IsVisible && shelf.DeviceName.Text == local &&
                 shelf.Route.Text == tv.Target.Name && shelf.OutputLabel.Text.Contains(tv.Target.Name),
                 "stop returns to the same library with its TV destination");
+
+            Click(shelf.BackButton);
+            Click(shelf.BackButton);
+            Click(Buttons(window.DeviceList).Single(b => b.DataContext is HomeDevice { Kind: HomeDeviceKind.Local }));
+            await Ready();
+            check(shelf.Route.Text == "全部设备" && shelf.SectionTitle.Text == "本机片库" &&
+                shelf.OutputLabel.Text == "在这台电脑上播放" && !window.LocalSettings.IsVisible,
+                "local entry clears the previous TV route and defaults to this computer");
+            Click(Movie(firstTitle));
+            await Until(() => viewer.IsVisible && viewer.MovieTitle.Text == firstTitle && viewer.EndButton.IsEnabled,
+                "local library opens the player");
+            check(viewer.Origin.Text.Contains(local) && viewer.Destination.Text == "在这台电脑上播放" &&
+                !window.DialogShade.IsVisible && !shelf.IsVisible && !(await library.ControlAsync(null, id, "state")).Active,
+                "local entry plays directly on the source computer without a TV action");
+            Click(viewer.ReturnButton);
+            await Ready();
+            check(!viewer.IsVisible && shelf.Route.Text == "全部设备" && shelf.OutputLabel.Text == "在这台电脑上播放" &&
+                viewer.VideoHost.Children.Count == 0, "Back closes local playback and restores the original shelf");
+            Click(shelf.BackButton);
+            check(window.HomePage.IsVisible && !shelf.IsVisible, "local library returns directly to device selection");
+
+            library.SelectLocalFolder(Directory.CreateDirectory(Path.Combine(sandbox, "空目录")).FullName);
+            Click(Buttons(window.DeviceList).Single(b => b.DataContext is HomeDevice { Kind: HomeDeviceKind.Local }));
+            await Until(() => shelf.NoticeButton.IsVisible && shelf.MoreButton.IsVisible, "empty personal folder");
+            Click(shelf.MoreButton);
+            Click(Option("回到电脑共享目录"));
+            await Ready();
+            check(library.BrowseRoot == root && library.Root == root && !window.DialogShade.IsVisible,
+                "local folder options return to the configured library without changing access");
+            Click(shelf.BackButton);
+            library.Stop();
+            window.Sharing.Pause();
+            window.Sharing.Start(root, tv.Target);
+            Click(Buttons(window.DeviceList).Single(b => b.DataContext is HomeDevice { Kind: HomeDeviceKind.Local }));
+            await Ready();
+            check(library.Root == null && library.BrowseRoot == root && !File.Exists(profile) &&
+                shelf.OutputLabel.Text == "在这台电脑上播放", "local shelf uses the TV folder offline without granting computer access");
+            Click(shelf.BackButton);
+            window.Sharing.Stop();
+            Click(Buttons(window.DeviceList).Single(b => b.DataContext is HomeDevice { Kind: HomeDeviceKind.Local }));
+            check(library.BrowseRoot == null && shelf.NoticeButton.IsVisible && !shelf.Movies.IsVisible,
+                "a removed TV folder is no longer used as the local default");
         }
         finally
         {
@@ -169,6 +211,8 @@ internal static class ShelfFlowTests
             File.Delete(firstFile);
             File.Delete(secondFile);
             File.Delete(profile);
+            var empty = Path.Combine(sandbox, "空目录");
+            if (Directory.Exists(empty)) Directory.Delete(empty);
             Directory.Delete(root);
             Directory.Delete(sandbox);
         }

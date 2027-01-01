@@ -12,6 +12,9 @@ public partial class MainWindow
     private void OpenLocalSettings()
     {
         permissionTarget = null;
+        bool fromShelf = Shelf.Visibility == Visibility.Visible;
+        LocalSettings.ReturnHome.Content = fromShelf ? "‹  返回片库" : "‹  全部设备";
+        LocalSettings.ReturnHome.ToolTip = fromShelf ? "返回片库  Esc" : "返回全部设备  Esc";
         LocalSettings.Open(false, HandleSetting);
         RefreshLocalSettings();
     }
@@ -63,7 +66,12 @@ public partial class MainWindow
         switch (option)
         {
             case Option.Home:
-                GoHome(this, new RoutedEventArgs());
+                if (Shelf.Visibility == Visibility.Visible)
+                {
+                    LocalSettings.Visibility = Visibility.Collapsed;
+                    if (IsActive) Shelf.SettingsButton.Focus();
+                }
+                else GoHome(this, new RoutedEventArgs());
                 break;
             case Option.Help:
                 ShowHelpOverlay();
@@ -195,6 +203,7 @@ public partial class MainWindow
             if (desktopLibrary == null || desktopLibrary.Root != computer)
                 throw new IOException("共享目录已变化，请返回后重新核对。");
             desktopLibrary.Stop();
+            ReloadLocalShelf();
             SettingsSaved("已停止电脑共享。电视共享设置未变。");
         }), choices.ToArray());
     }
@@ -221,8 +230,16 @@ public partial class MainWindow
                 if (peers?.Enabled != true || desktopLibrary == null || desktopLibrary.Root != previous)
                     throw new IOException("互联状态或共享目录已变化，请重新选择。");
                 desktopLibrary.Share(path);
+                ReloadLocalShelf();
                 SettingsSaved("已向允许的电脑共享视频。电视共享设置未变。");
             }));
+    }
+
+    private void ReloadLocalShelf()
+    {
+        if (Shelf.Visibility != Visibility.Visible) return;
+        if (shelfSource?.Kind == HomeDeviceKind.Local) LoadShelfRoot();
+        else if (shelfSource == null) ShowSources();
     }
 
     private void ShowDesktopAccess()

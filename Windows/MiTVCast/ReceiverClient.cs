@@ -53,7 +53,7 @@ internal sealed class ReceiverClient : IPlaybackControls, IDisposable
                     remaining -= saved;
                 }
             }
-            movie.StartLive(offset);
+            await movie.StartLiveAsync(offset, socket.SupportsSubtitleMkv, token);
         }
         int duration = Math.Min(604800, Math.Max(0, remaining));
         current = ("TRANSITIONING", 0, duration, movie.Url.AbsoluteUri);

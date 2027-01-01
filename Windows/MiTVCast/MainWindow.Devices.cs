@@ -34,6 +34,7 @@ public partial class MainWindow
     private void FocusDevice(string key)
     {
         if (!IsActive) return;
+        if (key == "local" && SingleLocal.IsVisible) { SingleLocal.Focus(); return; }
         DeviceList.UpdateLayout();
         var card = cards.FirstOrDefault(d => d.Key == key);
         if (card != null && DeviceList.ItemContainerGenerator.ContainerFromItem(card) is ContentPresenter item
@@ -88,6 +89,7 @@ public partial class MainWindow
         bool finding = firstSearch && cards.Length == 1;
         FirstSearch.Visibility = Show(finding);
         SingleDevice.Visibility = Show(single && !finding);
+        SingleLocal.DataContext = cards.FirstOrDefault(d => d.Kind == HomeDeviceKind.Local);
         SingleTitle.Text = off ? "已关闭局域网互联" : "只发现了这台设备";
         SingleHint.Text = off ? "开启后，局域网中的其他设备可以发现这台电脑。" :
             "确认其他设备已连接同一网络，并打开了 MiTVCast。";
@@ -121,7 +123,6 @@ public partial class MainWindow
         if (sender is not Button { DataContext: HomeDevice card } || !cards.Contains(card)) return;
         focusKey = card.Key;
         Message(null);
-        if (card.Kind == HomeDeviceKind.Local) { OpenLocalSettings(); return; }
         selectedTV = card.Kind == HomeDeviceKind.TV ? card : null;
         if (selectedTV != null) ShowSources();
         else Browse(card);

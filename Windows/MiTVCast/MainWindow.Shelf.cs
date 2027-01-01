@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Forms = System.Windows.Forms;
 
 namespace MiTVCast;
 
@@ -45,9 +46,10 @@ public partial class MainWindow
         };
         Shelf.PickItem += PickItem;
         Shelf.Manage += OpenLocalSettings;
+        Shelf.ChooseFolder += PickLocalFolder;
         Shelf.Details += () =>
         {
-            if (shelfSource?.Kind == HomeDeviceKind.Local) OpenLocalSettings();
+            if (shelfSource?.Kind == HomeDeviceKind.Local) LocalShelfOptions();
             else if (ShelfPeer is { } peer) OpenDeviceDetails(peer);
             else Notice("设备已离线", "请返回全部设备并重新搜索这台电脑。");
         };
@@ -101,7 +103,7 @@ public partial class MainWindow
         visiblePage = null;
         parents.Clear();
         ShowPage(Shelf);
-        Shelf.ShowSources(selectedTV, cards, desktopLibrary?.Root != null);
+        Shelf.ShowSources(selectedTV, cards, desktopLibrary?.BrowseRoot != null || Sharing.Root != null);
     }
 
     private void ClassicFromTV()
@@ -118,10 +120,48 @@ public partial class MainWindow
     {
         shelfSource = source;
         outputTV = selectedTV;
-        folder = ("", "共享视频", 0, false);
-        parents.Clear();
         ShowPage(Shelf);
+        LoadShelfRoot();
+    }
+
+    private void LoadShelfRoot()
+    {
+        folder = ("", shelfSource?.Kind == HomeDeviceKind.Local ? "本机片库" : "共享视频", 0, false);
+        parents.Clear();
         LoadShelf();
+    }
+
+    private void LocalShelfOptions()
+    {
+        OpenDialog("本机片库", desktopLibrary?.BrowseRoot ?? "", null, null);
+        AddOption("选择本机文件夹…", PickLocalFolder);
+        if (desktopLibrary?.Root is { } shared && desktopLibrary.BrowseRoot != shared)
+            AddOption("回到电脑共享目录", () => ChangeLocalFolder(null));
+        AddOption("本机设置", OpenLocalSettings);
+    }
+
+    private void PickLocalFolder()
+    {
+        if (shelfSource?.Kind != HomeDeviceKind.Local || desktopLibrary == null) return;
+        using var picker = new Forms.FolderBrowserDialog
+        {
+            Description = "仅在本次运行中浏览此文件夹，不更改电脑或电视共享设置。",
+            ShowNewFolderButton = false,
+            SelectedPath = desktopLibrary.BrowseRoot ?? Sharing.Root ?? Environment.GetFolderPath(Environment.SpecialFolder.MyVideos)
+        };
+        if (picker.ShowDialog(new DialogOwner(this)) == Forms.DialogResult.OK && !lifetime.IsCancellationRequested)
+            ChangeLocalFolder(picker.SelectedPath);
+    }
+
+    private void ChangeLocalFolder(string? path)
+    {
+        if (screening is { Peer: null }) { Notice("正在投屏", "请先结束本机投屏，再切换片库。"); return; }
+        try
+        {
+            desktopLibrary.SelectLocalFolder(path);
+            LoadShelfRoot();
+        }
+        catch (IOException) { Notice("无法打开文件夹", "请确认所选文件夹位于本地磁盘且可以访问。"); }
     }
 
     private void ShelfBack()
@@ -173,17 +213,23 @@ public partial class MainWindow
         int version = InvalidateShelf();
         visiblePage = null;
         var peer = ShelfPeer;
+        bool local = source.Kind == HomeDeviceKind.Local;
         denied = peer?.RemoteAccess == PeerAccess.None;
         offline = source.Kind == HomeDeviceKind.Peer && (peer == null || denied);
-        if (offline || desktopLibrary == null || peer == null && desktopLibrary.Root == null)
+        if (local && desktopLibrary != null && screening is not { Peer: null })
         {
-            bool local = source.Kind == HomeDeviceKind.Local;
+            // Browsing a TV folder locally never grants it to other computers.
+            try { desktopLibrary.UseLocalDefault(Sharing.Root); }
+            catch (IOException) { /* If unavailable, offer a local folder picker below. */ }
+        }
+        if (offline || desktopLibrary == null || local && desktopLibrary.BrowseRoot == null)
+        {
             Shelf.ShowMessage(source, BackLabel, offline ? (peer == null ? "这台电脑已离线。" : "对方未允许本机访问。") :
-                local ? "这台电脑还没有向其他电脑共享视频。" : "暂时无法读取对方的共享视频。", local);
+                local ? "选择视频文件夹，即可在这台电脑上观看。不会自动开启共享。" : "暂时无法读取对方的共享视频。", local);
             if (offline) Shelf.Status.Text = peer == null ? "离线" : "未授权";
             return;
         }
-        Shelf.ShowMessage(source, BackLabel, "正在读取共享视频…", false);
+        Shelf.ShowMessage(source, BackLabel, local ? "正在读取本机片库…" : "正在读取共享视频…", false);
         try
         {
             var page = await desktopLibrary.PageAsync(peer, folder.Id, folder.Offset);
