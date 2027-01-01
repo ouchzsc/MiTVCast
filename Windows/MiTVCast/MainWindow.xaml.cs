@@ -16,6 +16,7 @@ public partial class MainWindow : Window
     internal static string VersionLabel => "v" + VersionNumber;
 
     private readonly Func<CancellationToken, Task<Renderer[]>> discover;
+    private readonly string localDeviceName;
     private readonly CancellationTokenSource lifetime = new();
     private readonly DispatcherTimer refreshTimer = new();
     private CancellationTokenSource? inspecting;
@@ -55,10 +56,11 @@ public partial class MainWindow : Window
         ConfigurePeers(args);
     }
 
-    internal MainWindow(Func<CancellationToken, Task<Renderer[]>> discover, string settings)
+    internal MainWindow(Func<CancellationToken, Task<Renderer[]>> discover, string settings, string? deviceName = null)
     {
+        localDeviceName = deviceName ?? LocalDeviceName.Current;
         this.discover = discover;
-        Sharing = new FolderShare(settings, PlayFromLibraryAsync);
+        Sharing = new FolderShare(settings, PlayFromLibraryAsync, localDeviceName);
         Sharing.Changed += () =>
         {
             if (playback == null && !lifetime.IsCancellationRequested) UpdateDevices();

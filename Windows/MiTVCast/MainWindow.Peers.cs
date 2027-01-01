@@ -25,7 +25,8 @@ public partial class MainWindow
 
     private void ConfigurePeers(string[] args)
     {
-        peers = new PeerHost(UpgradeProfile.SettingsFile, HandlePeerAsync, acceptLanUpdate: AcceptLanUpdate);
+        peers = new PeerHost(UpgradeProfile.SettingsFile, HandlePeerAsync, acceptLanUpdate: AcceptLanUpdate,
+            deviceName: localDeviceName);
         AttachLibrary(new DesktopLibrary(this, peers));
         peers.Changed += RefreshDevices;
         ContentRendered += FirstRender;

@@ -13,12 +13,12 @@ internal static class DeviceHomeTests
 {
     internal static void Run(string folder, Action<bool, string> check)
     {
-        const string local = "书房电脑";
+        const string local = "Mira's Studio";
         var mac = Computer(1, "随身 MacBook");
         var tv = Television(2, "客厅电视");
         var found = Array.Empty<Renderer>();
         var window = new MainWindow(_ => Task.FromResult(found),
-            Path.Combine(folder, $"home-{Guid.NewGuid():N}.json"))
+            Path.Combine(folder, $"home-{Guid.NewGuid():N}.json"), deviceName: local)
         {
             WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000,
             ShowInTaskbar = false, ShowActivated = false
@@ -44,7 +44,6 @@ internal static class DeviceHomeTests
             var visual = (FrameworkElement)VisualTreeHelper.GetChild(window, 0);
             window.Width += 936 - visual.ActualWidth;
             window.Height += 594 - visual.ActualHeight;
-            window.RenderDevices(Array.Empty<PeerDevice>(), local);
             Layout();
             check(AtHome() && window.SingleDevice.IsVisible && !window.DeviceScroll.IsVisible &&
                 !window.FindButton.IsVisible && window.SingleTitle.Text == "只发现了这台设备" &&

@@ -50,7 +50,7 @@ internal sealed class PeerHost : IDisposable
     public Func<string, IPAddress, string, Task<string>>? LibraryHandler { get; set; }
     public string? Failure { get; private set; }
     public bool Enabled => settings.Enabled && identity != null;
-    public string Name { get; } = Environment.MachineName;
+    public string Name { get; }
     public string ShortId => identity?.ShortId ?? "不可用";
     public IEnumerable<PeerDevice> Devices => devices.Values.OrderByDescending(d => d.Online)
         .ThenBy(d => d.Name).ThenBy(d => d.Id, StringComparer.Ordinal);
@@ -65,8 +65,9 @@ internal sealed class PeerHost : IDisposable
     }
 
     public PeerHost(string file, Func<string, string, Task<string>> control, IPeerLink? transport = null,
-        Action<string, IPAddress, LanRelease>? acceptLanUpdate = null)
+        Action<string, IPAddress, LanRelease>? acceptLanUpdate = null, string? deviceName = null)
     {
+        Name = deviceName ?? LocalDeviceName.Current;
         link = transport ?? new PeerLan();
         link.Received += Receive;
         this.file = file;

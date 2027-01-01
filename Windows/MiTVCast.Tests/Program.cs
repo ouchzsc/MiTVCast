@@ -76,6 +76,7 @@ internal static class Program
     private static async Task RunAsync(string folder, bool audio)
     {
         ReceiverBrowserTests.Run(Check);
+        LocalDeviceNameTests.Run(folder, Check);
         PeerPacketTests.Run(Check);
         DesktopAdapterTests.Run(Check);
         DesktopAutoSizeTests.Run(Check);

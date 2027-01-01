@@ -9,6 +9,8 @@ namespace MiTVCast.Tests;
 
 internal static class SharingTests
 {
+    private const string DeviceName = "Mira's Studio";
+
     private static async Task WaitAsync(Func<bool> ready)
     {
         var timer = Stopwatch.StartNew();
@@ -28,10 +30,9 @@ internal static class SharingTests
     {
         string json = await channel.ReadAsync();
         var hello = new TVMessage(json);
-        string? device = hello.Text("device");
         if (hello.Operation != "library" || hello.Text("name") != folder || hello.Text("platform") != "Windows" ||
-            !TVMessage.IsID(hello.Text("deviceId")) || device == null || device.Length is < 1 or > 96 ||
-            device.Any(char.IsControl) || new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json).Count != 5)
+            !TVMessage.IsID(hello.Text("deviceId")) || hello.Text("device") != DeviceName ||
+            new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json).Count != 5)
             throw new Exception("Invalid multi-device announcement");
         return hello.Text("deviceId")!;
     }
@@ -59,7 +60,7 @@ internal static class SharingTests
         string root = Path.Combine(directory, "shared");
         string settings = Path.Combine(directory, "test.json");
         bool played = false;
-        using var share = new FolderShare(settings, (_, _, _) => { played = true; return Task.CompletedTask; });
+        using var share = new FolderShare(settings, (_, _, _) => { played = true; return Task.CompletedTask; }, deviceName: DeviceName);
         share.Update(new[] { tv.Target });
         Directory.CreateDirectory(root);
         try
@@ -154,7 +155,7 @@ internal static class SharingTests
         Directory.CreateDirectory(series);
         File.Copy(movie, file);
         var discovered = both;
-        MainWindow Window() => new(_ => Task.FromResult(discovered), settings)
+        MainWindow Window() => new(_ => Task.FromResult(discovered), settings, deviceName: DeviceName)
         {
             WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000,
             ShowInTaskbar = false, ShowActivated = false
@@ -232,7 +233,7 @@ internal static class SharingTests
             using var reconnected = await tv.AcceptAsync(tv.MultiGreeting);
             var deviceId = await DeviceIdAsync(reconnected, "电视共享");
             check(deviceId != tv.ID && File.ReadAllText(deviceFile) == deviceId,
-                "multi-library reconnect announces a separate, persistent computer ID");
+                "multi-library reconnect announces the exact device name and a separate, persistent computer ID");
 
             window.Close();
             window = Window();

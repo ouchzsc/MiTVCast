@@ -8,6 +8,7 @@ namespace MiTVCast;
 internal sealed class FolderShare : IDisposable
 {
     private readonly string settings;
+    private readonly string device;
     private readonly Func<LibraryVideo, Renderer, CancellationToken, Task> play;
     private Renderer[] available = Array.Empty<Renderer>();
     private CancellationTokenSource? session;
@@ -23,8 +24,10 @@ internal sealed class FolderShare : IDisposable
 
     private static string Endpoint(Renderer tv) => $"{tv.IP}:{tv.Control.Port}";
 
-    public FolderShare(string settings, Func<LibraryVideo, Renderer, CancellationToken, Task> play)
+    public FolderShare(string settings, Func<LibraryVideo, Renderer, CancellationToken, Task> play,
+        string? deviceName = null)
     {
+        device = deviceName ?? LocalDeviceName.Current;
         this.settings = settings;
         this.play = play;
     }
@@ -142,7 +145,7 @@ internal sealed class FolderShare : IDisposable
                 if (socket.SupportsMultipleLibraries)
                 {
                     announcement["deviceId"] = InstallationId();
-                    announcement["device"] = TVMessage.Clean(Environment.MachineName, "Windows 电脑", 96);
+                    announcement["device"] = TVMessage.Clean(device, "Windows 电脑", 96);
                     announcement["platform"] = "Windows";
                     if (socket.SupportsThumbnails) announcement["thumbnail"] = 1;
                 }

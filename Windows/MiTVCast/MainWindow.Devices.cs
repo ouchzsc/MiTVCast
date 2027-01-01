@@ -12,7 +12,7 @@ public partial class MainWindow
     private string? focusKey;
 
     private void RefreshDevices() => RenderDevices(peers?.Devices ?? Array.Empty<PeerDevice>(),
-        peers?.Name ?? Environment.MachineName);
+        peers?.Name ?? localDeviceName);
 
     internal void RenderDevices(IEnumerable<PeerDevice> found, string localName)
     {

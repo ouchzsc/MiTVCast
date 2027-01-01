@@ -37,7 +37,7 @@ public partial class MainWindow
 
         if (peers == null)
         {
-            string name = cards.FirstOrDefault(c => c.Kind == HomeDeviceKind.Local)?.Name ?? Environment.MachineName;
+            string name = cards.FirstOrDefault(c => c.Kind == HomeDeviceKind.Local)?.Name ?? localDeviceName;
             LocalSettings.RenderLocal(name, null, Sharing.Root, false, "尚未授权其他设备访问本机桌面。");
             return;
         }
