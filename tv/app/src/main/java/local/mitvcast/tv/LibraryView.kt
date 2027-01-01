@@ -2,11 +2,8 @@ package local.mitvcast.tv
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RadialGradient
-import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
@@ -256,18 +253,9 @@ internal class LibraryView(
         statusChanged()
     }
 
-    private val mint = 0xff72f0d2.toInt()
-    private val white = 0xfff5f9ff.toInt()
-    private val secondary = 0xffb6c6dc.toInt()
-    private val ink = 0xff0b293c.toInt()
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val cards = LibraryCards()
-    private val icon = context.getDrawable(R.drawable.ic_launcher)
-    private val background = LinearGradient(0f, 0f, 1200f, 720f, 0xff121e35.toInt(),
-        0xff060d1c.toInt(), Shader.TileMode.CLAMP)
-    private val glow = RadialGradient(1030f, 320f, 470f, 0x2926ecc0, 0x0026ecc0, Shader.TileMode.CLAMP)
-    private val selection = LinearGradient(76f, 0f, 841f, 0f, 0xff99ffda.toInt(),
-        0xff57d9ce.toInt(), Shader.TileMode.CLAMP)
+    private val mark = context.getDrawable(R.drawable.mark)
     private val play = Path().apply {
         moveTo(-3f, -5f); lineTo(5f, 0f); lineTo(-3f, 5f); close()
     }
@@ -278,25 +266,18 @@ internal class LibraryView(
         canvas.save()
         canvas.translate((width - 1280 * scale) / 2, (height - 720 * scale) / 2)
         canvas.scale(scale, scale)
-        text.shader = background
-        canvas.drawPaint(text)
-        text.shader = glow
-        canvas.drawPaint(text)
-        text.shader = null
-        icon?.apply { setBounds(72, 45, 118, 91); draw(canvas) }
-        canvas.label("MiTVCast", 132f, 79f, 30f, white, bold = true)
-        canvas.label(if (source.supportsRequests || multiple) source.device else "共享目录",
-            300f, 78f, 26f, mint, if (multiple) 356f else 520f, bold = true)
+        canvas.libraryHeader(mark, text, if (source.supportsRequests || multiple) source.device else "共享目录",
+            if (multiple) 404f else 580f)
         drawAction(canvas, if (multiple) 692f else 868f, Action.VIEW, viewLabel)
         if (multiple) drawAction(canvas, 868f, Action.SWITCH, "切换设备")
         drawAction(canvas, 1044f, Action.REFRESH, "刷新目录")
         val crumbs = path.joinToString("   ›   ") { it.name }
-        canvas.label(crumbs, 76f, 132f, 24f, white, 835f, startEllipsis = true)
+        canvas.label(crumbs, 76f, 132f, 24f, TvStyle.WHITE, 835f, startEllipsis = true)
         if (total > 0) {
             val number = directory.index / PAGE + 1
             val pages = (total - 1) / PAGE + 1
             canvas.label("共 " + total + " 项     " + number + " / " + pages + " 页",
-                1204f, 132f, 20f, secondary, right = true)
+                1204f, 132f, 20f, TvStyle.SOFT, right = true)
         }
         if (entries.isEmpty()) {
             val empty = when {
@@ -304,9 +285,9 @@ internal class LibraryView(
                 error.isNotEmpty() -> "无法打开目录"
                 else -> "这里还没有视频"
             }
-            canvas.label(empty, 640f, 367f, 34f, white, center = true, bold = true)
+            canvas.label(empty, 640f, 367f, 34f, TvStyle.WHITE, center = true, bold = true)
             if (request == null) canvas.label("按确定键刷新，或按返回键离开", 640f, 419f, 23f,
-                secondary, center = true)
+                TvStyle.SOFT, center = true)
         } else {
             val start = LibraryLayout.start(directory.index)
             for (row in 0 until PAGE) {
@@ -319,16 +300,16 @@ internal class LibraryView(
             }
             selected?.let {
                 if (grid) {
-                    canvas.label(it.name, 76f, 595f, 23f, white, 842f, bold = true)
-                    canvas.label(info(it), 1204f, 594f, 20f, secondary, 264f, right = true)
+                    canvas.label(it.name, 76f, 595f, 23f, TvStyle.WHITE, 842f, bold = true)
+                    canvas.label(info(it), 1204f, 594f, 20f, TvStyle.SOFT, 264f, right = true)
                 } else drawDetails(canvas, it)
             }
         }
-        text.color = 0x32b4d6ee
+        text.color = 0x24ffffff
         canvas.drawRect(76f, 616f, 1204f, 617f, text)
         when {
-            error.isNotEmpty() -> canvas.label(error, 76f, 662f, 23f, 0xffffb783.toInt(), 1100f)
-            request == Request.PLAY -> canvas.label("正在等待电脑准备视频…", 76f, 662f, 23f, mint)
+            error.isNotEmpty() -> canvas.label(error, 76f, 662f, 23f, TvStyle.WARNING, 1100f)
+            request == Request.PLAY -> canvas.label("正在等待电脑准备视频…", 76f, 662f, 23f, TvStyle.WHITE)
             else -> {
                 val hint = when {
                     action != null -> "左右  选择操作      确定  执行"
@@ -338,9 +319,9 @@ internal class LibraryView(
                     multiple && directory.index < PAGE -> "上下  选择      左  切换设备      右  下一页"
                     else -> "上下  选择      左右  翻页      首项按上  切换视图"
                 }
-                canvas.label("$hint      菜单  种子收藏", 76f, 662f, 21f, secondary)
-                canvas.label(if (path.size > 1) "返回  上一级" else if (multiple) "返回  设备列表" else "返回  等待投屏",
-                    1204f, 662f, 21f, secondary, right = true)
+                canvas.label("$hint      菜单  种子收藏", 76f, 662f, 21f, TvStyle.SOFT)
+                canvas.label(if (path.size > 1) "返回  上一级" else "返回  设备列表",
+                    1204f, 662f, 21f, TvStyle.SOFT, right = true)
             }
         }
         canvas.restore()
@@ -348,9 +329,9 @@ internal class LibraryView(
 
     private fun drawAction(c: Canvas, x: Float, button: Action, label: String) {
         val focused = action == button
-        text.color = if (focused) mint else 0x18ffffff
-        c.drawRoundRect(x, 46f, x + 160f, 92f, 23f, 23f, text)
-        val color = if (focused) ink else white
+        text.color = if (focused) TvStyle.WHITE else 0x18ffffff
+        c.drawRoundRect(x, 46f, x + 160f, 92f, 8f, 8f, text)
+        val color = if (focused) TvStyle.INK else TvStyle.WHITE
         if (button == Action.VIEW) {
             text.color = color
             if (grid) {
@@ -370,31 +351,29 @@ internal class LibraryView(
     }
 
     private fun drawRow(c: Canvas, item: Entry, top: Float, active: Boolean) {
-        text.color = if (active) mint else 0x0dffffff
-        if (active) text.shader = selection
-        c.drawRoundRect(76f, top, 841f, top + 49f, 12f, 12f, text)
-        text.shader = null
-        val color = if (active) ink else white
-        drawIcon(c, 109f, top + 24f, 1f, item.folder, if (active) ink else mint,
-            if (active) mint else ink)
+        text.color = if (active) TvStyle.WHITE else 0x0dffffff
+        c.drawRoundRect(76f, top, 841f, top + 49f, 7f, 7f, text)
+        val color = if (active) TvStyle.INK else TvStyle.WHITE
+        drawIcon(c, 109f, top + 24f, 1f, item.folder, if (active) TvStyle.ACCENT else TvStyle.SOFT,
+            if (active) TvStyle.WHITE else TvStyle.INK)
         c.label(item.name, 140f, top + 33f, 23f, color, 585f, bold = active)
         c.label(if (item.folder) "›" else extension(item), 815f, top + 32f,
-            if (item.folder) 30f else 17f, if (active) ink else secondary, 78f, right = true)
+            if (item.folder) 30f else 17f, if (active) TvStyle.INK else TvStyle.SOFT, 78f, right = true)
     }
 
     private fun drawDetails(c: Canvas, item: Entry) {
-        text.color = 0x0fffffff
-        c.drawRoundRect(865f, 173f, 1204f, 600f, 23f, 23f, text)
+        text.color = TvStyle.PANEL
+        c.drawRoundRect(865f, 173f, 1204f, 600f, 10f, 10f, text)
         val image = thumbnails.image(source, item.id)
         if (image != null) cards.details(c, image) else {
-            text.color = 0x1272f0d2
+            text.color = 0x0fffffff
             c.drawCircle(1035f, 271f, 65f, text)
-            drawIcon(c, 1035f, 271f, 3.4f, item.folder, mint, ink)
+            drawIcon(c, 1035f, 271f, 3.4f, item.folder, TvStyle.WHITE, TvStyle.INK)
         }
         text.typeface = Typeface.DEFAULT_BOLD
         text.textAlign = Paint.Align.LEFT
         text.textSize = 23f
-        text.color = white
+        text.color = TvStyle.WHITE
         val lines = StaticLayout.Builder.obtain(item.name, 0, item.name.length, text, 290)
             .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false)
             .setMaxLines(4).setEllipsize(TextUtils.TruncateAt.END).build()
@@ -402,13 +381,13 @@ internal class LibraryView(
         c.translate(890f, 404f - lines.height / 2)
         lines.draw(c)
         c.restore()
-        c.label(info(item), 1035f, 506f, 20f, secondary, 295f, center = true)
+        c.label(info(item), 1035f, 506f, 20f, TvStyle.SOFT, 295f, center = true)
         val prompt = when {
             item.folder -> "确定  打开目录"
             item.torrent -> "确定  查看种子"
             else -> "确定  播放视频"
         }
-        if (action == null) c.label(prompt, 1035f, 565f, 22f, mint, center = true, bold = true)
+        if (action == null) c.label(prompt, 1035f, 565f, 22f, TvStyle.WHITE, center = true, bold = true)
     }
 
     private fun drawIcon(c: Canvas, x: Float, y: Float, scale: Float, folder: Boolean,

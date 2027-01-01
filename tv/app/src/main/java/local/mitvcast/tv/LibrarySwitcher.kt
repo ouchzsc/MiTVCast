@@ -32,6 +32,9 @@ internal class LibrarySwitcher(private var preferred: String?) {
     private val online = linkedMapOf<String, LibrarySource>()
     val sources get() = online.values.toList()
     val count get() = online.size
+    // The last picker item is this TV. It has no library, socket or persisted key.
+    val itemCount get() = count + 1
+    val focusedIndex get() = focused?.let { online.values.indexOf(it) } ?: count
     var opened = false
         private set
     var active: LibrarySource? = null
@@ -52,12 +55,9 @@ internal class LibrarySwitcher(private var preferred: String?) {
         } else if (count == 1) {
             opened = true
             interacted = false
-            active = source
             focused = source
         } else if (!interacted) {
-            // Several computers reconnect independently at startup. Never take focus
-            // away from someone who has already started navigating a folder.
-            active = null
+            // Prefer the last computer only until the viewer moves or confirms.
             focused = online[preferred] ?: focused
         }
         return old
@@ -77,24 +77,25 @@ internal class LibrarySwitcher(private var preferred: String?) {
     fun interact() { interacted = true }
 
     fun move(delta: Int) {
+        if (!opened || active != null) return
         interacted = true
-        val list = sources
-        if (list.isNotEmpty()) {
-            focused = list[(list.indexOf(focused) + delta).coerceIn(0, list.lastIndex)]
-        }
+        focused = online.values.elementAtOrNull((focusedIndex + delta).coerceIn(0, count))
     }
 
     fun open() {
-        if (count == 0) return
+        if (opened || count == 0) return
         opened = true
         interacted = true
-        active = online.values.singleOrNull()
+        // Confirm on the receiver screen should lead back to a computer, not a loop.
+        if (focused == null) focused = online[preferred] ?: online.values.first()
     }
 
     fun choose() {
+        if (!opened || active != null) return
+        val source = focused ?: return back()
         interacted = true
-        active = focused
-        preferred = focused?.key
+        active = source
+        preferred = source.key
     }
 
     fun devices() {
@@ -105,7 +106,7 @@ internal class LibrarySwitcher(private var preferred: String?) {
     }
 
     fun back() {
-        val returnToDevices = active != null && count > 1
+        val returnToDevices = active != null
         devices()
         opened = returnToDevices
     }

@@ -2,11 +2,8 @@ package local.mitvcast.tv
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RadialGradient
-import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.text.Layout
@@ -32,11 +29,6 @@ internal class TorrentView(
     private companion object {
         const val ROWS = 6
         const val NOTICE = "按确定播放后，BT 节点可见公网 IP。公开种子的 HTTP 源可见 IP 和种子内文件路径。仅播放有权访问的内容。"
-        const val MINT = 0xff72f0d2.toInt()
-        const val WHITE = 0xfff5f9ff.toInt()
-        const val SOFT = 0xffb6c6dc.toInt()
-        const val INK = 0xff0b293c.toInt()
-        const val AMBER = 0xffffc18a.toInt()
     }
     private enum class Mode { LOADING, FAILED, DETAILS, FAVORITES }
 
@@ -144,12 +136,7 @@ internal class TorrentView(
     }
 
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
-    private val icon = context.getDrawable(R.drawable.ic_launcher)
-    private val background = LinearGradient(0f, 0f, 1200f, 720f, 0xff121e35.toInt(),
-        0xff060d1c.toInt(), Shader.TileMode.CLAMP)
-    private val glow = RadialGradient(1030f, 320f, 470f, 0x2926ecc0, 0x0026ecc0, Shader.TileMode.CLAMP)
-    private val selection = LinearGradient(76f, 0f, 830f, 0f, 0xff99ffda.toInt(),
-        0xff57d9ce.toInt(), Shader.TileMode.CLAMP)
+    private val mark = context.getDrawable(R.drawable.mark)
     private val play = Path().apply {
         moveTo(-4f, -7f); lineTo(7f, 0f); lineTo(-4f, 7f); close()
     }
@@ -163,15 +150,7 @@ internal class TorrentView(
         c.save()
         c.translate((width - 1280 * scale) / 2, (height - 720 * scale) / 2)
         c.scale(scale, scale)
-        text.color = WHITE
-        text.shader = background
-        c.drawPaint(text)
-        text.shader = glow
-        c.drawPaint(text)
-        text.shader = null
-        icon?.apply { setBounds(72, 45, 118, 91); draw(c) }
-        c.label("MiTVCast", 132f, 79f, 30f, WHITE, bold = true)
-        c.label(if (inShelf) "种子收藏" else "BT 点播", 300f, 78f, 26f, MINT, bold = true)
+        c.libraryHeader(mark, text, if (inShelf) "种子收藏" else "BT 点播", 750f)
         if (count == 0) {
             drawStatus(c)
         } else {
@@ -182,13 +161,13 @@ internal class TorrentView(
                 inShelf -> "电视只收藏种子文件。打开后选择视频，即可联网播放。"
                 else -> NOTICE
             }
-            c.label(hint, 76f, 571f, 22f, if (inShelf && !confirming) SOFT else AMBER, 1128f)
+            c.label(hint, 76f, 571f, 22f, if (inShelf && !confirming) TvStyle.SOFT else TvStyle.WARNING, 1128f)
             c.label("上下  选择      左右  翻页      菜单  " + if (inShelf) "管理收藏" else "收藏选项",
-                76f, 662f, 21f, SOFT)
+                76f, 662f, 21f, TvStyle.SOFT)
         }
-        text.color = 0x32b4d6ee
+        text.color = 0x24ffffff
         c.drawRect(76f, 616f, 1204f, 617f, text)
-        c.label("返回  上一级", 1204f, 662f, 21f, SOFT, align = Paint.Align.RIGHT)
+        c.label("返回  上一级", 1204f, 662f, 21f, TvStyle.SOFT, align = Paint.Align.RIGHT)
         c.restore()
     }
 
@@ -199,9 +178,9 @@ internal class TorrentView(
             Mode.DETAILS -> "种子里没有可播放的视频"
             Mode.FAVORITES -> "还没有收藏种子"
         }
-        c.label(heading, 640f, 360f, 36f, WHITE, 1080f, Paint.Align.CENTER, true)
+        c.label(heading, 640f, 360f, 36f, TvStyle.WHITE, 1080f, Paint.Align.CENTER, true)
         if (mode == Mode.LOADING) {
-            text.color = MINT
+            text.color = TvStyle.ACCENT
             text.style = Paint.Style.STROKE
             text.strokeWidth = 5f
             c.drawArc(617f, 247f, 663f, 293f, (SystemClock.uptimeMillis() % 1200) * .3f, 245f, false, text)
@@ -213,42 +192,40 @@ internal class TorrentView(
                 Mode.FAVORITES -> "从共享目录打开 .torrent 文件，按菜单键选择「收藏种子」。"
                 else -> "按返回键选择其他种子。"
             }
-            c.label(hint, 640f, 418f, 23f, if (mode == Mode.FAILED) AMBER else SOFT, 1080f, Paint.Align.CENTER)
+            c.label(hint, 640f, 418f, 23f, if (mode == Mode.FAILED) TvStyle.WARNING else TvStyle.SOFT, 1080f, Paint.Align.CENTER)
         }
     }
 
     private fun drawList(c: Canvas) {
-        text.color = if (confirming) AMBER else if (actionFocused) MINT else 0x18ffffff
-        c.drawRoundRect(1039f, 46f, 1204f, 92f, 23f, 23f, text)
-        c.label(action, 1121f, 77f, 22f, if (actionFocused) INK else WHITE, 154f, Paint.Align.CENTER, true)
-        c.label(title, 76f, 145f, 25f, WHITE, 845f)
+        text.color = if (confirming) TvStyle.WARNING else if (actionFocused) TvStyle.WHITE else 0x18ffffff
+        c.drawRoundRect(1039f, 46f, 1204f, 92f, 8f, 8f, text)
+        c.label(action, 1121f, 77f, 22f, if (actionFocused) TvStyle.INK else TvStyle.WHITE, 154f, Paint.Align.CENTER, true)
+        c.label(title, 76f, 145f, 25f, TvStyle.WHITE, 845f)
         val page = index / ROWS
         c.label("共 $count 项     ${page + 1} / ${(count - 1) / ROWS + 1} 页", 1204f, 144f,
-            21f, SOFT, 275f, Paint.Align.RIGHT)
+            21f, TvStyle.SOFT, 275f, Paint.Align.RIGHT)
         val start = page * ROWS
         for (i in start until minOf(count, start + ROWS)) {
             val top = 173f + (i - start) * 58f
             val focused = i == index && !actionFocused
-            text.color = if (focused) MINT else if (i == index) 0x306bfad9 else 0x0dffffff
-            if (focused) text.shader = selection
-            c.drawRoundRect(76f, top, 832f, top + 51f, 12f, 12f, text)
-            text.shader = null
-            drawSymbol(c, 110f, top + 26f, 1f, if (focused) INK else MINT)
-            c.label(rowName(i), 138f, top + 34f, 23f, if (focused) INK else WHITE, 547f, bold = focused)
+            text.color = if (focused) TvStyle.WHITE else if (i == index) 0x28ffffff else 0x0dffffff
+            c.drawRoundRect(76f, top, 832f, top + 51f, 7f, 7f, text)
+            drawSymbol(c, 110f, top + 26f, 1f, if (focused) TvStyle.ACCENT else TvStyle.SOFT)
+            c.label(rowName(i), 138f, top + 34f, 23f, if (focused) TvStyle.INK else TvStyle.WHITE, 547f, bold = focused)
             val resume = resumeAt(i)
             val trailing = if (inShelf) "›" else resume?.let { "▶  $it" } ?: size(files[i].size)
             c.label(trailing, 806f, top + 33f, if (inShelf) 27f else 18f,
-                if (focused) INK else if (resume != null) MINT else SOFT, 116f, Paint.Align.RIGHT)
+                if (focused) TvStyle.INK else if (resume != null) TvStyle.WHITE else TvStyle.SOFT, 116f, Paint.Align.RIGHT)
         }
     }
 
     private fun drawDetails(c: Canvas) {
+        text.color = TvStyle.PANEL
+        c.drawRoundRect(855f, 173f, 1204f, 514f, 10f, 10f, text)
         text.color = 0x0fffffff
-        c.drawRoundRect(855f, 173f, 1204f, 514f, 23f, 23f, text)
-        text.color = 0x1772f0d2
         c.drawCircle(1030f, 244f, 43f, text)
-        drawSymbol(c, 1030f, 244f, 2.3f, MINT)
-        text.color = WHITE
+        drawSymbol(c, 1030f, 244f, 2.3f, TvStyle.WHITE)
+        text.color = TvStyle.WHITE
         text.typeface = Typeface.DEFAULT_BOLD
         text.textAlign = Paint.Align.LEFT
         text.textSize = 22f
@@ -263,13 +240,13 @@ internal class TorrentView(
             val format = rowName(index).substringAfterLast('.', "视频").uppercase(Locale.ROOT)
             format + "   ·   " + size(files[index].size)
         }
-        c.label(info, 1030f, 432f, 19f, SOFT, 300f, Paint.Align.CENTER)
+        c.label(info, 1030f, 432f, 19f, TvStyle.SOFT, 300f, Paint.Align.CENTER)
         val verb = when {
             actionFocused -> action
             inShelf -> "查看视频"
             else -> resumeAt(index)?.let { "从 $it 继续" } ?: "边下边播"
         }
-        c.label("确定  $verb", 1030f, 479f, 22f, if (confirming) AMBER else MINT, 300f, Paint.Align.CENTER, true)
+        c.label("确定  $verb", 1030f, 479f, 22f, if (confirming) TvStyle.WARNING else TvStyle.WHITE, 300f, Paint.Align.CENTER, true)
     }
 
     private fun drawSymbol(c: Canvas, x: Float, y: Float, scale: Float, color: Int) {
