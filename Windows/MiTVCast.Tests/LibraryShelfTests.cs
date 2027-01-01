@@ -22,10 +22,10 @@ internal static class LibraryShelfTests
         var peer = new PeerDevice(new string('a', 32), "随身 MacBook") { Address = IPAddress.Loopback, Platform = "Mac" };
         var tv = new Renderer("客厅电视", "MiTVCast", "MiTVCast TV", IPAddress.Loopback,
             new Uri("ws://127.0.0.2:18765/player"), "MiTVCast/1");
-        var devices = HomeDevice.Build(new[] { peer }, new[] { tv }, "书房电脑");
+        var devices = HomeDevice.Build(new[] { peer }, "书房电脑");
         var mac = devices.Single(d => d.Kind == HomeDeviceKind.Peer);
         var local = devices.Single(d => d.Kind == HomeDeviceKind.Local);
-        var screen = devices.Single(d => d.Kind == HomeDeviceKind.TV);
+        var screen = HomeDevice.Outputs(new[] { tv }).Single();
         var shelf = new LibraryShelf();
         var window = new Window
         {

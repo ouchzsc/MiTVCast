@@ -3,6 +3,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace MiTVCast;
 
@@ -15,6 +17,11 @@ public partial class OnlineShelf : UserControl
     private IReadOnlyList<OnlineEntry> items = Array.Empty<OnlineEntry>();
     private readonly Stack<(Uri link, string name, string filter, string? group, int index, Uri? site)> history = new();
     private CancellationTokenSource? pending;
+    private CancellationTokenSource? checking;
+    private readonly HashSet<string> hidden = new(StringComparer.Ordinal);
+    private string? retryGroup, imported;
+    internal bool Checking => checking != null;
+    internal Func<Uri, CancellationToken, Task<bool>> IsUnavailable { get; set; } = OnlineAvailability.IsUnavailableAsync;
     private Uri? page;
     private Uri? site;
     private bool live, updating, confirmRemove;
@@ -60,6 +67,7 @@ public partial class OnlineShelf : UserControl
         history.Clear();
         storage = null;
         page = site = null;
+        imported = retryGroup = null;
         Address.Clear();
         LabelBox.Clear();
         updating = true;
@@ -84,6 +92,7 @@ public partial class OnlineShelf : UserControl
 
     private void Display()
     {
+        imported = null;
         Editor.Visibility = Visibility.Collapsed;
         Address.Clear();
         LabelBox.Clear();
@@ -117,18 +126,33 @@ public partial class OnlineShelf : UserControl
         var request = pending;
         pending = null;
         request?.Cancel();
+        var previous = checking;
+        checking = null;
+        previous?.Cancel();
+        hidden.Clear();
+        ShowHidden.Visibility = HealthStatus.Visibility = Visibility.Collapsed;
+        HealthStatus.Text = "";
+        ShowHidden.IsChecked = false;
     }
 
-    private async void Load(Uri link, string name, string query = "", string? group = null, int index = 0)
+    private async void Load(Uri link, string name, string query = "", string? group = null, int index = 0,
+        bool checkLinks = false)
     {
         CancelRequest();
         using var request = new CancellationTokenSource();
         pending = request;
+        retryGroup = group;
         page = link;
         Title.Text = name;
         ReturnButton.Content = history.Count == 0 ? "‹  选择设备" : "‹  上一级";
         SiteSearch.Visibility = VisibleIf(site != null);
         SiteSearch.IsEnabled = false;
+        // A previously recognized direct HLS address is itself the item to
+        // check. Fetching it as a catalog again would turn a 404 into an
+        // empty error page with no way to see the unavailable channel.
+        var direct = checkLinks && items.Count == 1 && !items[0].IsFolder &&
+            items[0].Url == link && link.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)
+            ? items : null;
         items = Array.Empty<OnlineEntry>();
         updating = true;
         Search.Text = query;
@@ -140,9 +164,14 @@ public partial class OnlineShelf : UserControl
         ShowStatus("正在读取…");
         try
         {
-            var result = await OnlineFeed.LoadAsync(link, live, request.Token);
+            var source = Sources.SelectedItem as OnlineSubscription;
+            var television = live;
+            var result = direct ?? (source?.Url == link && source.Playlist is string playlist
+                ? await Task.Run(() => OnlineFeed.Imported(playlist, television, request.Token), request.Token)
+                : await OnlineFeed.LoadAsync(link, live, request.Token));
             if (pending != request) return;
             items = result;
+            retryGroup = null;
             var groups = items.Select(i => i.Group).Where(s => s.Length > 0)
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             updating = true;
@@ -152,6 +181,7 @@ public partial class OnlineShelf : UserControl
             Groups.SelectedIndex = group == null ? 0 : Math.Max(0, groups.IndexOf(group));
             updating = false;
             Filter(index);
+            if (checkLinks) CheckLinks();
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception ex)
@@ -169,6 +199,68 @@ public partial class OnlineShelf : UserControl
                 SiteSearch.IsEnabled = site != null;
             }
         }
+    }
+
+    // Independent of the list request: browsing, playback and another refresh
+    // remain available. Only the current page can publish probe results.
+    private async void CheckLinks()
+    {
+        var links = items.Where(item => !item.IsFolder).Select(item => item.Url)
+            .GroupBy(uri => uri.AbsoluteUri, StringComparer.Ordinal).Select(g => g.First()).ToArray();
+        if (links.Length == 0) return;
+        using var round = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        checking = round;
+        var token = round.Token;
+        var probe = IsUnavailable;
+        int next = 0, completed = 0, published = 0, suppressed = 0;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        void Publish(bool finished)
+        {
+            if (checking != round) return;
+            if (published != hidden.Count)
+            {
+                published = hidden.Count;
+                suppressed = items.Count(IsHidden);
+                ShowHidden.Visibility = Visibility.Visible;
+                Filter(Entries.SelectedIndex, preserveSelection: true);
+            }
+            var progress = !finished ? $"正在检查 {completed}/{links.Length}" :
+                completed < links.Length ? $"已检查 {completed}/{links.Length}" : "检查完成";
+            HealthStatus.Text = suppressed == 0 ? progress : $"{progress} · 已隐藏 {suppressed} 项";
+            HealthStatus.Visibility = Visibility.Visible;
+        }
+        async Task Worker()
+        {
+            // Access the page and its counters only on the WPF dispatcher.
+            while (!token.IsCancellationRequested && next < links.Length)
+            {
+                var url = links[next++];
+                bool unavailable = await Task.Run(() => probe(url, token), token);
+                if (checking != round || token.IsCancellationRequested) return;
+                if (unavailable) hidden.Add(url.AbsoluteUri);
+                completed++;
+            }
+        }
+        timer.Tick += (_, _) => Publish(false);
+        Publish(false);
+        timer.Start();
+        try
+        {
+            await Task.WhenAll(Enumerable.Range(0, Math.Min(8, links.Length)).Select(_ => Worker()));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
+        {
+            timer.Stop();
+            Publish(true);
+            if (checking == round) checking = null;
+        }
+    }
+
+    private bool IsHidden(OnlineEntry item) => !item.IsFolder && hidden.Contains(item.Url.AbsoluteUri);
+    private void HiddenChanged(object sender, RoutedEventArgs e)
+    {
+        if (hidden.Count > 0) Filter(0);
     }
 
     private void ShowStatus(string message, bool retry = false)
@@ -203,19 +295,24 @@ public partial class OnlineShelf : UserControl
         Load(link, "搜索 · " + keyword);
     }
 
-    private void Filter(int index)
+    private void Filter(int index, bool preserveSelection = false)
     {
         string query = Search.Text.Trim();
         var group = ActiveGroup;
-        var matches = items.Where(i => (group == null || string.Equals(group, i.Group, StringComparison.OrdinalIgnoreCase)) &&
+        bool showHidden = ShowHidden.IsChecked == true;
+        var selected = preserveSelection ? Entries.SelectedItem as OnlineEntry : null;
+        var matches = items.Where(i => IsHidden(i) == showHidden &&
+            (group == null || string.Equals(group, i.Group, StringComparison.OrdinalIgnoreCase)) &&
             i.Title.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
         Entries.ItemsSource = matches;
         Count.Text = live ? $"{matches.Length} 个频道" : $"共 {matches.Length} 项";
-        ShowStatus(matches.Length == 0 ? "没有匹配的内容，换个关键词或分组试试。" : "");
+        ShowStatus(matches.Length > 0 ? "" : !showHidden && hidden.Count > 0
+            ? "当前没有可显示的内容，可查看已隐藏的条目或再次刷新。" : "没有匹配的内容，换个关键词或分组试试。");
         if (matches.Length > 0)
         {
-            Entries.SelectedIndex = Math.Min(Math.Max(0, index), matches.Length - 1);
-            Entries.ScrollIntoView(Entries.SelectedItem);
+            if (selected != null && matches.Contains(selected)) Entries.SelectedItem = selected;
+            else Entries.SelectedIndex = Math.Min(Math.Max(0, index), matches.Length - 1);
+            if (!preserveSelection) Entries.ScrollIntoView(Entries.SelectedItem);
         }
         if (site != null) SiteSearch.IsEnabled = query.Length > 0;
     }
@@ -275,7 +372,7 @@ public partial class OnlineShelf : UserControl
     internal void Refresh()
     {
         if (Editor.Visibility == Visibility.Visible || pending != null) return;
-        if (page != null) Load(page, Title.Text, Search.Text, ActiveGroup, Entries.SelectedIndex);
+        if (page != null) Load(page, Title.Text, Search.Text, ActiveGroup ?? retryGroup, Entries.SelectedIndex, checkLinks: true);
         else Open(live);
     }
 
@@ -286,7 +383,8 @@ public partial class OnlineShelf : UserControl
         editIndex = index;
         var previous = index < 0 ? null : sources[index];
         LabelBox.Text = previous?.Name ?? "";
-        Address.Text = previous?.Url.AbsoluteUri ?? "";
+        Address.Text = previous?.Playlist == null ? previous?.Url.AbsoluteUri ?? "" : "";
+        SetImport(previous?.Playlist);
         confirmRemove = false;
         Remove.Content = "移除订阅";
         Remove.Visibility = VisibleIf(index >= 0);
@@ -298,18 +396,62 @@ public partial class OnlineShelf : UserControl
         LabelBox.Focus();
     }
 
+    private void SetImport(string? text)
+    {
+        imported = text;
+        SourceKind.Text = text == null ? "订阅或播放地址" : "本地片单";
+        Address.Visibility = VisibleIf(text == null);
+        ImportPlaylist.Content = text == null ? "导入本地 M3U" : "更换片单";
+        ImportHint.Text = text == null ? "请只添加可信的 HTTP 或 HTTPS 地址，订阅仅保存在这台电脑。"
+            : "保存后会在这台电脑上保留片单副本。原文件有更新时，请重新导入。";
+    }
+
+    private void ImportClick(object sender, RoutedEventArgs e)
+    {
+        var open = new OpenFileDialog { Title = "选择本地片单", Filter = "M3U 片单|*.m3u;*.m3u8", CheckFileExists = true };
+        if (open.ShowDialog(Window.GetWindow(this)) == true) ImportFile(open.FileName);
+    }
+
+    internal void ImportFile(string path)
+    {
+        try
+        {
+            string text = OnlineSubscriptions.ReadPlaylist(path);
+            int count = OnlineFeed.Imported(text, live, CancellationToken.None).Count;
+            var name = Path.GetFileNameWithoutExtension(path);
+            if (string.IsNullOrWhiteSpace(LabelBox.Text))
+                LabelBox.Text = name.Length <= 48 ? name : name.Substring(0, char.IsHighSurrogate(name[47]) ? 47 : 48);
+            SetImport(text);
+            SourceKind.Text = live ? $"本地片单 · {count} 个频道" : $"本地片单 · {count} 项";
+            Error.Text = "";
+        }
+        catch (Exception ex) when (OnlineSubscriptions.IsStorageError(ex))
+        {
+            Error.Text = ex is InvalidDataException ? ex.Message : "无法读取片单，请选择本机上的 UTF-8 格式 M3U 文件。";
+        }
+    }
+
     private void SaveClick(object sender, RoutedEventArgs e)
     {
-        var link = OnlineFeed.ValidUrl(Address.Text.Trim());
-        if (link == null)
-        {
-            Error.Text = "请填写有效的 HTTP 或 HTTPS 地址。";
-            Address.Focus();
-            return;
-        }
         var name = LabelBox.Text.Trim();
-        if (name.Length == 0) name = link.Host;
-        var source = new OnlineSubscription(name, link);
+        OnlineSubscription source;
+        if (imported != null)
+        {
+            if (name.Length == 0) { Error.Text = "请填写片单名称。"; LabelBox.Focus(); return; }
+            try { source = OnlineSubscription.Import(name, imported, live); }
+            catch (InvalidDataException ex) { Error.Text = ex.Message; return; }
+        }
+        else
+        {
+            var link = OnlineFeed.ValidUrl(Address.Text.Trim());
+            if (link == null)
+            {
+                Error.Text = "请填写有效的 HTTP 或 HTTPS 地址。";
+                Address.Focus();
+                return;
+            }
+            source = new OnlineSubscription(name.Length == 0 ? link.Host : name, link);
+        }
         var list = new List<OnlineSubscription>(sources);
         if (editIndex >= 0) list[editIndex] = source;
         else list.Add(source);

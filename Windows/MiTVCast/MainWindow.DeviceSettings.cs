@@ -239,7 +239,6 @@ public partial class MainWindow
     {
         if (Shelf.Visibility != Visibility.Visible) return;
         if (shelfSource?.Kind == HomeDeviceKind.Local) LoadShelfRoot();
-        else if (shelfSource == null) ShowSources();
     }
 
     private void ShowDesktopAccess()

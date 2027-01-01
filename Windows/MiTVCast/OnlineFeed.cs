@@ -30,7 +30,7 @@ internal sealed class OnlineEntry
 // streams or scripts. A TVBox site or detail is another explicit navigation.
 internal static class OnlineFeed
 {
-    private const int MaxBytes = 4 * 1024 * 1024;
+    internal const int MaxBytes = 4 * 1024 * 1024;
     private const int MaxItems = 10000;
     private const int MaxUrl = 4096;
     private static readonly HttpClient Client = new(new HttpClientHandler
@@ -56,12 +56,17 @@ internal static class OnlineFeed
 
     // Local sources can be entered explicitly. Reject obvious cases where an online
     // configuration points a client at localhost, local names or private IP literals.
-    private static bool LocalHost(Uri url)
+    internal static bool LocalHost(Uri url)
     {
         if (url.IsLoopback) return true;
         string host = url.DnsSafeHost.TrimEnd('.');
         if (!IPAddress.TryParse(host, out var ip))
             return !host.Contains('.') || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase);
+        return LocalAddress(ip);
+    }
+
+    internal static bool LocalAddress(IPAddress ip)
+    {
         if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
         byte[] b = ip.GetAddressBytes();
         if (b.Length == 16)
@@ -208,7 +213,30 @@ internal static class OnlineFeed
         return (Label(title), Label(group));
     }
 
-    private static IReadOnlyList<OnlineEntry> Playlist(Uri url, string text, bool live, CancellationToken token)
+    internal static IReadOnlyList<OnlineEntry> Imported(string playlist, bool live, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (playlist.Length > MaxBytes || Encoding.UTF8.GetByteCount(playlist) > MaxBytes) throw TooLarge();
+        string text = playlist.TrimStart('\uFEFF').Trim();
+        if (text.Length == 0 || text[0] is '{' or '[' or '<' || text.IndexOf('\0') >= 0)
+            throw new InvalidDataException("请选择 UTF-8 编码的 M3U 频道列表或片单。");
+        var entries = Playlist(null, text, live, token);
+        if (entries.Count == 0)
+            throw new InvalidDataException("列表中没有可用的公网 HTTP 或 HTTPS 媒体直链。");
+        return entries;
+    }
+
+    // A local snapshot has no base URL. Never resolve a relative path or treat it
+    // as an explicit request to open a LAN address, another list or a provider.
+    private static Uri? ImportedLink(string line, bool live)
+    {
+        var link = ValidUrl(line);
+        if (link == null || LocalHost(link)) return null;
+        if (Direct(link) || live && Ends(link, ".ts")) return link;
+        return live && !Uri.UnescapeDataString(link.Segments.LastOrDefault() ?? "").Contains('.') ? link : null;
+    }
+
+    private static IReadOnlyList<OnlineEntry> Playlist(Uri? url, string text, bool live, CancellationToken token)
     {
         using var lines = new StringReader(text);
         var items = new List<OnlineEntry>();
@@ -219,8 +247,10 @@ internal static class OnlineFeed
             token.ThrowIfCancellationRequested();
             string line = raw.Trim();
             if (line.Length == 0) continue;
-            if (line.StartsWith("#EXT-X-TARGETDURATION:", StringComparison.OrdinalIgnoreCase) ||
-                line.StartsWith("#EXT-X-STREAM-INF:", StringComparison.OrdinalIgnoreCase))
+            if (url == null && line.StartsWith("#EXT-X-", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("这是 HLS 播放清单，请直接添加它的在线 M3U8 地址。");
+            if (url != null && (line.StartsWith("#EXT-X-TARGETDURATION:", StringComparison.OrdinalIgnoreCase) ||
+                line.StartsWith("#EXT-X-STREAM-INF:", StringComparison.OrdinalIgnoreCase)))
                 return Single(url, live); // Never present HLS variants or segments as channels.
             if (line.StartsWith("#EXTM3U", StringComparison.OrdinalIgnoreCase)) m3u = true;
             if (line.StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
@@ -232,7 +262,8 @@ internal static class OnlineFeed
             }
             if (line.StartsWith("#EXTGRP:", StringComparison.OrdinalIgnoreCase)) group = Label(line.Substring(8));
             if (line[0] == '#') continue;
-            Uri? media = m3u || (line.Length <= MaxUrl && Uri.TryCreate(line, UriKind.Absolute, out _))
+            Uri? media = url == null ? ImportedLink(line, live) :
+                m3u || (line.Length <= MaxUrl && Uri.TryCreate(line, UriKind.Absolute, out _))
                 ? Link(url, line) : null;
             if (media != null && !Ends(media, ".m3u") && (live || Direct(media)))
             {

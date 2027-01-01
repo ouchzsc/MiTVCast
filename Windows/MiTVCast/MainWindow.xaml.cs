@@ -423,7 +423,7 @@ public partial class MainWindow : Window
         if (Shelf.IsVisible)
         {
             if (e.Key == Key.Escape) ShelfBack();
-            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) RetryShelf();
+            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R) LoadShelf();
             else return;
             e.Handled = true;
             return;

@@ -9,8 +9,7 @@ namespace MiTVCast;
 
 public partial class MainWindow
 {
-    // Entry TV controls the back route. The output may be changed independently.
-    private HomeDevice? selectedTV, outputTV, shelfSource;
+    private HomeDevice? outputTV, shelfSource;
     private LibraryPage? visiblePage;
     private readonly Stack<(string Id, string Name, int Offset, bool Series)> parents = new();
     private (string Id, string Name, int Offset, bool Series) folder;
@@ -39,11 +38,6 @@ public partial class MainWindow
     private void BindLibraryPages()
     {
         Shelf.Back += ShelfBack;
-        Shelf.PickComputer += key =>
-        {
-            if (cards.FirstOrDefault(c => c.Key == key && c.Kind != HomeDeviceKind.TV) is { } source)
-                Browse(source);
-        };
         Shelf.PickItem += PickItem;
         Shelf.Manage += OpenLocalSettings;
         Shelf.ChooseFolder += PickLocalFolder;
@@ -54,10 +48,9 @@ public partial class MainWindow
             else Notice("设备已离线", "请返回全部设备并重新搜索这台电脑。");
         };
         Shelf.Help += ShowHelpOverlay;
-        Shelf.Retry += RetryShelf;
+        Shelf.Retry += LoadShelf;
         Shelf.Page += offset => { folder.Offset = offset; LoadShelf(); };
         Shelf.ChooseOutput += ChooseOutput;
-        Shelf.Classic += ClassicFromTV;
         Viewer.Back += ViewerBack;
         Viewer.StopRequested += () => ControlScreen("stop");
         Viewer.ToggleRequested += () => ControlScreen(screenPaused ? "resume" : "pause");
@@ -93,33 +86,12 @@ public partial class MainWindow
     private PeerDevice? ShelfPeer => shelfSource?.Kind == HomeDeviceKind.Peer ?
         computers.FirstOrDefault(p => p.Id == shelfSource.Id && p.Online) : null;
 
-    private string BackLabel => parents.Count > 0 ? parents.Peek().Name : selectedTV?.Name ?? "全部设备";
-
-    private void ShowSources()
-    {
-        if (selectedTV == null) return;
-        InvalidateShelf();
-        shelfSource = outputTV = null;
-        visiblePage = null;
-        parents.Clear();
-        ShowPage(Shelf);
-        Shelf.ShowSources(selectedTV, cards, desktopLibrary?.BrowseRoot != null || Sharing.Root != null);
-    }
-
-    private void ClassicFromTV()
-    {
-        if (selectedTV == null) return;
-        var row = TVs.Items.OfType<Renderer>().FirstOrDefault(d => d.IP == selectedTV.Id);
-        if (row == null) { Notice("电视已离线", "请返回全部设备重新搜索。"); return; }
-        if (playback != null && Target?.IP != row.IP) { Notice("正在投屏", "请先停止当前投屏，再选择另一台电视。"); return; }
-        if (playback == null) TVs.SelectedItem = row;
-        OpenCast(this, new RoutedEventArgs());
-    }
+    private string BackLabel => parents.Count > 0 ? parents.Peek().Name : "全部设备";
 
     private void Browse(HomeDevice source)
     {
         shelfSource = source;
-        outputTV = selectedTV;
+        outputTV = null;
         ShowPage(Shelf);
         LoadShelfRoot();
     }
@@ -172,17 +144,10 @@ public partial class MainWindow
             folder = parents.Pop();
             LoadShelf();
         }
-        else if (selectedTV != null && shelfSource != null) ShowSources();
         else GoHome(this, new RoutedEventArgs());
     }
 
-    private void RetryShelf()
-    {
-        if (shelfSource != null) LoadShelf();
-        else { RefreshHome(this, new RoutedEventArgs()); ShowSources(); }
-    }
-
-    private void RefreshShelfIdentity(bool changed = false)
+    private void RefreshShelfIdentity()
     {
         if (peers != null && pausedLibrary.HasValue && pausedLibrary.Value == peers.Enabled)
             SetLibraryPaused(!peers.Enabled);
@@ -194,12 +159,7 @@ public partial class MainWindow
             Notice("共享已断开", "请确认片源电脑在线，并已允许本机访问。");
         }
         if (Shelf.Visibility != Visibility.Visible || startingMovie) return;
-        if (shelfSource == null)
-        {
-            if (changed) ShowSources();
-            return;
-        }
-        if (shelfSource.Kind == HomeDeviceKind.Local) return;
+        if (shelfSource == null || shelfSource.Kind == HomeDeviceKind.Local) return;
         bool blocked = ShelfPeer?.RemoteAccess == PeerAccess.None;
         if ((ShelfPeer == null || blocked) == offline && blocked == denied) return;
         CloseDialog();
@@ -343,13 +303,13 @@ public partial class MainWindow
             Shelf.SetOutput(destination?.Name ?? "这台电脑");
         }
         AddOption("这台电脑", () => Pick(null), outputTV == null);
-        foreach (var tv in cards.Where(c => c.Kind == HomeDeviceKind.TV))
+        foreach (var tv in HomeDevice.Outputs(devices))
             AddOption(tv.Name + (tv.Caption.Contains(" · ") ? "  ·  " + tv.Id : ""), () => Pick(tv), outputTV?.Key == tv.Key);
     }
 
     private void ShowHelpOverlay()
     {
-        OpenDialog("找不到设备？", "确认电脑和电视都已连接到同一个局域网，并在每台设备上打开 MiTVCast。\n\n如果仍然找不到，请检查应用的本地网络访问权限和设备的互联设置。",
+        OpenDialog("找不到设备？", "要投到电视，请先打开电脑片库，点「在这台电脑上播放」选择电视。\n\n请确认设备在同一局域网，已打开 MiTVCast，并检查本地网络访问权限和互联设置。",
             "重新搜索", () => { GoHome(this, new RoutedEventArgs()); RefreshHome(this, new RoutedEventArgs()); });
         if (playback == null) AddOption("输入电视地址", () => OpenAddress(this, new RoutedEventArgs()));
         AddOption("本地文件投屏", () => OpenCast(this, new RoutedEventArgs()));

@@ -128,7 +128,31 @@
                     <TextBlock DockPanel.Dock="Right" Text="搜索" Foreground="#AEAFB6" VerticalAlignment="Center" Margin="10,0"/>
                     <TextBlock x:Name="Title" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                 </DockPanel>
-                <TextBlock x:Name="Count" Grid.Row="1" Foreground="#A3A3AC" FontSize="13" Margin="0,9,0,12"/>
+                <DockPanel Grid.Row="1" Margin="0,6,0,8" Height="28">
+                    <TextBlock x:Name="Count" VerticalAlignment="Center" Foreground="#A3A3AC" FontSize="13"/>
+                    <ToggleButton x:Name="ShowHidden" DockPanel.Dock="Right" Visibility="Collapsed"
+                                  Checked="HiddenChanged" Unchecked="HiddenChanged"
+                                  Foreground="#FF8491" Background="Transparent" Cursor="Hand" FontSize="13"
+                                  AutomationProperties.Name="查看或收起已隐藏的条目">
+                        <ToggleButton.Template>
+                            <ControlTemplate TargetType="ToggleButton">
+                                <Border x:Name="Surface" CornerRadius="6" Background="{TemplateBinding Background}" Padding="8,4">
+                                    <TextBlock x:Name="Label" Text="查看已隐藏"/>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsChecked" Value="True">
+                                        <Setter TargetName="Label" Property="Text" Value="返回列表"/>
+                                    </Trigger>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Surface" Property="Background" Value="#28282D"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </ToggleButton.Template>
+                    </ToggleButton>
+                    <TextBlock x:Name="HealthStatus" Foreground="#B6B6BE" FontSize="13" Margin="12,0,4,0"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Visibility="Collapsed"/>
+                </DockPanel>
                 <ListBox Grid.Row="2" x:Name="Entries" AutomationProperties.Name="播放列表" KeyDown="ListKey">
                     <ListBox.ItemTemplate><DataTemplate>
                         <Button Click="EntryClick" Background="Transparent" Padding="0,4" HorizontalContentAlignment="Stretch"
@@ -164,9 +188,13 @@
                 <TextBlock x:Name="Guide" TextWrapping="Wrap" Foreground="#BCBCC5" Margin="0,10,0,22"/>
                 <TextBlock Text="订阅名称" Margin="0,0,0,6"/>
                 <TextBox x:Name="LabelBox" Height="41" MaxLength="48" AutomationProperties.Name="订阅名称"/>
-                <TextBlock Text="订阅或播放地址" Margin="0,16,0,6"/>
+                <DockPanel Margin="0,12,0,4">
+                    <Button x:Name="ImportPlaylist" DockPanel.Dock="Right" Content="导入本地 M3U" Foreground="#FF8491"
+                            Background="Transparent" Padding="8,5" Click="ImportClick"/>
+                    <TextBlock x:Name="SourceKind" Text="订阅或播放地址" VerticalAlignment="Center"/>
+                </DockPanel>
                 <TextBox x:Name="Address" Height="41" MaxLength="4096" AutomationProperties.Name="订阅或播放地址"/>
-                <TextBlock Text="请只添加可信的 HTTP 或 HTTPS 地址，订阅仅保存在这台电脑。" Foreground="#A3A3AC" Margin="0,10,0,0"/>
+                <TextBlock x:Name="ImportHint" Foreground="#A3A3AC" Margin="0,10,0,0" TextWrapping="Wrap"/>
                 <TextBlock x:Name="Error" Foreground="#FF8591" TextWrapping="Wrap" MinHeight="25" Margin="0,8,0,4"/>
                 <DockPanel>
                     <Button x:Name="Remove" Content="移除订阅" Foreground="#FF8591" Background="Transparent" Padding="4,9" Click="RemoveClick"/>

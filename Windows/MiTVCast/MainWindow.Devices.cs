@@ -17,7 +17,7 @@ public partial class MainWindow
     internal void RenderDevices(IEnumerable<PeerDevice> found, string localName)
     {
         computers = found.Where(p => p.Online).ToArray();
-        var next = HomeDevice.Build(computers, devices, localName);
+        var next = HomeDevice.Build(computers, localName);
         // Periodic discovery usually returns identical rows. Keep the current keyboard focus and scroll position.
         bool changed = !cards.Select(d => (d.Key, d.Name, d.Caption)).SequenceEqual(next.Select(d => (d.Key, d.Name, d.Caption)));
         if (changed)
@@ -28,7 +28,7 @@ public partial class MainWindow
             if (focused != null && HomePage.IsVisible) FocusDevice(focused.Key);
         }
         RenderHomeState();
-        RefreshShelfIdentity(changed);
+        RefreshShelfIdentity();
     }
 
     private void FocusDevice(string key)
@@ -80,7 +80,9 @@ public partial class MainWindow
     {
         HomeRefresh.IsEnabled = !searching;
         HomeRefresh.ToolTip = searching ? "正在查找设备…" : "重新查找设备  Ctrl+R";
-        ResumeCast.Visibility = Show(screening != null || playback != null || movie != null);
+        // A stopped library cast can leave its preview in the classic player.
+        // Only an explicitly selected local file is a resumable draft.
+        ResumeCast.Visibility = Show(screening != null || playback != null || (movie != null && libraryMovie == null));
         ResumeCast.Content = playback != null || screening != null ? "返回播放" : "返回投屏";
         HomeSharing.Visibility = Show(Sharing.Root != null || desktopLibrary?.Root != null);
         HomeSharing.ToolTip = "管理共享视频和本机授权";
@@ -90,7 +92,7 @@ public partial class MainWindow
         bool finding = firstSearch && cards.Length == 1;
         FirstSearch.Visibility = Show(finding);
         SingleDevice.Visibility = Show(single && !finding);
-        SingleTitle.Text = off ? "已关闭局域网互联" : "未发现其他设备";
+        SingleTitle.Text = off ? "已关闭局域网互联" : "未发现其他电脑";
         SingleRetry.Content = off ? "开启互联" : searching ? "正在搜索…" : "重新搜索";
         SingleRetry.IsEnabled = off || !searching;
         RefreshLocalSettings();
@@ -127,9 +129,7 @@ public partial class MainWindow
             Channels.Open(card.Kind == HomeDeviceKind.Live);
             return;
         }
-        selectedTV = card.Kind == HomeDeviceKind.TV ? card : null;
-        if (selectedTV != null) ShowSources();
-        else Browse(card);
+        Browse(card);
     }
 
     private void OpenCast(object sender, RoutedEventArgs e)
