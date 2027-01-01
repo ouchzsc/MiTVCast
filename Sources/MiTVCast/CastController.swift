@@ -45,7 +45,7 @@ final class CastController {
     init(defaults: UserDefaults = .standard) {
         sharing = FolderShare(defaults: defaults)
         computers = ComputerControl(defaults: defaults)
-        library = DesktopLibrary(defaults: defaults, link: computers.link)
+        library = DesktopLibrary(defaults: defaults, link: computers.link, television: sharing)
         library.owner = self
         sharing.owner = self
         computers.owner = self
@@ -328,7 +328,16 @@ final class CastController {
             let candidate = VideoServer()
             let title = file.deletingPathExtension().lastPathComponent
             if compatibleAudio {
-                let stream = try AACStream(file: file, offset: offset, selection: librarySelection)
+                let subtitle: Int?
+                if client?.supportsSubtitleMKV == true {
+                    let tracks = await SubtitleTrack.inspect(file, selection: librarySelection)
+                    guard revision == token, !Task.isCancelled else { throw CancellationError() }
+                    subtitle = SubtitleTrack.preferred(in: tracks)?.id
+                } else {
+                    subtitle = nil
+                }
+                let stream = try AACStream(file: file, offset: offset, selection: librarySelection,
+                                           subtitleIndex: subtitle)
                 liveSource = stream
                 url = try await candidate.startStream(file: file, localIP: tv.localIP, tvIP: tv.ip,
                                                    source: stream, selection: librarySelection)
@@ -435,7 +444,7 @@ final class CastController {
                 guard token == revision else { return }
                 paused.toggle()
             case .seek(let second):
-                // A live TS has no byte range index. Give the TV a new URL for the requested time.
+                // A live stream has no byte range index. Give the TV a new URL for the requested time.
                 if compatibleAudio, let movie {
                     await begin(movie, on: tv, at: min(second, max(0, duration - 1)))
                     return

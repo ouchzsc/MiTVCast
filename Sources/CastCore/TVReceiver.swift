@@ -150,6 +150,7 @@ private struct ReceiverError: LocalizedError {
     private let mediaID: String?
     private var supportsResume = false
     private var supportsLibraries = false
+    public private(set) var supportsSubtitleMKV = false
     private let session: URLSession
     private var socket: URLSessionWebSocketTask?
     private var reader: Task<Void, Never>?
@@ -185,14 +186,19 @@ private struct ReceiverError: LocalizedError {
         socket = nil
         supportsResume = false
         supportsLibraries = false
+        supportsSubtitleMKV = false
         playback = nil
         failure = nil
     }
 
-    /// A live TS must start at the desired time. Only its first load asks the
+    /// A live stream must start at the desired time. Only its first load asks the
     /// TV for a saved position. An explicit seek, including zero, takes priority.
     public func liveOffset(seek: Int? = nil) async throws -> Int {
-        if let seek { return max(0, seek) }
+        if let seek {
+            // Even a first load with an explicit offset needs the receiver's formats.
+            if socket == nil { _ = try await connect() }
+            return max(0, seek)
+        }
         guard socket == nil else { return 0 }
         return try await connect(resuming: true)
     }
@@ -249,6 +255,7 @@ private struct ReceiverError: LocalizedError {
                 }
                 supportsResume = hello.resume == 1
                 supportsLibraries = hello.libraries == 1
+                supportsSubtitleMKV = hello.subtitleMkv == 1
                 guard resuming, supportsResume, let mediaID else { return 0 }
                 try await task.send(Self.encode(["op": "resume", "mediaId": mediaID]))
                 while true {
@@ -319,7 +326,7 @@ private struct ReceiverError: LocalizedError {
         let version: Int?
         let state, url, error: String?
         let elapsed, duration: Int?
-        var resume, seconds, libraries: Int?
+        var resume, seconds, libraries, subtitleMkv: Int?
         var mediaId: String?
     }
 

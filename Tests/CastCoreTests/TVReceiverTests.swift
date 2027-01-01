@@ -69,6 +69,7 @@ import Testing
         defer { client.disconnect() }
         #expect(throws: Error.self) { try client.snapshot() }
         #expect(try await client.liveOffset() == 0)
+        #expect(!client.supportsSubtitleMKV)
         let url = URL(string: "http://127.0.0.1:8080/\(UUID().uuidString)/video.ts")!
         try await client.cast(url: url, title: "影片\nA", duration: 600, live: true, offset: 50)
         try await client.pause()
@@ -99,6 +100,31 @@ import Testing
         }
         client.disconnect()
         #expect(throws: Error.self) { try client.snapshot() }
+    }
+
+    @Test(arguments: [0, 1, 2])
+    func negotiatesLiveSubtitlesBeforeFirstSeekAndResetsOnDisconnect(capability: Int) async throws {
+        let tv = try LoopbackTV(resume: true, subtitleMkv: capability)
+        defer { tv.close() }
+        let client = try await tv.connect(mediaID: String(repeating: "c", count: 64))
+        defer { client.disconnect() }
+        #expect(!client.supportsSubtitleMKV)
+        #expect(try await client.liveOffset(seek: 7) == 7)
+        #expect(client.supportsSubtitleMKV == (capability == 1))
+        #expect(tv.commands.isEmpty)
+        let ext = client.supportsSubtitleMKV ? "mkv" : "ts"
+        let url = URL(string: "http://127.0.0.1:8080/video.\(ext)")!
+        try await client.cast(url: url, title: "Test", duration: 10, live: true, offset: 7)
+        try await tv.wait { tv.commands.count == 1 }
+        let load = tv.commands[0]
+        #expect(Set(load.keys) == ["op", "url", "title", "duration", "live", "offset", "mediaId"])
+        #expect(load["url"] as? String == url.absoluteString)
+        #expect(load["offset"] as? Int == 7)
+        #expect(load["live"] as? Bool == true)
+        #expect(try await client.liveOffset(seek: 2) == 2)
+        #expect(tv.connections == 1)
+        client.disconnect()
+        #expect(!client.supportsSubtitleMKV)
     }
 
     @Test func directVideoSendsIdentityWithoutQueryingPosition() async throws {
@@ -136,7 +162,7 @@ import Testing
 
     @Test(arguments: [0, 72, 604800])
     func resumesLiveOnceBeforeLoadAndHonorsExplicitSeeks(seconds: Int) async throws {
-        let tv = try LoopbackTV(resume: true, libraries: true)
+        let tv = try LoopbackTV(resume: true, libraries: true, subtitleMkv: 1)
         defer { tv.close() }
         let id = String(repeating: "e", count: 64)
         let client = try await tv.connect(mediaID: id)
@@ -149,6 +175,7 @@ import Testing
         tv.send(#"{"op":"resume","mediaId":"\#(id)","seconds":\#(seconds)}"#)
         let position = try await query.value
         #expect(position == seconds)
+        #expect(client.supportsSubtitleMKV)
         let restart = try await client.liveOffset(seek: 0)
         let seek = try await client.liveOffset(seek: 119)
         let requestID = UUID().uuidString
@@ -202,7 +229,7 @@ import Testing
     var connections = 0
     var commands = [[String: Any]]()
 
-    init(version: Int = 1, resume: Bool = false, libraries: Bool = false) throws {
+    init(version: Int = 1, resume: Bool = false, libraries: Bool = false, subtitleMkv: Int? = nil) throws {
         let options = NWProtocolWebSocket.Options()
         options.setClientRequestHandler(.main) { _, headers in
             #expect(!headers.contains { $0.name.lowercased() == "origin" })
@@ -217,7 +244,8 @@ import Testing
                 self?.connection = connection
                 self?.connections += 1
                 connection.start(queue: .main)
-                let capability = (resume ? #","resume":1"# : "") + (libraries ? #","libraries":1"# : "")
+                var capability = (resume ? #","resume":1"# : "") + (libraries ? #","libraries":1"# : "")
+                if let subtitleMkv { capability += #","subtitleMkv":\#(subtitleMkv)"# }
                 self?.send(#"{"op":"hello","version":\#(version),"name":"测试"\#(capability)}"#)
                 self?.read()
             }

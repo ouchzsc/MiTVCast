@@ -26,6 +26,7 @@ import Testing
         #expect(!input.recommended)
         let live = try AACStream(file: source, executable: tool)
         defer { live.stop() }
+        #expect(live.format == .mpegTS)
         try #require(FileManager.default.createFile(atPath: destination.path, contents: nil))
         let output = try FileHandle(forWritingTo: destination)
         try live.stream { bytes in
@@ -52,6 +53,108 @@ import Testing
         #expect(info.split(separator: "\n").contains {
             $0.contains("Audio: aac") && $0.contains("48000 Hz") && $0.contains("stereo")
         })
+    }
+
+    @Test(arguments: [-1, 256, Int.max])
+    func rejectsSubtitleIndicesOutsideProbeBounds(index: Int) throws {
+        try Data([1]).write(to: source)
+        #expect(throws: (any Error).self) {
+            _ = try AACStream(file: self.source, executable: URL(fileURLWithPath: "/usr/bin/false"),
+                              subtitleIndex: index)
+        }
+    }
+
+    @Test(.enabled(if: AudioCompatibilityTests.ffmpeg != nil, "Set MITVCAST_FFMPEG to test subtitle streaming"))
+    func streamsOnlySelectedTextInMatroskaAndRebasesCuesOnSeek() async throws {
+        let tool = try #require(Self.ffmpeg)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let mp4 = folder.appendingPathComponent("input.mp4")
+        let other = folder.appendingPathComponent("other.srt")
+        let chosen = folder.appendingPathComponent("chosen.srt")
+        try "1\n00:00:00,200 --> 00:00:06,500\nOTHER-TRACK\n".write(to: other, atomically: true, encoding: .utf8)
+        try """
+        1
+        00:00:00,200 --> 00:00:02,500
+        简中字幕测试
+
+        2
+        00:00:04,500 --> 00:00:06,500
+        简中第二段
+
+        """.write(to: chosen, atomically: true, encoding: .utf8)
+        func run(_ arguments: [String]) throws -> String {
+            let job = Process(), pipe = Pipe()
+            job.executableURL = tool
+            job.arguments = ["-hide_banner", "-nostdin", "-nostats"] + arguments
+            job.standardOutput = pipe
+            job.standardError = pipe
+            try job.run()
+            let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            job.waitUntilExit()
+            try #require(job.terminationStatus == 0, "\(text)")
+            return text
+        }
+        _ = try run(["-f", "lavfi", "-i", "color=black:s=160x90:r=24:d=7",
+                     "-f", "lavfi", "-i", "anullsrc=cl=5.1:d=7:r=48000", "-i", other.path, "-i", chosen.path,
+                     "-map", "0:v", "-map", "1:a", "-map", "2:s", "-map", "3:s",
+                     "-c:v", "libx264", "-bf", "0", "-g", "24", "-c:a", "eac3", "-c:s", "mov_text",
+                     "-metadata", "title=OMIT-METADATA", "-metadata:s:s:1", "handler_name=OMIT-HANDLER", mp4.path])
+        func videoHash(_ path: URL) throws -> String {
+            try run(["-loglevel", "error", "-i", path.path, "-map", "0:v:0", "-c", "copy",
+                     "-f", "hash", "-hash", "SHA256", "-"])
+        }
+        let server = VideoServer()
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = 10
+        let session = URLSession(configuration: config)
+        defer { server.stop(); session.invalidateAndCancel() }
+        for offset in [0, 2, 3] {
+            let stream = try AACStream(file: mp4, offset: offset, executable: tool, subtitleIndex: 3)
+            let url = try await server.startStream(file: mp4, localIP: "127.0.0.1", tvIP: "127.0.0.1", source: stream)
+            let (data, response) = try await session.data(from: url)
+            #expect(url.lastPathComponent == "video.mkv")
+            #expect(response.mimeType == "video/x-matroska")
+            #expect(data.starts(with: [0x1a, 0x45, 0xdf, 0xa3]))
+            #expect(!stream.hasFailed)
+            let mkv = folder.appendingPathComponent("live.mkv")
+            try data.write(to: mkv)
+            let info = try run(["-i", mkv.path, "-f", "null", "-"]).components(separatedBy: "Stream mapping:")[0]
+            #expect(info.contains("Video: h264"))
+            #expect(info.contains("Audio: aac (LC), 48000 Hz, stereo"))
+            #expect(info.contains("Subtitle: subrip (srt) (default)"))
+            #expect(info.components(separatedBy: "Stream #0:").count == 4)
+            #expect(!info.contains("OMIT-"))
+            let cues = try run(["-loglevel", "error", "-i", mkv.path, "-map", "0:s:0", "-f", "srt", "-"])
+            #expect(cues.contains("简中第二段"))
+            #expect(!cues.contains("OTHER-TRACK"))
+            #expect(cues.contains("简中字幕测试") == (offset < 3))
+            if offset == 0 {
+                let original = try videoHash(mp4)
+                #expect(try videoHash(mkv) == original)
+                #expect(cues.contains("00:00:04,5"))
+            } else if offset == 2 {
+                // A seek in the first cue retains only the last half second.
+                #expect(cues.contains("00:00:00,0") && cues.contains("--> 00:00:00,5"))
+                #expect(cues.contains("00:00:02,5"))
+            } else {
+                #expect(cues.contains("00:00:01,5"))
+            }
+        }
+
+        // The same file still uses TS for a receiver that did not opt in.
+        let legacy = try AACStream(file: mp4, offset: 2, executable: tool)
+        let url = try await server.startStream(file: mp4, localIP: "127.0.0.1", tvIP: "127.0.0.1", source: legacy)
+        let (data, response) = try await session.data(from: url)
+        #expect(url.lastPathComponent == "video.ts")
+        #expect(response.mimeType == "video/mp2t")
+        #expect(data.first == 0x47)
+        try data.write(to: destination)
+        let info = try run(["-i", destination.path, "-f", "null", "-"])
+        #expect(info.contains("Input #0, mpegts"))
+        #expect(!info.contains("Subtitle:"))
     }
 
     @Test func ignoresSilentVideoAndMissingFile() async throws {

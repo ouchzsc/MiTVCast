@@ -38,6 +38,8 @@ public final class AACStream: LiveStreamSource, @unchecked Sendable {
     private let file: URL
     private let tool: URL
     private let offset: Int
+    private let subtitleIndex: Int?
+    public var format: LiveStreamFormat { subtitleIndex == nil ? .mpegTS : .matroska }
     private let identity: stat
     private let fromLibrary: Bool
     private let lock = NSLock()
@@ -46,8 +48,12 @@ public final class AACStream: LiveStreamSource, @unchecked Sendable {
     private var failed = false
     public var hasFailed: Bool { lock.withLock { failed && jobs.isEmpty && !stopped } }
 
-    public init(file: URL, offset: Int = 0, executable: URL? = AACStream.executable, selection: LibraryVideo? = nil) throws {
+    /// subtitleIndex is an absolute text stream number from the input probe. Only
+    /// pass it when the connected receiver advertised live Matroska support.
+    public init(file: URL, offset: Int = 0, executable: URL? = AACStream.executable,
+                selection: LibraryVideo? = nil, subtitleIndex: Int? = nil) throws {
         guard let executable else { throw Failure.missingTool }
+        if let subtitleIndex, !(0..<256).contains(subtitleIndex) { throw Failure.invalidSubtitle }
         var info = stat()
         fromLibrary = selection != nil
         guard file.isFileURL, fstatat(AT_FDCWD, file.path, &info, fromLibrary ? AT_SYMLINK_NOFOLLOW_ANY : 0) == 0,
@@ -56,6 +62,7 @@ public final class AACStream: LiveStreamSource, @unchecked Sendable {
         if let selection, !selection.matches(file, info) { throw LibraryError.changed }
         self.file = file
         self.offset = max(0, offset)
+        self.subtitleIndex = subtitleIndex
         self.tool = executable
         identity = info
     }
@@ -83,15 +90,30 @@ public final class AACStream: LiveStreamSource, @unchecked Sendable {
         let job = Process()
         job.executableURL = tool
         // A seekable regular file is passed as stdin. No paths, network protocols or
-        // shell expansion are available to the demuxer. Only MPEG-TS goes to stdout.
+        // shell expansion are available to the demuxer.
         var args = ["-hide_banner", "-loglevel", "error", "-nostdin",
                     "-readrate", "1", "-readrate_initial_burst", "12",
                     "-protocol_whitelist", "fd", "-f", "mov"]
         if offset > 0 { args += ["-ss", String(offset), "-noaccurate_seek"] }
-        job.arguments = args + ["-i", "fd:", "-map", "0:V:0", "-map", "0:a:0",
-                                "-c:v", "copy", "-c:a", "aac", "-profile:a", "aac_low",
-                                "-ar", "48000", "-ac", "2", "-b:a", "192k",
-                                "-muxdelay", "0", "-f", "mpegts", "pipe:1"]
+        args += ["-i", "fd:", "-map", "0:V:0", "-map", "0:a:0",
+                 "-c:v", "copy", "-c:a", "aac", "-profile:a", "aac_low",
+                 "-ar", "48000", "-ac", "2", "-b:a", "192k"]
+        if let subtitleIndex {
+            args += ["-map", "0:\(subtitleIndex)", "-c:s", "srt", "-disposition:s:0", "default",
+                     "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1",
+                     "-fflags", "+bitexact"]
+            if offset > 0 {
+                // A cue crossing the seek point arrives with a negative timestamp.
+                // Keep just its remaining duration, without delaying the video.
+                args += ["-bsf:s", #"setts=ts=max(TS\,0):duration=max(0\,DURATION+min(PTS\,0))"#]
+            }
+            // Sparse subtitle packets must not hold back audio and video for seconds.
+            args += ["-max_interleave_delta", "1000000", "-cluster_time_limit", "1000",
+                     "-live", "1", "-flush_packets", "1", "-f", "matroska"]
+        } else {
+            args += ["-muxdelay", "0", "-f", "mpegts"]
+        }
+        job.arguments = args + ["pipe:1"]
         job.standardInput = input
         job.standardOutput = pipe
         job.standardError = FileHandle.nullDevice
@@ -127,11 +149,12 @@ public final class AACStream: LiveStreamSource, @unchecked Sendable {
     }
 
     private enum Failure: LocalizedError {
-        case missingTool, invalidFile, encoding
+        case missingTool, invalidFile, invalidSubtitle, encoding
         var errorDescription: String? {
             switch self {
             case .missingTool: return "未找到 FFmpeg，请关闭音频兼容后重试。"
             case .invalidFile: return "视频已改变或无法读取，请重新选择。"
+            case .invalidSubtitle: return "无效的字幕轨道，请重新选择。"
             case .encoding: return "实时音频转换失败，请尝试原片直传。"
             }
         }

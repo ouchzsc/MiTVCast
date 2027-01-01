@@ -38,11 +38,8 @@ struct DeviceHome: View {
             VStack(spacing: 0) {
                 DeviceTitleBar(home: true, refreshing: refreshing, action: refresh, settings: settings)
                     .frame(height: 64 * scale)
-                if refreshing && devices.count == 1 {
-                    ProgressView("正在搜索设备…").controlSize(.small)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if !linkEnabled || devices.count == 1 {
-                    empty.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if (!linkEnabled || devices.count == 1), let local = devices.first(where: { $0.id == "local" }) {
+                    localOnly(local, scale: scale).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     GeometryReader { content in
                         ScrollView {
@@ -73,14 +70,11 @@ struct DeviceHome: View {
         .background(Color.base.ignoresSafeArea())
     }
 
-    private var empty: some View {
-        VStack(spacing: 13) {
-            HomeArtwork.image("mac", fallback: "macbook")
-                .resizable().scaledToFit().frame(width: 202).accessibilityHidden(true)
-            Text(linkEnabled ? "只发现了这台设备" : "已关闭局域网互联")
-                .font(.system(size: 22, weight: .semibold)).padding(.top, 14)
-            Text(linkEnabled ? "确认其他设备已连接同一网络，并打开了 MiTVCast。" : "开启后，局域网中的其他设备可以发现这台电脑。")
-                .font(.system(size: 14)).foregroundStyle(Color.soft)
+    private func localOnly(_ local: HomeDevice, scale: CGFloat) -> some View {
+        VStack(spacing: 16) {
+            deviceButton(local, scale: scale)
+            Text(linkEnabled ? (refreshing ? "正在搜索其他设备…" : "暂未发现其他设备") : "局域网互联已关闭")
+                .font(.system(size: 13)).foregroundStyle(Color.soft).padding(.top, 16)
             HStack(spacing: 11) {
                 Button("查看帮助", action: help).buttonStyle(KeyButton())
                 if linkEnabled {
@@ -89,8 +83,19 @@ struct DeviceHome: View {
                 } else {
                     Button("开启互联", action: enable)
                 }
-            }.buttonStyle(KeyButton(primary: true)).padding(.top, 17)
-        }.padding(.bottom, 42)
+            }.buttonStyle(KeyButton(compact: true))
+        }.padding(.bottom, 24)
+    }
+
+    private func deviceButton(_ device: HomeDevice, scale: CGFloat) -> some View {
+        let label = device.id == "local" ? device.name + "，本机片库" : device.name + "，" + device.subtitle
+        return Button { choose(device) } label: {
+            DeviceLabel(device: device, scale: scale, focused: focusedID == device.id)
+        }
+        .buttonStyle(.plain)
+        .focused($focusedID, equals: device.id)
+        .accessibilityLabel(Text(verbatim: label))
+        .help(Text(verbatim: device.id == "local" ? "打开本机片库" : device.name))
     }
 
     // Center each row independently so a lone device or a partial last row
@@ -100,13 +105,7 @@ struct DeviceHome: View {
             ForEach(0..<((devices.count + columns - 1) / columns), id: \.self) { row in
                 HStack(spacing: 28 * scale) {
                     ForEach(devices.dropFirst(row * columns).prefix(columns)) { device in
-                        Button { choose(device) } label: {
-                            DeviceLabel(device: device, scale: scale, focused: focusedID == device.id)
-                        }
-                        .buttonStyle(.plain)
-                        .focused($focusedID, equals: device.id)
-                        .accessibilityLabel(Text(verbatim: device.name + "，" + device.subtitle))
-                        .help(Text(verbatim: device.name))
+                        deviceButton(device, scale: scale)
                     }
                 }
             }

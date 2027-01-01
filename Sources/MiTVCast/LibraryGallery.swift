@@ -117,7 +117,7 @@ struct MovieGrid: View {
             if !content.tiles.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
-                        Text(content.selectingEpisodes ? "选集" : (content.feature == nil ? "共享视频" : "更多视频"))
+                        Text(content.selectingEpisodes ? "选集" : (content.feature == nil ? "全部视频" : "更多视频"))
                             .font(.system(size: 19, weight: .semibold))
                             .accessibilityAddTraits(.isHeader)
                         if let episodes = folder.episodes, episodes > 0 {
