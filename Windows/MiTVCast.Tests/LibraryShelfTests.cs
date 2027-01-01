@@ -136,6 +136,11 @@ internal static class LibraryShelfTests
             check(shelf.FeaturedId == "latest" && shelf.Movies.Items.Count == 3 &&
                 HasText(shelf.Feature, "新片 (2026)") && HasText(shelf.Movies, "旧片 (2019)"),
                 "the first source movie leads even when smaller than a later release file");
+            var premiere = new LibraryItem("premiere", "山海之间 第二季（2027）", true, 0, 10);
+            Show(new LibraryPage("", 0, 2, new[] { premiere, byYear[0] }));
+            check(shelf.FeaturedId == premiere.Id && HasText(shelf.HeroButton, "选集") &&
+                HasText(shelf.Feature, premiere.Name) && HasText(shelf.Movies, "新片 (2026)"),
+                "a leading dated season keeps its place ahead of a film and opens the episode list");
             var withTrailer = new[] { new LibraryItem("ad", "新片 (2026) 预告片.mp4", false, 1L << 30), byYear[0] };
             Show(new LibraryPage("", 0, withTrailer.Length, withTrailer));
             check(shelf.FeaturedId == "latest", "a trailer cannot displace the first film on the shelf");
@@ -202,6 +207,16 @@ internal static class LibraryShelfTests
                 AutomationProperties.GetName(shelf.HeroButton) == episodes[0].Name && Equals(episodeButton.ToolTip, episodes[1].Name),
                 "compact labels keep original file names, tooltips and playback IDs");
             var secondSeason = new LibraryItem("next", "山海之间 S02E01 - 归途.mp4", false, 300);
+            foreach (string label in new[] { "山海之间 第二季（2026）", "山海之间 第二季 (2026)",
+                "山海之间 最终季 Part 2（2026）", "山海之间 (2026)" })
+            {
+                Show(new LibraryPage("show", 0, 1, new[] { secondSeason }), label, true);
+                check(HasText(shelf.Feature, "第 1 集") && shelf.SectionTitle.Text == label &&
+                    AutomationProperties.GetName(shelf.HeroButton) == secondSeason.Name,
+                    "a lone episode in a dated season keeps the compact label and original file name: " + label);
+            }
+            Show(new LibraryPage("show", 0, 1, new[] { secondSeason }), "山海之间特别篇 第二季（2026）", true);
+            check(HasText(shelf.Feature, "山海之间 S02E01 - 归途"), "partial title matches cannot hide an unrelated episode name");
             Show(new LibraryPage("show", 0, 2, new[] { episodes[0], secondSeason }), "山海之间", true);
             check(HasText(shelf.Feature, "第 1 季 · 第 1 集") && HasText(shelf.Movies, "第 2 季 · 第 1 集"),
                 "season numbers distinguish matching episodes without relying on captions");

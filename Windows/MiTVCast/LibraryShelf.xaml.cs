@@ -94,7 +94,7 @@ public partial class LibraryShelf : UserControl
         // Keep the featured item stable while images arrive. Use only a real playable item
         // or an explorable collection. Do not repeat it among the cards.
         var featured = offset != 0 ? null : episodeView ? tiles.FirstOrDefault(t => !t.Folder) :
-            tiles.FirstOrDefault(t => t.FeatureCandidate) ?? tiles.FirstOrDefault(t => !t.PlainFolder);
+            tiles.FirstOrDefault(t => t.FeatureCandidate || t.DatedCollection) ?? tiles.FirstOrDefault(t => !t.PlainFolder);
         Feature.DataContext = featured;
         Feature.Visibility = Show(featured != null);
         var rest = tiles.Where(tile => tile != featured).ToArray();
@@ -180,6 +180,7 @@ public partial class LibraryShelf : UserControl
         public string Kind { get; private set; }
         // Follow the source's ordering even for a compact encode of the newest film.
         internal bool FeatureCandidate => !Folder && !LibraryEntry.IsExtraTitle(Title);
+        internal bool DatedCollection { get; }
         public string Time { get; private set; } = "";
         public ImageSource? Poster { get; private set; }
         public event PropertyChangedEventHandler? PropertyChanged;
@@ -190,6 +191,7 @@ public partial class LibraryShelf : UserControl
             Name = item.Name;
             Folder = item.Folder;
             Collection = item.Episodes != null && Folder;
+            DatedCollection = Collection && LibraryEntry.FilmYear(Name) > 0;
             if (Collection) Time = item.Episodes > 0 ? $"{item.Episodes} 集" : "合集";
             Action = !Folder ? "播放" : item.Episodes > 0 ? "选集" : "打开";
             Kind = Folder ? (item.Episodes > 0 ? "剧集" : "视频合集") : "视频";
@@ -205,6 +207,9 @@ public partial class LibraryShelf : UserControl
             @"|(?:第\s*(?<season>[0-9]{1,2})\s*季\s*)?第\s*(?<number>[0-9]{1,4})\s*集",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly char[] Separators = { ' ', '.', '-', '_', '·', '—' };
+        private static readonly Regex SeasonSuffix = new(
+            @"(?:第\s*[0-9零〇一二三四五六七八九十百两]{1,6}\s*季|最终季|最終季|S(?:eason)?[ ._-]*[0-9]{1,2})(?:[ ._-]*Part[ ._-]*[0-9]{1,2})?$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         internal static void CompactEpisodes(Tile[] tiles, string folder, bool paged)
         {
@@ -226,13 +231,19 @@ public partial class LibraryShelf : UserControl
 
             var shows = episodes.Where(e => e.Show.Length > 0).Select(e => e.Show).ToArray();
             bool common = shows.Length > 1 && shows.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1;
+            // A single episode has no neighbours to establish its series. Match the title
+            // against the folder without its optional season and premiere year suffixes.
+            string undated = LibraryEntry.WithoutTrailingYearTag(folder).TrimEnd(Separators);
+            string show = SeasonSuffix.Replace(undated, "").TrimEnd(Separators);
             var repeated = episodes.GroupBy(e => e.Number)
                 .Where(g => g.Where(e => e.Season.HasValue).Select(e => e.Season).Distinct().Count() > 1)
                 .Select(g => g.Key).ToArray();
             var labels = new List<(Tile Tile, string Label, string Caption)>();
             foreach (var e in episodes)
             {
-                if (e.Show.Length > 0 && !common && !e.Show.Equals(folder, StringComparison.OrdinalIgnoreCase)) continue;
+                if (e.Show.Length > 0 && !common && !e.Show.Equals(folder, StringComparison.OrdinalIgnoreCase) &&
+                    !e.Show.Equals(undated, StringComparison.OrdinalIgnoreCase) &&
+                    !e.Show.Equals(show, StringComparison.OrdinalIgnoreCase)) continue;
                 string season = e.Season.HasValue && (paged || repeated.Contains(e.Number)) ? $"第 {e.Season} 季 · " : "";
                 labels.Add((e.Tile, season + $"第 {e.Number} 集", e.Caption));
             }

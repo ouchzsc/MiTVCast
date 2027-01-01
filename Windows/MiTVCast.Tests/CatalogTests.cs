@@ -192,11 +192,11 @@ internal static class CatalogTests
             Put("电影 (2026) 预告片.mkv");
             var films = new VideoLibrary(root);
             var rows = films.Page("", 0, default).Items;
-            check(rows.Take(3).Select(item => item.Name).SequenceEqual(new[] {
-                    "电影 (2025) 1920x1080.mkv", "正片.mp4", "1917 (2019).mp4" }) &&
-                rows.Skip(3).Take(2).All(item => item.Folder) && rows[5].Name == "2001 太空漫游.mkv" &&
+            check(rows.Take(4).Select(item => item.Name).SequenceEqual(new[] {
+                    "影集 (2027)", "电影 (2025) 1920x1080.mkv", "正片.mp4", "1917 (2019).mp4" }) &&
+                rows[0].Episodes == 1 && rows[4].Name == "Captures" && rows[5].Name == "2001 太空漫游.mkv" &&
                 rows[6].Name == "电影 (2026) 预告片.mkv",
-                "file year wins over the single movie folder, dated features precede groups, unknown years and trailers");
+                "file year wins over the single movie folder, dated seasons and films precede recordings, unknown years and trailers");
             var recordings = films.Page(rows.Single(item => item.Name == "Captures").Id, 0, default);
             check(recordings.Items[0].Name == "A (2019).mp4", "screen recordings keep their original natural order");
         }
