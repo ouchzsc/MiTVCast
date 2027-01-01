@@ -32,7 +32,7 @@ final class FolderShare {
     func choose(for tv: Renderer) {
         let picker = NSOpenPanel()
         picker.prompt = "共享此目录"
-        picker.message = "允许电视 \(tv.ip) 浏览此目录及子目录、播放视频并读取 .torrent 文件。缩略图取自同名 JPG、PNG 封面或视频画面。种子可能含私有 Tracker 令牌，请只与可信电视共享。下次打开应用自动恢复，可随时停止。"
+        picker.message = "允许电视 \(tv.ip) 浏览此目录及子目录、播放视频。封面取自同名 JPG、PNG 或视频画面。请只与可信电视共享。下次打开应用自动恢复，可随时停止。"
         picker.canChooseFiles = false
         picker.canChooseDirectories = true
         picker.allowsMultipleSelection = false
@@ -134,17 +134,15 @@ final class FolderShare {
                         onConnected: { [weak self] id in
                             guard let self, !Task.isCancelled, !self.paused, self.current === library else { throw CancellationError() }
                             try self.accept(id: id, tv: tv)
-                        }, browse: { [weak self] id, offset, includeTorrents in
-                            let page = try await library.page(id: id, offset: offset, includeTorrents: includeTorrents)
+                        }, browse: { [weak self] id, offset, _ in
+                            let page = try await library.page(id: id, offset: offset)
                             try Task.checkCancellation()
                             self?.online = true
                             self?.status = "电视已连接"
                             return page
-                        }, torrent: { id in
-                            try await library.torrent(id: id)
-                        }, thumbnail: { [weak self] id in
+                        }, thumbnail: { [weak self] id, profile in
                             guard self?.owner?.active == false else { return nil }
-                            return await library.thumbnail(id: id)
+                            return await library.thumbnail(id: id, profile: profile)
                         }, select: { [weak self] id, requestID in
                             let video = try await library.video(id: id)
                             try Task.checkCancellation()

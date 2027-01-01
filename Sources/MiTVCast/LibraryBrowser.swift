@@ -24,6 +24,7 @@ struct LibraryPath: Equatable {
         let id: String
         let name: String
         var offset = 0
+        var episodes: Int?
     }
 
     private(set) var parents: [Folder] = []
@@ -33,7 +34,7 @@ struct LibraryPath: Equatable {
     mutating func enter(_ item: CastCore.LibraryItem) {
         guard item.folder, !item.id.isEmpty else { return }
         parents.append(current)
-        current = Folder(id: item.id, name: item.name)
+        current = Folder(id: item.id, name: item.name, episodes: item.episodes)
     }
 
     mutating func up() {
@@ -51,7 +52,28 @@ struct MoviePreview {
     let duration: Int
 }
 
+extension LibraryPage {
+    // Legacy sources may still include torrents. Keep the server's original
+    // offsets so filtering never makes a later page unreachable.
+    var visibleItems: [CastCore.LibraryItem] {
+        items.filter { $0.folder || !$0.name.lowercased().hasSuffix(".torrent") }
+    }
+}
+
 extension CastCore.LibraryItem {
+    var offersPreview: Bool { !folder || episodes != nil }
+
+    var browseAction: String {
+        if !folder { return "播放" }
+        return (episodes ?? 0) > 0 ? "选集" : "打开"
+    }
+
+    @MainActor func badge(duration: Int) -> String? {
+        if !folder { return duration > 0 ? CastController.clock(duration) : nil }
+        guard let episodes else { return nil }
+        return episodes > 0 ? "\(episodes) 集" : "合集"
+    }
+
     var displayTitle: String {
         let title = (name as NSString).deletingPathExtension
         return folder || title.isEmpty ? name : title
@@ -109,96 +131,12 @@ final class LibraryBrowser {
                 return
             }
         }
-        for item in page?.items ?? [] where !item.folder && previews[item.id] == nil {
+        for item in page?.visibleItems ?? [] where item.offersPreview && previews[item.id] == nil {
             guard generation == request, path == query.path, !Task.isCancelled else { return }
             guard let result = try? await preview(item.id) else { continue }
             guard generation == request, path == query.path, !Task.isCancelled else { return }
             previews[item.id] = MoviePreview(image: result.image.flatMap(NSImage.init(data:)),
-                                            duration: max(0, result.duration))
+                                            duration: item.folder ? 0 : max(0, result.duration))
         }
-    }
-}
-
-struct MovieGrid: View {
-    let page: LibraryPage
-    let previews: [String: MoviePreview]
-    let choose: (CastCore.LibraryItem) -> Void
-    let go: (Int) -> Void
-
-    var body: some View {
-        VStack(spacing: 20) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top),
-                                     count: 3), spacing: 22) {
-                ForEach(page.items, id: \.id) { item in
-                    MovieTile(item: item, preview: previews[item.id]) { choose(item) }
-                }
-            }
-            if page.total > VideoLibrary.pageSize {
-                let size = VideoLibrary.pageSize
-                HStack(spacing: 18) {
-                    Button("上一页") { go(page.offset - size) }.disabled(page.offset == 0)
-                    Text("\(page.offset / size + 1) / \((page.total - 1) / size + 1)")
-                        .monospacedDigit().foregroundStyle(Color.soft)
-                    Button("下一页") { go(page.offset + size) }
-                        .disabled(page.total - page.offset <= size)
-                }.buttonStyle(KeyButton(compact: true))
-            }
-        }.padding(.bottom, 28)
-    }
-}
-
-private struct MovieTile: View {
-    let item: CastCore.LibraryItem
-    let preview: MoviePreview?
-    let choose: () -> Void
-    @FocusState private var focused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hover = false
-    private var active: Bool { focused || hover }
-
-    var body: some View {
-        Button(action: choose) {
-            VStack(alignment: .leading, spacing: 12) {
-                Color(white: 0.145)
-                    .aspectRatio(16.0 / 9, contentMode: .fit)
-                    .overlay {
-                        if let image = preview?.image {
-                            GeometryReader { frame in
-                                Image(nsImage: image).resizable().scaledToFill()
-                                    .frame(width: frame.size.width, height: frame.size.height)
-                                    .scaleEffect(active && !reduceMotion ? 1.035 : 1)
-                            }
-                        } else {
-                            Image(systemName: item.folder ? "folder.fill" : "film")
-                                .font(.system(size: 42)).foregroundStyle(Color.soft)
-                        }
-                    }
-                    .overlay {
-                        if active {
-                            Color.black.opacity(0.18)
-                            Image(systemName: item.folder ? "chevron.right.circle" : "play.circle.fill")
-                                .font(.system(size: 39)).shadow(radius: 4)
-                        }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if let duration = preview?.duration, duration > 0 {
-                            Text(CastController.clock(duration)).monospacedDigit()
-                                .font(.system(size: 12, weight: .medium))
-                                .padding(.horizontal, 6).padding(.vertical, 3)
-                                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 5))
-                                .padding(9)
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(active ? 1 : 0), lineWidth: 2))
-                Text(verbatim: item.displayTitle).font(.system(size: 15, weight: .medium))
-                    .lineLimit(2).truncationMode(.middle).padding(.horizontal, 2)
-            }.contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }.focused($focused)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: active)
-        .help(Text(verbatim: item.name))
-        .accessibilityLabel(Text(verbatim: (item.folder ? "打开文件夹 " : "播放 ") + item.displayTitle))
     }
 }

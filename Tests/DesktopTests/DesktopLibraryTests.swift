@@ -111,20 +111,32 @@ import UniformTypeIdentifiers
             job.waitUntilExit()
             try #require(job.terminationStatus == 0)
         } else { try bytes.write(to: movie) }
-        let context = try #require(CGContext(data: nil, width: 160, height: 90, bitsPerComponent: 8, bytesPerRow: 0,
+        let context = try #require(CGContext(data: nil, width: 960, height: 540, bitsPerComponent: 8, bytesPerRow: 0,
                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: 160, height: 90))
+        context.fill(CGRect(x: 0, y: 0, width: 960, height: 540))
         let cover = folder.appending(path: "第33集.png")
         let dest = try #require(CGImageDestinationCreateWithURL(cover as CFURL, UTType.png.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(dest, try #require(context.makeImage()), nil)
         try #require(CGImageDestinationFinalize(dest))
+        try FileManager.default.copyItem(at: cover, to: folder.appending(path: "第1集.png"))
 
         try pair.source.share(pair.media)
         let root = try await pair.viewer.page(peer, folder: "", offset: 0)
         #expect(root.items.map(\.name) == ["旅行"])
         let directory = try #require(root.items.first)
-        #expect(directory.folder)
+        #expect(directory.folder && directory.episodes == 33)
+        let series = try await pair.viewer.preview(peer, id: directory.id)
+        #expect(series.duration == 0)
+        func checkCover(_ data: Data?) throws {
+            let bytes = try #require(data)
+            #expect(bytes.starts(with: [0xff, 0xd8, 0xff]) && bytes.count <= 64 * 1024)
+            let source = try #require(CGImageSourceCreateWithData(bytes as CFData, nil))
+            let pixels = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            #expect(pixels.width == 768 && pixels.height == 432)
+        }
+        try checkCover(series.image)
+        await #expect(throws: PeerFailure.self) { try await pair.viewer.playURL(peer, id: directory.id) }
         let first = try await pair.viewer.page(peer, folder: directory.id, offset: 0)
         #expect(first.total == 33 && first.items.count == 32)
         let last = try await pair.viewer.page(peer, folder: directory.id, offset: 32)
@@ -132,8 +144,7 @@ import UniformTypeIdentifiers
         let item = try #require(last.items.first)
         let art = try await pair.viewer.preview(peer, id: item.id)
         #expect(art.duration == (ffmpeg == nil ? 0 : 2))
-        let image = try #require(art.image)
-        #expect(image.starts(with: [0xff, 0xd8, 0xff]))
+        try checkCover(art.image)
         await #expect(throws: PeerFailure.self) { try await pair.viewer.playURL(peer, id: directory.id) }
         await #expect(throws: PeerFailure.self) { try await pair.viewer.page(peer, folder: item.id, offset: 0) }
     }

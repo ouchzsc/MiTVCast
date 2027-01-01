@@ -155,12 +155,14 @@ import Testing
         try await tv.wait { selected }
     }
 
-    @Test func thumbnailsAreOptInScopedToTheCurrentPageAndBounded() async throws {
+    @Test(arguments: [false, true])
+    func thumbnailsAreOptInScopedToTheCurrentPageAndBounded(episodes: Bool) async throws {
         let suite = "MiTVCast.Test.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let tv = try LibraryTV()
-        let hello = #"{"op":"hello","version":1,"receiverID":"\#(tv.id)","library":1,"libraries":1,"torrent":1,"thumbnail":1}"#
+        let feature = episodes ? #","episodes":1"# : ""
+        let hello = #"{"op":"hello","version":1,"receiverID":"\#(tv.id)","library":1,"libraries":1,"torrent":1,"thumbnail":1\#(feature)}"#
         let renderer = try await tv.start(greeting: hello)
         let client = LibraryClient(defaults: defaults, deviceName: "Mac")
         let video = UUID().uuidString, torrent = UUID().uuidString, dir = UUID().uuidString
@@ -172,11 +174,12 @@ import Testing
                     let items = id.isEmpty ? [
                         LibraryItem(id: video, name: "v.mov", folder: false, size: 12345),
                         LibraryItem(id: torrent, name: "v.torrent", folder: false, size: 123),
-                        LibraryItem(id: dir, name: "folder", folder: true, size: 0)] : []
+                        LibraryItem(id: dir, name: "folder", folder: true, size: 0, episodes: 10)] : []
                     return LibraryPage(id: id, offset: 0, total: items.count, items: items)
-                }, thumbnail: { id in
+                }, thumbnail: { id, profile in
+                    #expect(profile == (episodes ? .television : .legacyTV))
                     reads.append(id)
-                    return id == video ? bytes : bytes + Data([0])
+                    return id != torrent ? bytes : bytes + Data([0])
                 }, select: { _, _ in Issue.record() })
         }
         defer { task.cancel(); tv.close() }
@@ -194,13 +197,17 @@ import Testing
         tv.send(#"{"op":"browse","id":"","offset":0,"requestId":"\#(UUID().uuidString)"}"#)
         try await tv.wait { tv.messages.count == 3 }
         #expect(reads.isEmpty)
-        try await ask(dir)
+        let page = try #require(tv.messages.last?["items"] as? [[String: Any]])
+        #expect(page.count == 3 && page.first?["episodes"] == nil)
+        #expect((page.last?["episodes"] as? Int) == (episodes ? 10 : nil))
+        try await ask(dir, expecting: episodes ? bytes : nil)
         try await ask(video, expecting: bytes)
         try await ask(torrent)
         tv.send(#"{"op":"browse","id":"\#(dir)","offset":0,"requestId":"\#(UUID().uuidString)"}"#)
         try await tv.wait { tv.messages.count == 7 }
         try await ask(video)
-        #expect(reads == [video, torrent])
+        try await ask(dir)
+        #expect(reads == (episodes ? [dir, video, torrent] : [video, torrent]))
     }
 
     @Test(arguments: ["select", "browse"])

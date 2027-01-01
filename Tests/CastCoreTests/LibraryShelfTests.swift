@@ -1,0 +1,105 @@
+import Foundation
+import Testing
+@testable import CastCore
+
+struct LibraryShelfTests {
+    private let files = FileManager.default
+
+    private func shelf(_ names: [String]) throws -> URL {
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        for name in names {
+            let url = root.appendingPathComponent(name)
+            try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1, 2, 3]).write(to: url)
+        }
+        return root
+    }
+
+    @Test func aMovieKeepsItsFileIdentityFromBrowsingThroughPlayback() async throws {
+        let root = try shelf(["电影/1917.mkv", "电影/1917.srt", "电影/1917.jpg", "电影/.隐藏.mp4", "电影/seed.torrent"])
+        defer { try? files.removeItem(at: root) }
+        let library = try VideoLibrary(root: root)
+        let page = try await library.page(id: "", offset: 0)
+        let movie = try #require(page.items.first)
+        #expect(page.total == 1 && !movie.folder && movie.name == "1917.mkv")
+        #expect(movie.episodes == nil && movie.size == 3)
+        let video = try await library.video(id: movie.id)
+        let url = library.root.appendingPathComponent("电影/1917.mkv")
+        #expect(video.url == url)
+        #expect(try VideoServer.mediaID(for: url, selection: video) == VideoServer.mediaID(for: url))
+
+        // A legacy client that requests torrent files still has a route to the mixed folder.
+        let legacy = try await library.page(id: "", offset: 0, includeTorrents: true)
+        let group = try #require(legacy.items.first)
+        #expect(group.folder && group.episodes == 0)
+        let contents = try await library.page(id: group.id, offset: 0, includeTorrents: true)
+        #expect(contents.items.contains(movie))
+        #expect(contents.total == 2)
+        #expect(try await library.page(id: "", offset: 0) == page)
+    }
+
+    @Test func expandMovieGroupsBeforeSortingAndPaging() async throws {
+        var names = (1...30).map { "film\($0).mp4" }
+        names += ["a/film31 (2024).mkv", "a/film32.mp4", "a/film33.mp4",
+                  "b/film34.mkv", "b/film35 - 花絮.mp4"]
+        let root = try shelf(names)
+        defer { try? files.removeItem(at: root) }
+        let library = try VideoLibrary(root: root)
+        let first = try await library.page(id: "", offset: 0)
+        let last = try await library.page(id: "", offset: 32)
+        #expect(first.total == 35 && first.items.count == 32 && last.total == 35)
+        #expect(last.items.map(\.name) == ["film33.mp4", "film34.mkv", "film35 - 花絮.mp4"])
+        #expect(try await library.page(id: "", offset: 0) == first)
+    }
+
+    @Test func seasonCollectionsAndRecordingsRetainTheirOwnNavigation() async throws {
+        let root = try shelf(["剧集/第一季/01.mp4", "剧集/第一季/02.mp4", "剧集/Season 2/剧集.S02E01.mp4",
+                              "剧集/Season 2/花絮.mp4", "特辑/第1集.mkv", "合集/甲.mov", "合集/乙.mov",
+                              "混合/单片.mp4", "混合/子目录/视频.mp4", "录屏/游戏.mp4",
+                              "录像/2027-01-01 23-45-00.mp4", "测试/Screen Recording 1.mov",
+                              "体育/EP01.mkv", "新剧/E01.mp4", "不相关/笔记.txt"])
+        defer { try? files.removeItem(at: root) }
+        let library = try VideoLibrary(root: root)
+        let top = try await library.page(id: "", offset: 0)
+        #expect(top.items.allSatisfy { $0.folder && $0.size == 0 })
+        let byName = Dictionary(uniqueKeysWithValues: top.items.map { ($0.name, $0) })
+        #expect(byName["剧集"]?.episodes == 3)
+        for name in ["特辑", "体育", "新剧"] {
+            #expect(byName[name]?.episodes == 1)
+        }
+        for name in ["合集", "混合", "录屏", "录像", "测试"] {
+            #expect(byName[name]?.episodes == 0)
+        }
+        let plain = try #require(byName["不相关"])
+        #expect(plain.episodes == nil)
+        #expect(await !library.isPreviewFolder(id: plain.id))
+        let series = try #require(byName["剧集"])
+        #expect(await library.isPreviewFolder(id: series.id))
+        await #expect(throws: LibraryError.self) { try await library.video(id: series.id) }
+        await #expect(throws: LibraryError.self) { try await library.torrent(id: series.id) }
+        let seasons = try await library.page(id: series.id, offset: 0)
+        #expect(seasons.items.map { $0.episodes ?? 0 }.sorted() == [1, 2])
+        #expect(await !library.isPreviewFolder(id: series.id))
+    }
+
+    @Test func aSwappedDirectoryInvalidatesTheSameMovieEvenIfHardLinked() async throws {
+        let root = try shelf(["单片/相同文件.mp4"])
+        defer { try? files.removeItem(at: root) }
+        let library = try VideoLibrary(root: root)
+        let page = try await library.page(id: "", offset: 0)
+        let movie = try #require(page.items.first)
+        let video = try await library.video(id: movie.id)
+        let moved = root.appendingPathComponent(".moved")
+        let original = root.appendingPathComponent("单片")
+        try files.moveItem(at: original, to: moved)
+        try files.createDirectory(at: original, withIntermediateDirectories: false)
+        try files.linkItem(at: moved.appendingPathComponent("相同文件.mp4"), to: video.url)
+        await #expect(throws: LibraryError.self) { try await library.video(id: movie.id) }
+        #expect(throws: LibraryError.self) { try VideoServer.mediaID(for: video.url, selection: video) }
+        let next = try await library.page(id: "", offset: 0)
+        #expect(next.items.first?.id != movie.id)
+        try files.removeItem(at: original)
+        try files.createSymbolicLink(at: original, withDestinationURL: moved)
+        #expect(try await library.page(id: "", offset: 0).items.isEmpty)
+    }
+}

@@ -260,6 +260,9 @@ final class DesktopLibrary {
                   issued.insert(uuid).inserted, !item.name.isEmpty, item.name.utf8.count <= 1024,
                   !item.name.contains("/"), item.name.rangeOfCharacter(from: .controlCharacters) == nil,
                   item.folder ? item.size == 0 : item.size > 0 else { throw LibraryError.invalid }
+            if let count = item.episodes {
+                guard item.folder, (0...Int(Int32.max)).contains(count) else { throw LibraryError.invalid }
+            }
         }
         return result
     }
@@ -277,8 +280,12 @@ final class DesktopLibrary {
     }
 
     private func inspect(_ library: VideoLibrary, id: String) async throws -> Art {
+        if await library.isPreviewFolder(id: id) {
+            let image = await library.thumbnail(id: id, executable: executable, profile: .desktop)
+            return Art(image: image, duration: 0)
+        }
         let selection = try await library.video(id: id)
-        async let cover = library.thumbnail(id: id, executable: executable)
+        async let cover = library.thumbnail(id: id, executable: executable, profile: .desktop)
         var time = 0.0
         if ["mp4", "mov", "m4v", "3gp"].contains(selection.url.pathExtension.lowercased()) {
             let asset = AVURLAsset(url: selection.url)

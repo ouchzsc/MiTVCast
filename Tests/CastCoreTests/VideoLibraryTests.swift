@@ -136,6 +136,8 @@ struct VideoLibraryTests {
         let movie = dir.appendingPathComponent("sample.mp4")
         try files.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data([1]).write(to: movie)
+        // Keep the directory navigable so this test exercises traversing its ID.
+        try Data([1]).write(to: dir.appendingPathComponent("second.mp4"))
         let library = try VideoLibrary(root: root)
         let page = try await library.page(id: "", offset: 0)
         let subID = try #require(page.items.first?.id)

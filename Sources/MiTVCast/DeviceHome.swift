@@ -38,7 +38,10 @@ struct DeviceHome: View {
             VStack(spacing: 0) {
                 DeviceTitleBar(home: true, refreshing: refreshing, action: refresh, settings: settings)
                     .frame(height: 64 * scale)
-                if !linkEnabled || devices.count == 1 {
+                if refreshing && devices.count == 1 {
+                    ProgressView("正在搜索设备…").controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if !linkEnabled || devices.count == 1 {
                     empty.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     GeometryReader { content in

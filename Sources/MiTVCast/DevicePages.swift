@@ -21,7 +21,6 @@ struct CastView: View {
     @State private var advanced: Advanced?
     @State private var addAddress = false
     @State private var problem: String?
-    @State private var shortWindow = false
 
     private var link: PeerControl { model.computers.link }
     private var peers: [PeerComputer] { link.enabled ? link.computers : [] }
@@ -49,7 +48,6 @@ struct CastView: View {
             popup
         }
         .frame(minWidth: 750, minHeight: 494)
-        .onGeometryChange(for: Bool.self) { $0.size.height < 535 } action: { shortWindow = $0 }
         .background(Color.base.ignoresSafeArea())
         .foregroundStyle(.white)
         .tint(Color.sea)
@@ -126,27 +124,16 @@ struct CastView: View {
             DeviceHome(devices: devices, refreshing: model.searching, choose: choose,
                        refresh: search, settings: settings, help: { dialog = .help },
                        linkEnabled: link.enabled, enable: { setLink(true) })
+        } else if route == .library, let current {
+            libraryPage(current)
         } else {
             VStack(spacing: 0) {
                 DeviceTitleBar(home: false, refreshing: false, action: { dialog = .help }, settings: settings)
                     .frame(height: 64)
                 HStack(spacing: 12) {
-                    Button(action: back) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "chevron.left")
-                            Text(verbatim: backTitle).lineLimit(1).truncationMode(.middle)
-                        }.padding(.vertical, 5).contentShape(Rectangle())
-                    }
-                    .keyboardShortcut(.cancelAction)
+                    backButton
                     Spacer()
-                    if route == .library {
-                        Button { browser.path.refresh = UUID() } label: {
-                            InlineIcon(symbol: "arrow.clockwise")
-                        }.accessibilityLabel("刷新目录").help("刷新目录")
-                    }
                 }
-                .buttonStyle(.plain).foregroundStyle(.white.opacity(0.82))
-                .font(.system(size: 14, weight: .medium))
                 .frame(height: 32).padding(.horizontal, 52).padding(.top, 11)
                 if route == .desktop, let peer = current?.peer {
                     RemoteConnectPage(model: model.computers, device: peer) {
@@ -176,11 +163,7 @@ struct CastView: View {
                              shared: model.library.root != nil, choose: { browse($0, via: tv) },
                              manual: { manual(tv) })
             } else { offline }
-        case .library:
-            if let current {
-                libraryPage(current)
-            } else { offline }
-        case .desktop: offline
+        case .library, .desktop: offline
         case .home, .manual: EmptyView()
         }
     }
@@ -192,64 +175,109 @@ struct CastView: View {
         }.frame(maxWidth: .infinity).padding(.top, 105)
     }
 
+    private var backButton: some View {
+        Button(action: back) {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.left")
+                Text(verbatim: backTitle).lineLimit(1).truncationMode(.middle)
+            }.padding(.vertical, 5).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundStyle(.white.opacity(0.82))
+        .font(.system(size: 14, weight: .medium))
+        .keyboardShortcut(.cancelAction)
+        .help(Text(verbatim: backTitle))
+    }
+
+    private func libraryHeader(_ source: LibrarySource) -> some View {
+        VStack(spacing: 0) {
+            DeviceTitleBar(home: false, refreshing: false, action: { dialog = .help }, settings: settings)
+                .frame(height: 49)
+                .overlay(alignment: .leading) {
+                    backButton.frame(maxWidth: 198, alignment: .leading).padding(.leading, 84)
+                }
+            HStack(spacing: 13) {
+                HStack(spacing: 8) {
+                    Image(systemName: source.device.kind.symbol).foregroundStyle(Color.soft)
+                    Text(verbatim: source.device.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .help(Text(verbatim: source.device.name))
+                    if !browser.path.parents.isEmpty {
+                        Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Color.soft)
+                        Text(verbatim: browser.path.current.name)
+                            .font(.system(size: 16, weight: .semibold))
+                            .help(Text(verbatim: browser.path.current.name))
+                    }
+                }
+                .lineLimit(1).truncationMode(.middle)
+                .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                Button { browser.path.refresh = UUID() } label: {
+                    InlineIcon(symbol: "arrow.clockwise")
+                }.accessibilityLabel("刷新目录").help("刷新目录")
+                Spacer(minLength: 0)
+                if source.peer?.platform == "Windows" {
+                    Button { route = .desktop } label: {
+                        Label("远程桌面", systemImage: "display")
+                            .fixedSize().padding(.vertical, 7).contentShape(Rectangle())
+                    }
+                    Divider().frame(height: 15)
+                }
+                Button { dialog = .output } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: output == nil ? "laptopcomputer" : "tv")
+                        Text(verbatim: output.map { "在\($0.name)上播放" } ?? "在这台 Mac 上播放")
+                            .lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "chevron.down").font(.system(size: 11))
+                    }.padding(.vertical, 7).contentShape(Rectangle())
+                }
+                .frame(maxWidth: 240, alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
+                .help(Text(verbatim: "播放位置 · " + (output?.name ?? "这台 Mac")))
+                .layoutPriority(1)
+                Button { dialog = .details(source) } label: {
+                    InlineIcon(symbol: "ellipsis", color: .white)
+                }.accessibilityLabel("设备详情与权限").help("设备详情与权限")
+            }
+            .buttonStyle(.plain).font(.system(size: 13, weight: .medium))
+            .padding(.horizontal, 36).frame(height: 43).padding(.bottom, 4)
+        }
+    }
+
     private func libraryPage(_ source: LibrarySource) -> some View {
         let query = LibraryBrowser.Query(source: source, path: browser.path,
                                          localRoot: source.peer == nil ? model.library.root : nil)
         let allowed = source.peer?.canControl ?? (model.library.root != nil)
         let visible = browser.loaded == query && allowed
         return VStack(alignment: .leading, spacing: 0) {
-            DeviceIdentity(device: source.device, status: source.peer == nil ? "本机" : "在线", compact: shortWindow) {
-                if source.peer?.platform == "Windows" {
-                    Button { route = .desktop } label: {
-                        Label("远程桌面", systemImage: "display").font(.system(size: 14, weight: .semibold))
-                            .padding(.horizontal, 17).frame(height: 39)
-                            .background(Color.actionRed, in: RoundedRectangle(cornerRadius: 5))
-                    }.buttonStyle(.plain)
+            libraryHeader(source)
+            GeometryReader { area in
+                ScrollView {
+                    Group {
+                        if !allowed {
+                            if source.peer == nil {
+                                inactive("这台电脑还没有向其他电脑共享视频。", button: "管理共享", action: settings)
+                            } else {
+                                inactive("对方尚未允许这台 Mac 浏览视频，请在片源电脑的设备详情中允许控制播放。",
+                                         button: "重新搜索", action: search)
+                            }
+                        } else if visible, let error = browser.problem {
+                            inactive(error, button: browser.path.parents.isEmpty ? "重新加载" : "返回共享目录") {
+                                browser.reset()
+                            }
+                        } else if visible, let page = browser.page {
+                            if page.visibleItems.isEmpty && page.total <= VideoLibrary.pageSize {
+                                inactive("这个文件夹里还没有视频。", button: "刷新目录") { browser.path.refresh = UUID() }
+                            } else {
+                                MovieGrid(page: page, folder: query.path.current, viewport: area.size,
+                                          previews: browser.previews, choose: { select($0, from: source) },
+                                          go: { browser.path.go(to: $0) })
+                            }
+                        } else {
+                            ProgressView("正在读取目录…").controlSize(.small).padding(.top, 45)
+                        }
+                    }.frame(maxWidth: .infinity)
                 }
-                Button { dialog = .details(source) } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 17, weight: .bold))
-                        .frame(width: 39, height: 39).background(.white.opacity(0.125), in: Circle())
-                }.buttonStyle(.plain).accessibilityLabel("设备详情与权限").help("设备详情与权限")
-            }
-            HStack(spacing: 12) {
-                Text(verbatim: browser.path.current.name)
-                    .font(.system(size: 20, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                    .accessibilityAddTraits(.isHeader)
-                if visible, let page = browser.page {
-                    Text(page.items.contains(where: \.folder) || page.total > page.items.count
-                         ? "\(page.total) 项" : "\(page.total) 个视频")
-                        .font(.system(size: 13)).foregroundStyle(Color.soft)
-                }
-                Spacer()
-                Button { dialog = .output } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: output == nil ? "display" : "tv")
-                        Text(verbatim: output.map { "在\($0.name)上播放" } ?? "在这台 Mac 上播放")
-                            .lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "chevron.down").font(.system(size: 12))
-                    }.padding(.vertical, 8).contentShape(Rectangle())
-                }.buttonStyle(.plain).font(.system(size: 14)).foregroundStyle(.white.opacity(0.9))
-            }.frame(height: shortWindow ? 50 : 69)
-            if !allowed {
-                if source.peer == nil {
-                    inactive("这台电脑还没有向其他电脑共享视频。", button: "管理共享", action: settings)
-                } else {
-                    inactive("对方尚未允许这台 Mac 浏览视频，请在片源电脑的设备详情中允许控制播放。",
-                             button: "重新搜索", action: search)
-                }
-            } else if visible, let error = browser.problem {
-                inactive(error, button: browser.path.parents.isEmpty ? "重新加载" : "返回共享目录") {
-                    browser.reset()
-                }
-            } else if visible, let page = browser.page {
-                if page.items.isEmpty {
-                    inactive("这个文件夹里还没有视频。", button: "刷新目录") { browser.path.refresh = UUID() }
-                } else {
-                    MovieGrid(page: page, previews: browser.previews,
-                              choose: { select($0, from: source) }, go: { browser.path.go(to: $0) })
-                }
-            } else {
-                ProgressView("正在读取目录…").controlSize(.small).frame(maxWidth: .infinity).padding(.top, 45)
+                .scrollBounceBehavior(.basedOnSize)
+                .id(browser.path.current)
             }
         }
         .task(id: query) {
@@ -265,7 +293,7 @@ struct CastView: View {
         VStack(spacing: 16) {
             Text(verbatim: text).font(.system(size: 15)).foregroundStyle(Color.soft).multilineTextAlignment(.center)
             Button(button, action: action).buttonStyle(KeyButton(compact: true))
-        }.padding(.vertical, 28).frame(maxWidth: .infinity)
+        }.padding(.vertical, 28).padding(.horizontal, 36).frame(maxWidth: .infinity)
     }
 
     @ViewBuilder private var popup: some View {
