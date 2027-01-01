@@ -40,7 +40,7 @@ struct HomeDeviceTests {
         #expect(local.destination(peers: [], televisions: []) == .local)
     }
 
-    @Test func groupsReceiverAndDLNAUnderOneTelevisionBetweenPeerAndLocalMac() throws {
+    @MainActor @Test func groupedTelevisionIsAvailableForOutputButHiddenFromHome() throws {
         let pc = peer("one", address: "192.168.1.11")
         let dlna = try renderer("192.168.1.20")
         let receiver = try renderer(dlna.ip, receiver: true)
@@ -52,6 +52,24 @@ struct HomeDeviceTests {
         #expect(devices[0].subtitle == "Windows")
         #expect(devices[1].subtitle == "Android TV")
         #expect(devices[1].destination(peers: [pc], televisions: TVs) == .television(receiver))
+
+        let cards = DeviceHome.cards(devices)
+        try #require(cards.map(\.kind) == [.windows, .mac, .live, .vod])
+        #expect(cards[0].destination(peers: [pc], televisions: TVs) == .peer(pc.id))
+        #expect(cards[1].destination(peers: [pc], televisions: TVs) == .local)
+    }
+
+    @MainActor @Test func discoveringAndLosingTelevisionsLeavesStandaloneHomeUnchanged() throws {
+        let local = HomeDevice.list(localName: "Mac", peers: [], televisions: [])
+        let first = try renderer("192.168.1.20")
+        let second = try renderer("192.168.1.21", receiver: true)
+        let cards = DeviceHome.cards(local)
+        #expect(cards.map(\.kind) == [.mac, .live, .vod])
+        for renderers in [[first], [first, second], [second], []] {
+            let devices = HomeDevice.list(localName: "Mac", peers: [], televisions: Television.group(renderers))
+            #expect(DeviceHome.cards(devices) == cards)
+            #expect(devices.filter { $0.kind == .tv }.count == renderers.count)
+        }
     }
 
     @Test func sameNamePeersKeepTheirOwnIdentityWhenReorderedOrOffline() throws {

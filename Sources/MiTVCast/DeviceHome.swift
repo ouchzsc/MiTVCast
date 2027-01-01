@@ -35,10 +35,10 @@ struct DeviceHome: View {
     @State private var leadingID: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    // This row alone includes online destinations. Pickers for LAN sources,
-    // TV outputs and sharing still operate on the actual device list.
+    // TVs are playback targets. Keep them in the LAN list for the output
+    // picker, and show only computers and online sources on the home row.
     static func cards(_ devices: [HomeDevice]) -> [HomeDevice] {
-        devices + [
+        devices.filter { $0.kind != .tv } + [
             HomeDevice(id: "online:live", name: "电视直播", subtitle: "频道与分组", kind: .live),
             HomeDevice(id: "online:vod", name: "在线影视", subtitle: "电影与剧集", kind: .vod)
         ]

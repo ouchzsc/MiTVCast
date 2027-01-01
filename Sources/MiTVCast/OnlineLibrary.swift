@@ -1,5 +1,6 @@
 import CastCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct OnlineLibrary: View {
     let kind: OnlineKind
@@ -27,6 +28,8 @@ struct OnlineLibraryPage: View {
     @State private var editor: Editor?
     @State private var removal: OnlineSource?
     @State private var problem: String?
+    @State private var importing = false
+    @State private var replace: OnlineSource?
 
     private var live: Bool { model.kind == .live }
     private var title: String { live ? "电视直播" : "在线影视" }
@@ -61,6 +64,17 @@ struct OnlineLibraryPage: View {
                 .padding(.horizontal, 32).padding(.bottom, 22)
                 .background(Color.base.ignoresSafeArea())
                 .foregroundStyle(.white)
+                .disabled(model.importing)
+                .fileImporter(isPresented: $importing,
+                              allowedContentTypes: ["m3u", "m3u8"].compactMap { UTType(filenameExtension: $0) }) { result in
+                    let original = replace
+                    Task {
+                        do { try await model.importPlaylist(result.get(), replacing: original) }
+                        catch OnlineError.duplicate { problem = "已导入过这份片单。" }
+                        catch let error as OnlineError { problem = error.localizedDescription }
+                        catch { problem = "无法打开文件，请选择 UTF-8 编码的 M3U 片单。" }
+                    }
+                }
                 .sheet(item: $editor) { editing in
                     OnlineSourceEditor(model: model, original: editing.source)
                 }
@@ -70,8 +84,11 @@ struct OnlineLibraryPage: View {
                     Button("移除", role: .destructive) {
                         do { try model.remove(source) } catch { problem = OnlineError.storage.localizedDescription }
                     }
-                } message: { source in Text(verbatim: "从这台 Mac 移除「\(source.name)」及其订阅地址。") }
-                .alert("无法移除", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                } message: { source in
+                    Text(verbatim: source.isLocal ? "移除「\(source.name)」的本机副本，原文件会保留。" :
+                                                  "从这台 Mac 移除「\(source.name)」及其订阅地址。")
+                }
+                .alert("操作未完成", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                     Button("好") { problem = nil }
                 } message: { Text(problem ?? "") }
             }
@@ -90,11 +107,20 @@ struct OnlineLibraryPage: View {
             Text(title).font(.system(size: 23, weight: .bold))
             Spacer()
             if !model.sources.isEmpty {
+                importButton
                 Button { editor = Editor() } label: { Label("添加来源", systemImage: "plus") }
                     .buttonStyle(KeyButton(primary: true, compact: true))
             }
         }
         .frame(height: 82)
+    }
+
+    private var importButton: some View {
+        Button { replace = nil; importing = true } label: {
+            Label(model.importing ? "正在导入…" : "导入 M3U", systemImage: "square.and.arrow.down")
+        }
+        .buttonStyle(KeyButton(compact: true))
+        .help("将含公网 HTTPS 直链的片单复制到本机，原文件可以移走")
     }
 
     private var welcome: some View {
@@ -106,8 +132,11 @@ struct OnlineLibraryPage: View {
             Text(live ? "添加 M3U 频道列表，也可以直接播放 M3U8 直播。" :
                         "添加 MP4、M3U8、M3U 片单或 TVBox 纯数据接口。")
                 .font(.system(size: 14)).foregroundStyle(Color.soft).padding(.top, 10)
-            Button { editor = Editor() } label: { Label("添加来源", systemImage: "plus") }
-                .buttonStyle(KeyButton(primary: true)).padding(.top, 25)
+            HStack(spacing: 12) {
+                importButton
+                Button { editor = Editor() } label: { Label("添加来源", systemImage: "plus") }
+                    .buttonStyle(KeyButton(primary: true, compact: true))
+            }.padding(.top, 25)
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -123,7 +152,7 @@ struct OnlineLibraryPage: View {
                         let active = model.selected == source
                         Button { model.select(source) } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: live ? "antenna.radiowaves.left.and.right" : "film")
+                                Image(systemName: source.isLocal ? "list.bullet.rectangle" : live ? "antenna.radiowaves.left.and.right" : "film")
                                     .foregroundStyle(active ? Color.sea : Color.soft)
                                 Text(verbatim: source.name).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 0)
@@ -148,11 +177,19 @@ struct OnlineLibraryPage: View {
                 Text(verbatim: model.screen.title).font(.system(size: 19, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 4)
                 if let source = model.selected {
+                    if model.checkingTotal > 0 {
+                        Text("检测中 \(model.screen.checkedCount)/\(model.checkingTotal)")
+                            .monospacedDigit().font(.caption).foregroundStyle(Color.soft)
+                    }
                     Button(action: model.reload) { InlineIcon(symbol: "arrow.clockwise") }
-                        .help("刷新当前列表").accessibilityLabel("刷新当前列表").disabled(model.loading)
+                        .help("刷新列表并检查当前页的直链").accessibilityLabel("刷新当前列表").disabled(model.loading)
                     Menu {
-                        Button("更新来源") { model.select(source) }
-                        Button("编辑来源…") { editor = Editor(source: source) }
+                        if source.isLocal {
+                            Button("替换片单…") { replace = source; importing = true }
+                        } else {
+                            Button("更新来源") { model.select(source, refreshing: true) }
+                            Button("编辑来源…") { editor = Editor(source: source) }
+                        }
                         Divider()
                         Button("移除来源…", role: .destructive) { removal = source }
                     } label: { InlineIcon(symbol: "ellipsis") }
@@ -162,6 +199,10 @@ struct OnlineLibraryPage: View {
             .buttonStyle(.plain)
             if model.screen.page.items.count > 1 || remoteSearch || !model.screen.page.sites.isEmpty {
                 filters
+            }
+            if model.screen.checkedCount > 0 &&
+                (model.checkingTotal == 0 || !model.screen.unavailable.isEmpty || model.screen.uncheckedCount > 0) {
+                checkSummary
             }
             if model.loading {
                 ProgressView("正在读取…").controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -180,6 +221,23 @@ struct OnlineLibraryPage: View {
             }
         }
         .padding(.leading, 24).padding(.top, 5).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var checkSummary: some View {
+        let hidden = model.screen.unavailableCount
+        let showing = model.screen.showsUnavailable
+        return HStack(spacing: 10) {
+            if hidden > 0 {
+                Text(showing ? "含 \(hidden) 项失效内容" : "已隐藏 \(hidden) 项失效内容")
+                Button(showing ? "重新隐藏" : "查看") { model.screen.showsUnavailable.toggle() }
+                    .buttonStyle(.plain).foregroundStyle(Color.sea)
+            } else if model.checkingTotal == 0 {
+                Text("已检查 \(model.screen.checkedCount) 个地址")
+            }
+            if model.screen.uncheckedCount > 0 {
+                Text("\(model.screen.uncheckedCount) 个地址暂时无法确认，已保留")
+            }
+        }.font(.caption).foregroundStyle(Color.soft)
     }
 
     private func pageButton(_ title: String, delta: Int) -> some View {
@@ -219,7 +277,10 @@ struct OnlineLibraryPage: View {
         let items = model.visibleItems
         let sites = model.screen.page.sites.filter { term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) }
         if sites.isEmpty && items.isEmpty {
-            Text("没有匹配的结果").foregroundStyle(Color.soft).frame(maxWidth: .infinity, maxHeight: .infinity)
+            let allHidden = !model.screen.showsUnavailable && model.screen.unavailableCount > 0 &&
+                model.screen.unavailableCount == model.screen.page.items.count
+            Text(allHidden ? "当前列表已全部隐藏，可查看失效项或刷新重试。" : "没有匹配的结果")
+                .foregroundStyle(Color.soft).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 12)], spacing: 12) {
@@ -227,9 +288,11 @@ struct OnlineLibraryPage: View {
                         OnlineCard(name: site.name, subtitle: "浏览片库", icon: "square.grid.2x2", opens: true) { model.enter(site) }
                     }
                     ForEach(items) { item in
-                        OnlineCard(name: item.title, subtitle: item.group.isEmpty ?
-                                   (item.url == nil ? "选择剧集" : live ? "直播" : "在本机播放") : item.group,
-                                   icon: live ? "waveform" : "play.fill", opens: item.url == nil) { model.choose(item) }
+                        let failed = model.screen.isUnavailable(item)
+                        let subtitle = item.group.isEmpty ? (item.url == nil ? "选择剧集" : live ? "直播" : "在本机播放") : item.group
+                        OnlineCard(name: item.title, subtitle: failed ? "已失效 · 点击重试" : subtitle,
+                                   icon: failed ? "exclamationmark.triangle" : live ? "waveform" : "play.fill",
+                                   opens: item.url == nil) { model.choose(item) }
                     }
                 }.padding(.trailing, 4).padding(.bottom, 10)
             }

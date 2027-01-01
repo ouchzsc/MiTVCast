@@ -10,10 +10,7 @@ public enum OnlineCatalog {
     public static func parse(_ data: Data, source: URL, kind: OnlineKind) throws -> OnlinePage {
         guard data.count <= 4 * 1024 * 1024 else { throw OnlineError.tooLarge }
         guard let base = OnlineAddress.resolve(source.absoluteString) else { throw OnlineError.invalidURL }
-        guard var text = String(data: data, encoding: .utf8) else { throw OnlineError.unsupported }
-        if text.first == "\u{feff}" { text.removeFirst() }
-        let content = text.drop(while: \.isWhitespace)
-        guard !content.isEmpty else { throw OnlineError.empty }
+        let content = try decode(data)
         if content.first == "{" {
             guard kind == .vod else { throw OnlineError.unsupported }
             return try vod(content, source: base)
@@ -21,12 +18,32 @@ public enum OnlineCatalog {
         return try playlist(content, source: base, kind: kind)
     }
 
+    /// Local catalogs have no base URL. Accept only absolute public HTTPS
+    /// entries, filtering mixed lists just as we do for remote subscriptions.
+    public static func parseLocalPlaylist(_ data: Data, kind: OnlineKind) throws -> OnlinePage {
+        guard data.count <= 4 * 1024 * 1024 else { throw OnlineError.tooLarge }
+        let content = try decode(data)
+        let header = content.prefix(8).uppercased()
+        guard header.hasPrefix("#EXTINF:") || header == "#EXTM3U" ||
+                (header.hasPrefix("#EXTM3U") && header.last?.isWhitespace == true)
+        else { throw OnlineError.unsupported }
+        return try playlist(content, source: nil, kind: kind)
+    }
+
+    private static func decode(_ data: Data) throws -> Substring {
+        guard var text = String(data: data, encoding: .utf8) else { throw OnlineError.unsupported }
+        if text.first == "\u{feff}" { text.removeFirst() }
+        let content = text.drop(while: \.isWhitespace)
+        guard !content.isEmpty else { throw OnlineError.empty }
+        return content
+    }
+
     static func label(_ text: String) -> String {
         String(text.unicodeScalars.prefix(160).filter { !CharacterSet.controlCharacters.contains($0) })
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func playlist(_ text: Substring, source: URL, kind: OnlineKind) throws -> OnlinePage {
+    private static func playlist(_ text: Substring, source: URL?, kind: OnlineKind) throws -> OnlinePage {
         let lines = text.split(maxSplits: 60_000, whereSeparator: \.isNewline)
         guard lines.count <= 60_000 else { throw OnlineError.tooLarge }
         let header = text.prefix(10).uppercased()
@@ -41,7 +58,7 @@ public enum OnlineCatalog {
             let start = line.drop(while: \.isWhitespace).prefix(32).uppercased()
             return hlsTags.contains(where: start.hasPrefix)
         }) {
-            guard header.hasPrefix("#EXTM3U"), OnlineAddress.isMedia(source, kind: kind) else {
+            guard let source, header.hasPrefix("#EXTM3U"), OnlineAddress.isMedia(source, kind: kind) else {
                 throw OnlineError.unsupported
             }
             return OnlinePage(items: [OnlineItem(id: "hls", title: title(for: source), url: source)])
@@ -61,7 +78,10 @@ public enum OnlineCatalog {
                     if !info.group.isEmpty { group = info.group }
                 case "#EXTGRP:":
                     group = label(String(value.dropFirst(8)))
-                default: break
+                default:
+                    if source == nil, value.prefix(7).uppercased() == "#EXT-X-" {
+                        throw OnlineError.unsupported
+                    }
                 }
                 continue
             }
