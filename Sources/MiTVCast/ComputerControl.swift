@@ -102,6 +102,28 @@ final class ComputerControl {
         return desktop == nil && link.allowsUpdate(from: sender) && !owner.active && !owner.busy && !owner.checkingAudio
     }
 
+    func transferWindowsUpdate(to device: PeerComputer, local: URL,
+                               report: @MainActor (String, Double?) -> Void) async throws -> String {
+        guard !updating, !link.waiting(device.id) else { throw PeerFailure("正在处理另一项操作，请稍后再试。") }
+        guard desktop == nil, let owner, !owner.active, !owner.busy, !owner.checkingAudio else {
+            throw PeerFailure("请先结束投屏、关闭远程桌面，并等待正在进行的操作完成。")
+        }
+        guard link.enabled, device.platform == "Windows", device.canUpdate, device.address != nil,
+              link.computers.contains(where: { $0.id == device.id && $0.name == device.name &&
+                  $0.platform == device.platform && $0.address == device.address && $0.canUpdate }) else {
+            throw PeerFailure("目标电脑已离线、地址已变化或更新权限已关闭。请重新选择。")
+        }
+        // Block local, library and incoming playback requests until the sender
+        // has stopped serving the verified archive and removed its private copy.
+        owner.busy = true
+        updating = true
+        defer {
+            owner.busy = false
+            updating = false
+        }
+        return try await PeerUpdater.sendWindowsPackage(to: device, local: local, link: link, report: report)
+    }
+
     private func handle(_ op: PeerCommand, from sender: String) async throws -> String {
         guard let owner, link.enabled else { throw PeerFailure("互控已关闭。") }
         switch op {
@@ -112,9 +134,8 @@ final class ComputerControl {
             }
             return "已显示 MiTVCast 窗口"
         case .status:
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
             let state = owner.active ? owner.summary : "未投屏"
-            return ["Mac " + version, state, updateMessage].compactMap { $0 }.joined(separator: " · ")
+            return ["Mac " + AppVersion.description, state, updateMessage].compactMap { $0 }.joined(separator: " · ")
         case .check:
             if updating { return updateMessage ?? "正在更新" }
             if let lastCheck, (0..<60).contains(Date().timeIntervalSince(lastCheck)) {

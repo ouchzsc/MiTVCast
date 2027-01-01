@@ -12,11 +12,11 @@ using System.Windows;
 
 namespace MiTVCast;
 
-// Peer messages never supply a URL, path, version, archive, or launch arguments.
+// Both release sources must specify the exact archive length and SHA-256.
 internal sealed class PeerRelease
 {
     internal const string Endpoint = "https://api.github.com/repos/ouchzsc/MiTVCast/releases/latest";
-    internal const int MaxBytes = 128 * 1024 * 1024;
+    internal const int MaxBytes = LanRelease.MaxBytes;
     internal readonly string Number, Url;
     internal readonly int Size;
     private readonly string digest;
@@ -37,6 +37,13 @@ internal sealed class PeerRelease
         if (parts.Length is < 2 or > 3 || parts.Any(p => !ushort.TryParse(p, out ushort n) || n.ToString() != p))
             throw new IOException("无法识别正式版版本号。");
         return new Version(parts.Length == 2 ? text + ".0" : text);
+    }
+
+    internal static PeerRelease? Offline(LanRelease offer, Version current)
+    {
+        if (!offer.IsTrusted) throw new IOException("局域网更新包的发布签名无效。");
+        return offer.IsNewerThan(current)
+            ? new PeerRelease(offer.Number, "", offer.Size, offer.Digest, audio: true) : null;
     }
 
     internal static PeerRelease? Select(string json, Version current, bool audio)
@@ -77,8 +84,9 @@ internal sealed class PeerRelease
             throw new IOException("更新包的长度或 SHA-256 校验失败，原程序未改动。");
     }
 
-    internal string Stage(byte[] zip, string directory)
+    internal string Stage(byte[] zip, string directory, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         Verify(zip);
         using var archive = new ZipArchive(new MemoryStream(zip, writable: false), ZipArchiveMode.Read);
         var required = new HashSet<string>(StringComparer.Ordinal) { "MiTVCast.exe", "MiTVCast.exe.config" };
@@ -87,6 +95,7 @@ internal sealed class PeerRelease
         byte[] buffer = new byte[65536];
         foreach (var entry in archive.Entries)
         {
+            token.ThrowIfCancellationRequested();
             if (!allowed.Remove(entry.FullName) || entry.Length < 1 ||
                 entry.Length > (entry.FullName == "ffmpeg.exe" ? 256 : 16) * 1024 * 1024)
                 throw new IOException("更新包包含重复、超大或未识别的文件。");
@@ -96,6 +105,7 @@ internal sealed class PeerRelease
             int count;
             while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
             {
+                token.ThrowIfCancellationRequested();
                 if (output.Position + count > entry.Length) throw new IOException("解压长度异常。");
                 output.Write(buffer, 0, count);
             }
@@ -123,37 +133,97 @@ internal sealed class PeerRelease
     }
 }
 
+// The local HTTP server is an untrusted transport. The source is the IP
+// observed on MC2. The peer never supplies a URL, file path or launch arguments.
+internal sealed class PeerLanUpdate
+{
+    internal readonly string Url;
+    internal readonly PeerRelease? Release;
+    internal volatile string Status = "已核对局域网更新包发布签名";
+    internal string Failure = "请检查 Windows 当前安装目录和普通用户权限";
+
+    internal PeerLanUpdate(IPAddress source, LanRelease offer)
+    {
+        Release = PeerRelease.Offline(offer, typeof(PeerUpdater).Assembly.GetName().Version!);
+        Url = SourceUrl(source, offer);
+    }
+
+    internal static string SourceUrl(IPAddress source, LanRelease offer)
+    {
+        var b = source.GetAddressBytes();
+        if (b.Length != 4 || !(b[0] == 10 || b[0] == 172 && b[1] is >= 16 and <= 31 ||
+            b[0] == 192 && b[1] == 168))
+            throw new IOException("局域网更新地址无效。");
+        return FormattableString.Invariant($"http://{source}:{offer.Port}/{offer.Token.ToString("D").ToUpperInvariant()}/video.zip");
+    }
+
+    internal void Receiving(string version, int percent) =>
+        Status = $"正在从 Mac 接收局域网更新 {version} · {percent}%";
+}
+
 internal static class PeerUpdater
 {
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     {
         Timeout = TimeSpan.FromMinutes(3)
     };
+    private static readonly HttpClient Direct = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false, UseProxy = false, UseDefaultCredentials = false,
+        AutomaticDecompression = DecompressionMethods.None
+    }) { Timeout = TimeSpan.FromMinutes(3) };
     private static bool installing;
 
-    internal static async Task<byte[]> FetchAsync(string url, int limit, bool asset)
+    internal static Task<byte[]> FetchAsync(string url, int limit, bool asset) =>
+        FetchAsync(Client, url, limit, asset, CancellationToken.None);
+
+    private static async Task<byte[]> FetchAsync(HttpClient client, string url, int limit, bool asset,
+        CancellationToken token, Action<int>? transfer = null)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(url == PeerRelease.Endpoint ? 20 : 180));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(url == PeerRelease.Endpoint ? 20 : 180));
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.UserAgent.ParseAdd("MiTVCast-Windows");
-        using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-        if (asset && response.StatusCode == HttpStatusCode.Redirect && response.Headers.Location is Uri redirect &&
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        if (client == Client && asset && response.StatusCode == HttpStatusCode.Redirect && response.Headers.Location is Uri redirect &&
             redirect.IsAbsoluteUri && redirect.Scheme == "https" && redirect.IsDefaultPort && redirect.UserInfo == "" &&
             redirect.Host is "release-assets.githubusercontent.com" or "objects.githubusercontent.com")
             return await FetchAsync(redirect.AbsoluteUri, limit, false).ConfigureAwait(false);
+        try { return await ReadBodyAsync(response, limit, timeout.Token, transfer).ConfigureAwait(false); }
+        catch (Exception) when (timeout.IsCancellationRequested) { throw new OperationCanceledException(timeout.Token); }
+    }
+
+    internal static async Task<byte[]> ReadBodyAsync(HttpResponseMessage response, int limit,
+        CancellationToken token, Action<int>? transfer)
+    {
+        token.ThrowIfCancellationRequested();
+        // VideoServer sends an exact length and no content/transfer encoding.
+        if (transfer != null && (response.StatusCode != HttpStatusCode.OK ||
+            response.Content.Headers.ContentLength != limit || response.Headers.TransferEncoding.Any() ||
+            response.Content.Headers.ContentEncoding.Any()))
+            throw new IOException("局域网更新响应或文件长度不符合正式版信息。");
         if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength > limit)
             throw new IOException("无法从 GitHub 读取正式版，请稍后重试。");
         using var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
-        using var cancel = timeout.Token.Register(input.Dispose);
-        using var data = new MemoryStream();
+        using var cancel = token.Register(input.Dispose);
+        using var data = transfer == null ? new MemoryStream() : new MemoryStream(limit);
         var block = new byte[65536];
-        int n;
-        while ((n = await input.ReadAsync(block, 0, block.Length, timeout.Token).ConfigureAwait(false)) > 0)
+        int n, previous = -1;
+        while ((n = await input.ReadAsync(block, 0, block.Length, token).ConfigureAwait(false)) > 0)
         {
+            token.ThrowIfCancellationRequested();
             if (data.Length + n > limit) throw new IOException("更新数据超过允许长度。");
             data.Write(block, 0, n);
+            if (transfer != null)
+            {
+                int percent = (int)(data.Length * 100 / limit);
+                if (previous != percent) transfer(previous = percent);
+            }
         }
-        return data.ToArray();
+        token.ThrowIfCancellationRequested();
+        if (transfer == null) return data.ToArray();
+        if (data.Length != limit) throw new IOException("局域网更新包接收不完整。");
+        return data.GetBuffer();
     }
 
     private static async Task<PeerRelease?> LatestAsync()
@@ -229,38 +299,69 @@ internal static class PeerUpdater
         UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(file)
     }) ?? throw new IOException("未能启动 MiTVCast。");
 
-    public static async Task<string> InstallAsync(Func<bool> canRestart)
+    public static async Task<string> InstallAsync(Func<bool> canRestart, Func<string> profileToken, PeerLanUpdate? lan = null,
+        CancellationToken token = default)
     {
+        void Recheck()
+        {
+            token.ThrowIfCancellationRequested();
+            if (!canRestart()) throw new IOException("状态已变化，已取消更新。");
+        }
+
         Application.Current.Dispatcher.VerifyAccess();
         if (installing) throw new IOException("已在更新 MiTVCast。");
+        token.ThrowIfCancellationRequested();
         if (!canRestart()) throw new IOException("正在投屏或未授权，请稍后重试。");
         installing = true;
         string? stage = null;
         bool handedOff = false;
         try
         {
-            var release = await LatestAsync();
-            if (release == null) return "已是最新正式版";
+            var release = lan == null ? await LatestAsync() : lan.Release;
+            if (release == null) return lan == null ? "已是最新正式版" : "当前版本无需升级";
             string root = InstallRoot;
             CheckCurrent(Path.Combine(root, "Current"), typeof(PeerUpdater).Assembly.Location);
-            var bytes = await FetchAsync(release.Url, release.Size, true);
+            byte[] bytes;
+            if (lan == null) bytes = await FetchAsync(release.Url, release.Size, true);
+            else
+            {
+                Recheck();
+                lan.Failure = "无法从 Mac 接收完整更新包，请检查局域网连接和文件长度";
+                lan.Receiving(release.Number, 0);
+                bytes = await FetchAsync(Direct, lan.Url, release.Size, false, token,
+                    percent => lan.Receiving(release.Number, percent));
+                Recheck();
+                lan.Status = "正在校验局域网更新 " + release.Number;
+                lan.Failure = "无法在 Windows 创建更新目录，请检查可用空间和权限";
+            }
             string directory = Path.Combine(root, "Update-" + Guid.NewGuid().ToString("N"));
             if (Directory.Exists(directory)) throw new IOException("更新目录已存在。");
             string next = Directory.CreateDirectory(Path.Combine(directory, "Next")).FullName;
             stage = directory;
-            var (exe, snapshot) = await Task.Run(() => (release.Stage(bytes, next), Snapshot(next)));
-            if (!canRestart()) throw new IOException("状态已变化，已取消更新。");
+            if (lan != null) lan.Failure = "更新包 SHA-256、文件或版本校验未通过，原程序未改动";
+            var (exe, snapshot) = await Task.Run(() => (release.Stage(bytes, next, token), Snapshot(next)), token);
+            Recheck();
+            if (lan != null)
+            {
+                lan.Status = "正在准备重启至 MiTVCast " + release.Number;
+                lan.Failure = "Windows 未能准备更新程序，原程序未改动";
+            }
 
             // A separate, verified copy can rename both folders once this process has released its files.
             string helper = Path.Combine(directory, "MiTVCast.exe");
             File.Copy(exe, helper);
             File.Copy(exe + ".config", helper + ".config");
             using var self = Process.GetCurrentProcess();
-            using var worker = Launch(helper, "--finish-update " + self.Id + " " + snapshot);
+            if (lan != null) lan.Failure = "请检查原有设备身份和桌面授权，旧版仍在运行";
+            string profile = profileToken();
+            UpgradeProfile.Verify(profile, UpgradeProfile.Capture());
+            using var worker = Launch(helper, "--finish-update " + self.Id + " " + snapshot + " " + profile);
             string ready = Path.Combine(directory, "ready");
-            for (int i = 0; i < 100 && !worker.HasExited && !File.Exists(ready); i++) await Task.Delay(100);
+            for (int i = 0; i < 100 && !worker.HasExited && !File.Exists(ready); i++) await Task.Delay(100, token);
             if (worker.HasExited || !File.Exists(ready)) throw new IOException("更新程序未准备好，旧版仍在运行。");
-            if (!canRestart()) throw new IOException("状态已变化，已取消更新。");
+            Recheck();
+            UpgradeProfile.Verify(profile, profileToken());
+            UpgradeProfile.Verify(profile, UpgradeProfile.Capture());
             File.WriteAllText(Path.Combine(directory, "commit"), "");
             handedOff = true;
             (Application.Current.MainWindow as MainWindow)?.PrepareForUpdateExit();
@@ -277,16 +378,17 @@ internal static class PeerUpdater
         }
     }
 
-    // Only the old process ID and the snapshot are accepted. Arguments cannot select
+    // The old process ID, package snapshot and optional profile digest cannot select
     // a folder, URL or executable. No additional service or persistent helper is needed.
     internal static bool FinishUpdate(string[] args)
     {
-        if (args.Length == 2 && args[0] == "--updated" && Guid.TryParseExact(args[1], "N", out var idToClean))
+        if (args.Length is 2 or 3 && args[0] == "--updated" && Guid.TryParseExact(args[1], "N", out var idToClean))
             _ = CleanHelperAsync(idToClean);
         if (args.Length == 0 || args[0] != "--finish-update") return false;
+        bool committed = false;
         try
         {
-            if (args.Length != 3 || !int.TryParse(args[1], out int pid) || pid <= 0 || args[2].Length != 64) return true;
+            if (args.Length is not (3 or 4) || !int.TryParse(args[1], out int pid) || pid <= 0 || args[2].Length != 64) return true;
             string root = InstallRoot;
             string directory = Path.GetDirectoryName(typeof(PeerUpdater).Assembly.Location)!;
             string id = Path.GetFileName(directory);
@@ -299,18 +401,24 @@ internal static class PeerUpdater
             string exe = Path.Combine(current, "MiTVCast.exe");
             using var old = Process.GetProcessById(pid);
             using var self = Process.GetCurrentProcess();
-            if (old.ProcessName != "MiTVCast" || old.SessionId != self.SessionId || pid == self.Id) return true;
+            if (old.ProcessName != "MiTVCast" || pid == self.Id || !UpgradeContext.Matches(old)) return true;
             string? oldPath = old.MainModule?.FileName;
             CheckCurrent(current, oldPath);
             CheckDirectory(next);
             if (!File.Exists(Path.Combine(next, "MiTVCast.exe")) || File.Exists(Path.Combine(directory, "commit"))) return true;
+            // The helper always comes from the new package. For a 1.9.1
+            // parent, establish the baseline here while it is still running.
+            string profile = UpgradeProfile.Capture();
+            if (args.Length == 4) UpgradeProfile.Verify(args[3], profile);
             File.WriteAllText(Path.Combine(directory, "ready"), "");
             if (!old.WaitForExit(30000) || !File.Exists(Path.Combine(directory, "commit"))) return true;
-            CheckCurrent(current, oldPath);
-            if (Snapshot(next) != args[2]) throw new IOException("更新文件已被改动。");
+            committed = true;
             bool movedOld = false, movedNew = false;
             try
             {
+                CheckCurrent(current, oldPath);
+                if (Snapshot(next) != args[2]) throw new IOException("更新文件已被改动。");
+                UpgradeProfile.Verify(profile, UpgradeProfile.Capture());
                 if (Directory.Exists(current))
                 {
                     Directory.Move(current, previous);
@@ -318,20 +426,26 @@ internal static class PeerUpdater
                 }
                 Directory.Move(next, current);
                 movedNew = true;
-                using var app = Launch(exe, "--updated " + id.Substring(7));
-                if (app.WaitForExit(2000)) throw new IOException("新版启动时退出。");
+                if (!UpgradeProfile.StartVerified(exe, "--updated " + id.Substring(7), profile))
+                    MessageBox.Show(UpgradeProfile.StillStarting, "MiTVCast", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             catch
             {
                 if (movedNew) Directory.Move(current, next);
                 if (movedOld) Directory.Move(previous, current);
                 if (movedOld || File.Exists(exe) && string.Equals(exe, oldPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    // An older build would create a fresh ID on missing settings.
+                    CheckCurrent(current, oldPath);
+                    UpgradeProfile.Verify(profile, UpgradeProfile.Capture());
                     Launch(exe, "").Dispose();
+                }
                 throw;
             }
         }
         catch (Exception ex)
         {
+            if (!committed) return true; // The old app reports preflight failures and stays online.
             MessageBox.Show("更新未能完成，已保留旧版。\n" + ex.Message, "MiTVCast", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         return true;

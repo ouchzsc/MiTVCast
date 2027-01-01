@@ -52,7 +52,7 @@ private struct VideoSurface: NSViewRepresentable {
 }
 
 private struct DesktopView: View {
-    @Bindable var session: DesktopSession
+    let session: DesktopSession
     private var live: Bool { session.phase == .live }
 
     var body: some View {
@@ -112,27 +112,31 @@ private struct DesktopView: View {
         HStack(spacing: 14) {
             if live {
                 Circle().fill(Color.sea).frame(width: 7, height: 7)
-                Text(session.metrics.isEmpty ? "已连接" : session.metrics).monospacedDigit()
-                Spacer()
-                ViewThatFits {
-                    Text("点画面控制 · ⌘ 快捷键留在 Mac").foregroundStyle(Color.soft)
-                    EmptyView()
-                }
+                Text(session.metrics.isEmpty ? "已连接" : session.metrics)
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+                    .layoutPriority(1).help(session.metrics)
+                Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    Text("点画面控制 · ⌘ 快捷键留在 Mac").fixedSize()
+                    Text("点画面控制").fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }.foregroundStyle(Color.soft)
                 Button { session.window?.toggleFullScreen(nil) } label: {
                     InlineIcon(symbol: "arrow.up.left.and.arrow.down.right", color: .white)
-                }.buttonStyle(.plain).help("切换全屏")
+                }.buttonStyle(.plain).fixedSize().help("切换全屏")
             } else {
-                Picker("画质", selection: $session.quality) {
-                    ForEach(DesktopQuality.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
+                Picker("画质", selection: Binding(get: { session.quality }, set: session.selectQuality)) {
+                    ForEach(DesktopQuality.allCases, id: \.self) { item in Text(item.title).tag(item) }
                 }.frame(width: 193).disabled(session.busy)
-                Text("H.264 · 仅画面").foregroundStyle(Color.soft)
-                Spacer()
+                Text("H.264 · 仅画面\n优先使用显卡编码，不可用时自动切换至软件编码")
+                    .font(.callout).foregroundStyle(Color.soft).lineLimit(2)
+                Spacer(minLength: 0)
             }
             if session.busy {
                 Button(live ? "断开连接" : "取消连接") { session.stop() }
-                    .buttonStyle(KeyButton(compact: true))
+                    .buttonStyle(KeyButton(compact: true)).fixedSize().layoutPriority(2)
             } else {
-                Button("关闭") { session.window?.close() }.buttonStyle(KeyButton(compact: true))
+                Button("关闭") { session.window?.close() }.buttonStyle(KeyButton(compact: true)).fixedSize()
             }
         }
     }

@@ -22,7 +22,9 @@ internal partial class PeerWindow : Window
         InitializeComponent();
         Resources[typeof(Button)] = owner.FindResource(typeof(Button));
         LocalName.Text = "本机 · " + host.Name;
+        LocalName.ToolTip = host.Name;
         LocalId.Text = "ID " + host.ShortId;
+        LocalVersion.Text = MainWindow.VersionLabel;
         Closed += (_, _) => host.Changed -= Render;
         host.Changed += Render;
         Render();

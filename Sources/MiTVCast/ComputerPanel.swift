@@ -1,11 +1,13 @@
 import SwiftUI
 import CastCore
+import UniformTypeIdentifiers
 
 struct ComputerPanel: View {
     let model: ComputerControl
     @Environment(\.dismiss) private var dismiss
     @State private var selectedID: String?
     @State private var confirmation: PeerComputer?
+    @State private var packageTarget: PeerComputer?
     private var link: PeerControl { model.link }
     private var selected: PeerComputer? {
         link.computers.first(where: { $0.id == selectedID })
@@ -16,6 +18,7 @@ struct ComputerPanel: View {
             HStack(spacing: 10) {
                 Image(systemName: "desktopcomputer.and.macbook").foregroundStyle(Color.sea).font(.title2)
                 Text("电脑互控").font(.title2.bold())
+                if !link.enabled { AppVersionLabel() }
                 Spacer()
                 Toggle("登录后自动运行", isOn: Binding(get: { model.loginEnabled }, set: model.login))
                     .toggleStyle(.checkbox)
@@ -29,8 +32,9 @@ struct ComputerPanel: View {
                 HStack(spacing: 6) {
                     Circle().fill(Color.sea).frame(width: 7, height: 7)
                     Text("本机").foregroundStyle(Color.soft)
-                    Text(link.name).lineLimit(1)
-                    Text("·  " + link.localID.prefix(8).uppercased()).monospaced().foregroundStyle(Color.soft)
+                    Text(link.name).lineLimit(1).layoutPriority(-1).help(link.name)
+                    Text("·  " + link.localID.prefix(8).uppercased()).monospaced().foregroundStyle(Color.soft).fixedSize()
+                    AppVersionLabel().padding(.leading, 4)
                     Spacer()
                     Text("同网设备默认可控制和更新 MiTVCast").foregroundStyle(Color.soft)
                 }.font(.callout)
@@ -70,13 +74,16 @@ struct ComputerPanel: View {
         .onChange(of: link.enabled) { _, enabled in
             if !enabled { selectedID = nil }
         }
+        .sheet(item: $packageTarget) { device in
+            WindowsTransferPanel(model: model, device: device)
+        }
         .alert("更新对方的 MiTVCast？",
                isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
                presenting: confirmation) { device in
             Button("请求更新") { link.request(.update, from: device.id) }
             Button("取消", role: .cancel) {}
         } message: { device in
-            Text("「" + device.name + "」将自行检查、校验并安装 GitHub 正式版。有新版本时会重启对方的 MiTVCast。")
+            Text("「" + device.name + "」（ID " + device.id.prefix(8).uppercased() + "）将自行下载并校验 GitHub 正式版。有新版本时会重启对方的 MiTVCast。")
         }
     }
 
@@ -167,8 +174,16 @@ struct ComputerPanel: View {
                     HStack {
                         action("检查对方更新", "arrow.clockwise", .check, device)
                         action("更新对方", "arrow.down.circle", .update, device).disabled(!device.canUpdate)
-                            .help(device.canUpdate ? "请求安装正式版" : "请在对方电脑上允许本机更新")
-                    }
+                            .help(device.canUpdate ? "让对方自行从 GitHub 下载并更新" : "请在对方电脑上允许本机更新")
+                        if device.platform == "Windows" {
+                            Button { packageTarget = device } label: {
+                                actionLabel("局域网传包", "shippingbox", accent: true)
+                            }.buttonStyle(.plain)
+                                .disabled(!device.canUpdate)
+                                .opacity(device.canUpdate ? 1 : 0.4)
+                                .help("从这台 Mac 发送本机签名构建的 ZIP，需要 Windows 版 MiTVCast 1.9.1 或更高版本")
+                        }
+                    }.disabled(model.updating)
                 }.disabled(link.waiting(device.id))
                 Text(link.messages[device.id] ?? (device.canUpdate ? "可以控制对方的 MiTVCast 并请求更新。" : "对方允许控制投屏，尚未允许更新。"))
                     .font(.callout).foregroundStyle(Color.sea).lineLimit(2)
@@ -201,15 +216,104 @@ struct ComputerPanel: View {
         Button {
             if op == .update { confirmation = device }
             else { link.request(op, from: device.id) }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: symbol).font(.system(size: 12))
-                Text(title).lineLimit(1)
-            }.frame(maxWidth: .infinity).frame(height: 32)
-                .foregroundStyle(op == .update ? Color.sea : .white)
-                .background(Color.white.opacity(0.085), in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        } label: { actionLabel(title, symbol, accent: op == .update) }
+        .buttonStyle(.plain)
         .opacity(op == .update && !device.canUpdate ? 0.4 : 1)
+    }
+
+    private func actionLabel(_ title: String, _ symbol: String, accent: Bool) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol).font(.system(size: 12))
+            Text(title).lineLimit(1)
+        }.frame(maxWidth: .infinity).frame(height: 32)
+            .foregroundStyle(accent ? Color.sea : .white)
+            .background(Color.white.opacity(0.085), in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+    }
+}
+
+private struct WindowsTransferPanel: View {
+    let model: ComputerControl
+    let device: PeerComputer
+    @Environment(\.dismiss) private var dismiss
+    @State private var selecting = false
+    @State private var file: URL?
+    @State private var job: Task<Void, Never>?
+    @State private var progress: Double?
+    @State private var message = ""
+    @State private var finished = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("局域网传包", systemImage: "shippingbox").font(.title2.bold())
+            VStack(alignment: .leading, spacing: 6) {
+                Text(device.name).font(.headline).lineLimit(1)
+                Text("Windows · " + (device.address ?? "离线") + " · ID " + device.id.uppercased())
+                    .font(.caption.monospaced()).foregroundStyle(Color.soft)
+                Text("请核对接收电脑的 ID。传包需要 Windows 版 MiTVCast 1.9.1 或更高版本，旧版请使用「更新对方」。")
+                    .font(.callout).foregroundStyle(Color.soft)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14).background(Color.card, in: RoundedRectangle(cornerRadius: 12))
+
+            if job == nil && !finished {
+                HStack {
+                    Button("选择 ZIP…") { selecting = true }
+                    Text(file?.lastPathComponent ?? "本机签名构建的 Windows 完整版 ZIP")
+                        .lineLimit(1).truncationMode(.middle).foregroundStyle(Color.soft)
+                }
+                Text("将同名的 .zip.sig 签名文件放在 ZIP 旁边。两台电脑会独立校验签名和文件内容，全程走局域网，无需上传 GitHub。Windows 安装更高版本后会重启 MiTVCast。")
+                    .foregroundStyle(Color.soft).font(.callout)
+            }
+            if job != nil {
+                if let progress { ProgressView(value: progress) }
+                else { ProgressView().controlSize(.small) }
+            }
+            if !message.isEmpty {
+                Text(message).font(.callout).foregroundStyle(job == nil && !finished ? Color.orange : .sea)
+                    .lineLimit(4).help(message)
+            }
+            HStack {
+                Spacer()
+                if let job {
+                    Button("取消传包") { job.cancel() }.buttonStyle(KeyButton(compact: true))
+                } else {
+                    Button(finished ? "完成" : "取消") { dismiss() }.buttonStyle(KeyButton(compact: true))
+                    if !finished {
+                        Button("发送并更新") { send() }
+                            .buttonStyle(KeyButton(primary: true, compact: true))
+                            .disabled(model.updating || file == nil)
+                    }
+                }
+            }
+        }
+        .padding(22).frame(width: 516).background(Color.base).tint(Color.sea)
+        .interactiveDismissDisabled(job != nil)
+        .onDisappear { job?.cancel() }
+        .fileImporter(isPresented: $selecting, allowedContentTypes: [.zip]) { result in
+            do { file = try result.get(); message = "" }
+            catch { message = "无法选择该文件，请重新选择。" }
+        }
+    }
+
+    private func send() {
+        guard job == nil, let source = file else { return }
+        progress = nil
+        message = ""
+        job = Task { @MainActor in
+            defer { job = nil }
+            do {
+                let reply = try await model.transferWindowsUpdate(to: device, local: source) { status, fraction in
+                    message = status
+                    progress = fraction
+                }
+                message = reply
+                finished = true
+            } catch {
+                if Task.isCancelled {
+                    message = "已取消本机传输。若对方已收到完整安装包，请用「查询状态」确认结果。"
+                } else { message = error.localizedDescription }
+            }
+        }
     }
 }

@@ -16,6 +16,24 @@ import Security
     private var heartbeat: (number: UInt32, time: TimeInterval)?
     private var sequence: UInt32 = 0
     public private(set) var rtt: Int?
+    public private(set) var encoderLabel: String?
+    private var firstFrame = true
+
+    // The first access unit may carry a user_data_unregistered SEI after
+    // the AUD. Older hosts omit it. Never display arbitrary peer text.
+    nonisolated static func encoderName(in frame: Data) -> String? {
+        let marker = [UInt8]([0, 0, 0, 1, 6, 5, 18]) + Array("MiTVCastEncoder1".utf8)
+        let prefix = Array(frame.prefix(32))
+        let start: Int
+        if prefix.starts(with: [0, 0, 0, 1, 9]) { start = 6 }
+        else if prefix.starts(with: [0, 0, 1, 9]) { start = 5 }
+        else { return nil }
+        let pos = start + marker.count
+        guard prefix.count >= pos + 3, prefix[start..<pos].elementsEqual(marker), prefix[pos + 2] == 0x80,
+              let source = [1: "DXGI", 2: "GDI"][Int(prefix[pos])],
+              let codec = [1: "NVENC", 2: "QSV", 3: "AMF", 4: "x264"][Int(prefix[pos + 1])] else { return nil }
+        return source + " · " + codec
+    }
 
     public init(_ invitation: DesktopInvitation) {
         offer = invitation
@@ -103,7 +121,12 @@ import Security
                 continue
             }
             guard (5...8_388_608).contains(length) else { throw PeerFailure("桌面帧长度无效。") }
-            return try await read(length)
+            let frame = try await read(length)
+            if firstFrame {
+                firstFrame = false
+                encoderLabel = Self.encoderName(in: frame)
+            }
+            return frame
         }
     }
 

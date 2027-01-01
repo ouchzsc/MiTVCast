@@ -1,7 +1,9 @@
 using Microsoft.Win32;
 using System.IO;
+using System.Net;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
 namespace MiTVCast;
@@ -14,29 +16,44 @@ public partial class MainWindow
     private bool peerUpdating, quitting, trayExplained;
     private DesktopShare? desktopShare;
     private string updateReport = "";
-    private DateTime checkAfter, updateAfter;
+    private PeerLanUpdate? lanUpdate;
+    private string UpdateReport => lanUpdate?.Status ?? updateReport;
+    private DateTime checkAfter, updateAfter, lanUpdateAfter;
     private Task<string?>? lastCheck;
 
     internal void PrepareForUpdateExit() => quitting = true;
 
     private void ConfigurePeers()
     {
-        peers = new PeerHost(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "MiTVCast", "peers.bin"), HandlePeerAsync);
+        peers = new PeerHost(UpgradeProfile.SettingsFile, HandlePeerAsync, acceptLanUpdate: AcceptLanUpdate);
         var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
         ContentRendered += FirstRender;
         void FirstRender(object? sender, EventArgs argsIgnored)
         {
             ContentRendered -= FirstRender;
+            bool restored = false;
             try
             {
-                peers.Restore();
+                peers.Restore(App.ExpectedProfile);
+                if (App.ExpectedProfile != null) UpgradeProfile.ConfirmRestored();
+                restored = true;
                 RenderTray();
                 if (args.Contains("--setup-peers")) ShowPeers(this, new RoutedEventArgs());
                 else if (args.Contains("--background") && tray != null) Hide();
                 if (args.Contains("--updated") && peers.Enabled && PeerLogin.Enabled) PeerLogin.Set(true);
             }
-            catch (Exception ex) { Message("无法恢复电脑互控。" + ex.Message); }
+            catch (Exception ex)
+            {
+                if (App.ExpectedProfile != null && !restored)
+                {
+                    // The parent will roll back. Do not leave an unconfigured
+                    // upgraded process advertising a new identity.
+                    quitting = true;
+                    Application.Current.Shutdown(1);
+                    return;
+                }
+                Message("无法恢复电脑互控。" + ex.Message);
+            }
         }
         Closing += (_, e) =>
         {
@@ -151,15 +168,17 @@ public partial class MainWindow
         {
             case "desk1": return await ShareDesktopAsync(sender);
             case "status":
-                var version = typeof(MainWindow).Assembly.GetName().Version.ToString(3);
                 string state = playback == null ? "未投屏" : playback.State == PlaybackState.Paused ? "已暂停" :
                     playback.State == PlaybackState.Playing ? "正在播放" : "正在连接";
-                return $"Windows {version} · {state}" + (updateReport == "" ? "" : " · " + updateReport);
+                string report = UpdateReport;
+                string desktop = peers.AllowsUpdate(sender) && !peerUpdating
+                    ? " · " + await Task.Run(DesktopNetwork.Summary) : "";
+                return $"Windows {VersionNumber} · {state}" + desktop + (report == "" ? "" : " · " + report);
             case "show":
                 Reveal();
                 return "已显示 MiTVCast 窗口";
             case "check":
-                if (peerUpdating) return updateReport;
+                if (peerUpdating) return UpdateReport;
                 try
                 {
                     // Share the same release lookup across every requesting computer, including
@@ -174,7 +193,7 @@ public partial class MainWindow
                 }
                 catch { throw new IOException("未能检查更新，请确认对方可以连接 GitHub。"); }
             case "update":
-                if (peerUpdating) return updateReport;
+                if (peerUpdating) return UpdateReport;
                 if (!CanRestart(sender)) throw new IOException("请等投屏、远程桌面或当前操作结束后再更新。");
                 if (DateTime.UtcNow < updateAfter) return updateReport + " · 2 分钟内不重复检查";
                 updateAfter = DateTime.UtcNow.AddMinutes(2);
@@ -213,9 +232,82 @@ public partial class MainWindow
     private bool CanRestart(string sender) => !lifetime.IsCancellationRequested && peers?.AllowsUpdate(sender) == true &&
         playback == null && inspecting == null && !busy && !dragging && desktopShare == null;
 
+    private bool CanRestartFromMac(string sender, IPAddress ip)
+    {
+        if (!CanRestart(sender) || peers?.AllowsLanUpdate(sender, ip) != true || quitting) return false;
+        try
+        {
+            var networks = Discovery.LanAddresses();
+            return !networks.Any(n => n.local.Equals(ip)) &&
+                networks.Any(n => ReceiverBrowser.IsLanHost(ip, n.local, n.mask));
+        }
+        catch (Exception) { return false; } // A disappearing adapter cannot authorize a transfer.
+    }
+
+    private void AcceptLanUpdate(string sender, IPAddress ip, LanRelease release)
+    {
+        if (peerUpdating) throw new IOException("Windows 正在更新 MiTVCast，请稍后查看状态。");
+        if (!CanRestartFromMac(sender, ip))
+            throw new IOException("请确认双方仍在同一局域网，且 Windows 没有投屏、远程桌面或其他操作。");
+        var offer = new PeerLanUpdate(ip, release);
+        if (offer.Release == null)
+        {
+            updateReport = "当前版本无需升级";
+            return;
+        }
+        if (DateTime.UtcNow < lanUpdateAfter) throw new IOException("请在上次局域网更新请求 2 分钟后重试。");
+        lanUpdateAfter = DateTime.UtcNow.AddMinutes(2);
+        peerUpdating = true;
+        lanUpdate = offer;
+        _ = UpgradeFromMacAsync(peers!, sender, ip, offer);
+    }
+
+    private async Task UpgradeFromMacAsync(PeerHost host, string sender, IPAddress ip, PeerLanUpdate offer)
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        bool Allowed()
+        {
+            if (!cancel.IsCancellationRequested && !CanRestartFromMac(sender, ip)) cancel.Cancel();
+            return !cancel.IsCancellationRequested;
+        }
+        void Recheck() => Allowed();
+        // A permission or address change latches cancellation even if the peer
+        // immediately reappears. The timer also catches stale discovery and playback.
+        host.Changed += Recheck;
+        timer.Tick += (_, _) => Recheck();
+        timer.Start();
+        try
+        {
+            await Task.Yield(); // send the signed acknowledgement before fetching the ZIP
+            updateReport = await PeerUpdater.InstallAsync(Allowed, host.ProfileToken, offer, cancel.Token);
+        }
+        catch (Exception) when (cancel.IsCancellationRequested)
+        {
+            updateReport = "局域网更新已取消 · 连接、权限或 Windows 使用状态已变化";
+        }
+        catch (OperationCanceledException)
+        {
+            updateReport = "局域网更新失败 · 请求超时，请检查 Mac 和局域网连接";
+        }
+        catch (Exception ex)
+        {
+            // Do not send exceptions, local paths or transfer tokens to status callers.
+            updateReport = "局域网更新失败 · " + offer.Failure;
+            if (!lifetime.IsCancellationRequested) Message("局域网更新失败。" + ex.Message);
+        }
+        finally
+        {
+            timer.Stop();
+            host.Changed -= Recheck;
+            lanUpdate = null;
+            peerUpdating = false;
+        }
+    }
+
     private async Task UpgradeAsync(string sender)
     {
-        try { updateReport = await PeerUpdater.InstallAsync(() => CanRestart(sender)); }
+        try { updateReport = await PeerUpdater.InstallAsync(() => CanRestart(sender), peers!.ProfileToken); }
         catch (Exception ex)
         {
             updateReport = "更新失败，请在本机查看提示";

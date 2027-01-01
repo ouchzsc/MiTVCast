@@ -4,82 +4,6 @@ using System.Text;
 
 namespace MiTVCast;
 
-// The installation owns one P-256 identity. Only Export() is stored, inside the
-// current user's DPAPI-protected file. The wire contains the public point only.
-internal sealed class PeerIdentity : IDisposable
-{
-    private readonly ECDsa signer;
-    private readonly byte[] point;
-    public string Id { get; }
-    public string ShortId => Id.Substring(0, 8).ToUpperInvariant();
-
-    private PeerIdentity(ECDsa key)
-    {
-        signer = key;
-        var p = key.ExportParameters(false);
-        point = new byte[] { 4 }.Concat(p.Q.X!).Concat(p.Q.Y!).ToArray();
-        Id = Fingerprint(point);
-    }
-
-    public static PeerIdentity Generate()
-    {
-#if NETFRAMEWORK
-        // Explicitly allow exporting this unnamed, transient key once into the DPAPI store.
-        using var key = CngKey.Create(CngAlgorithm.ECDsaP256, null, new CngKeyCreationParameters
-        {
-            ExportPolicy = CngExportPolicies.AllowPlaintextExport
-        });
-        return new PeerIdentity(new ECDsaCng(key));
-#else
-        return new PeerIdentity(ECDsa.Create(ECCurve.NamedCurves.nistP256));
-#endif
-    }
-
-    private static ECParameters Coordinates(byte[] bytes) => new()
-    {
-        Curve = ECCurve.NamedCurves.nistP256,
-        Q = new ECPoint { X = bytes.Skip(1).Take(32).ToArray(), Y = bytes.Skip(33).Take(32).ToArray() }
-    };
-
-    public string Export() => Convert.ToBase64String(point.Concat(signer.ExportParameters(true).D!).ToArray());
-
-    public static PeerIdentity Import(string encoded)
-    {
-        var bytes = Convert.FromBase64String(encoded);
-        if (bytes.Length != 97 || bytes[0] != 4) throw new CryptographicException("电脑身份记录无效。");
-        var p = Coordinates(bytes);
-        p.D = bytes.Skip(65).ToArray();
-        return new PeerIdentity(ECDsa.Create(p));
-    }
-
-    internal static string Hex(byte[] data) => BitConverter.ToString(data).Replace("-", "").ToLowerInvariant();
-    private static string Fingerprint(byte[] point)
-    {
-        using var sha = SHA256.Create();
-        return Hex(sha.ComputeHash(point).Take(16).ToArray());
-    }
-
-    public string Proof(string header) => Convert.ToBase64String(point) + "." +
-        Convert.ToBase64String(signer.SignData(Encoding.ASCII.GetBytes(header), HashAlgorithmName.SHA256));
-
-    public static bool Verify(string header, string id, string proof)
-    {
-        if (proof.Length != 177 || proof[88] != '.') return false;
-        try
-        {
-            var pub = Convert.FromBase64String(proof.Substring(0, 88));
-            var signature = Convert.FromBase64String(proof.Substring(89));
-            if (pub.Length != 65 || pub[0] != 4 || signature.Length != 64 || Fingerprint(pub) != id ||
-                Convert.ToBase64String(pub) + "." + Convert.ToBase64String(signature) != proof) return false;
-            using var verifier = ECDsa.Create(Coordinates(pub));
-            return verifier.VerifyData(Encoding.ASCII.GetBytes(header), signature, HashAlgorithmName.SHA256);
-        }
-        catch (Exception ex) when (ex is FormatException or CryptographicException or ArgumentException) { return false; }
-    }
-
-    public void Dispose() => signer.Dispose();
-}
-
 // MC2 accepts no filenames, URLs, command lines or remote file data.
 internal sealed class PeerPacket
 {
@@ -105,6 +29,7 @@ internal sealed class PeerPacket
 
     internal static bool ValidHex(string s, int size = 32) => s.Length == size &&
         s.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
     internal static string RandomHex()
     {
         var bytes = new byte[16];
@@ -150,6 +75,7 @@ internal sealed class PeerPacket
         bool valid = f[5] switch
         {
             "find" or "status" or "show" or "play" or "pause" or "resume" or "stop" or "check" or "update" or "desk1" => value == "",
+            "lanup1" => LanRelease.Parse(value) != null,
             "here" => value is "Mac,0" or "Mac,1" or "Mac,2" or "Windows,0" or "Windows,1" or "Windows,2",
             "ok" or "err" => true,
             _ => false

@@ -77,8 +77,12 @@ internal static class Program
     {
         ReceiverBrowserTests.Run(Check);
         PeerPacketTests.Run(Check);
+        DesktopAdapterTests.Run(Check);
+        DesktopEncodingTests.Run(Check);
         DesktopVideoTests.Run(Check);
         DesktopNetworkTests.Run(Check);
+        UpgradeContextTests.Run(Check);
+        UpgradeProfileTests.Run(folder, Check);
         DesktopWireTests.Run(Check);
         await PeerHostTests.RunAsync(folder, Check);
         PeerReleaseTests.Run();

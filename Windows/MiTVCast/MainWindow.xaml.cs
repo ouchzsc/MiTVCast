@@ -12,6 +12,9 @@ namespace MiTVCast;
 
 public partial class MainWindow : Window
 {
+    private static string VersionNumber { get; } = typeof(MainWindow).Assembly.GetName().Version.ToString(3);
+    internal static string VersionLabel => "v" + VersionNumber;
+
     private readonly Func<CancellationToken, Task<Renderer[]>> discover;
     private readonly CancellationTokenSource lifetime = new();
     private readonly DispatcherTimer refreshTimer = new();
@@ -53,6 +56,7 @@ public partial class MainWindow : Window
             Render();
         };
         InitializeComponent();
+        VersionText.Text = VersionLabel;
         var icon = BitmapFrame.Create(new Uri("pack://application:,,,/MiTVCast;component/MiTVCast.ico"));
         Icon = icon;
         Logo.Source = icon.Decoder.Frames.OrderBy(f => Math.Abs(f.PixelWidth - 64)).First();

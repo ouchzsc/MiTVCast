@@ -4,6 +4,7 @@
     <UseWPF>true</UseWPF>
   </PropertyGroup>
   <ItemGroup>
+    <Reference Include="System.Security" />
     <ProjectReference Include="../MiTVCast/MiTVCast.csproj" />
   </ItemGroup>
 </Project>

@@ -38,9 +38,18 @@ internal static class PeerHostTests
         string bFile = Path.Combine(root, "b.bin");
         var calls = new List<string>();
         Task<string> Dispatch(string id, string op) { calls.Add(op); return Task.FromResult(op + " succeeded"); }
+        const string identifier = "5D593BDF-AF31-41AC-94E3-3DF276ADB801";
+        string offer = $"49152,{identifier},1.9.2,3,{new string('a', 64)},{Convert.ToBase64String(new byte[64])}";
+        var received = new List<(string id, IPAddress address, int port, Guid token)>();
+        bool busy = false;
+        void Accept(string id, IPAddress address, LanRelease release)
+        {
+            if (busy) throw new IOException("正在投屏。");
+            received.Add((id, address, release.Port, release.Token));
+        }
         try
         {
-            using var a = new PeerHost(aFile, Dispatch, one);
+            using var a = new PeerHost(aFile, Dispatch, one, Accept);
             using var b = new PeerHost(bFile, Dispatch, two);
             a.Restore();
             b.Restore();
@@ -49,20 +58,52 @@ internal static class PeerHostTests
             check(a.Enabled && b.Enabled && one.Ready && two.Ready, "automatic discovery at first launch");
             var target = b.Devices.Single();
             using var identity = PeerIdentity.Import(PeerSettings.Read(bFile).Identity);
-            byte[] Signed(string op) => PeerPacket.Create(identity, target.Id, PeerPacket.RandomHex(), op, b.Name, "", PeerPacket.Now);
+            byte[] Signed(string op, string value = "") =>
+                PeerPacket.Create(identity, target.Id, PeerPacket.RandomHex(), op, b.Name, value, PeerPacket.Now);
+            PeerPacket? Reply() => PeerPacket.Parse(one.Last, identity.Id, PeerPacket.Now);
             two.Send(one.Address, Signed("show"));
-            check(!calls.Any(), "signed command without prior challenge response does not execute");
+            two.Send(one.Address, Signed("lanup1", offer));
+            check(!calls.Any() && !received.Any(), "signed command without prior challenge response does not execute");
             a.Discover();
             var sender = a.Devices.Single();
             two.Send(one.Address, Signed("desk1"));
             check(!calls.Any() && !a.CanShareWith(sender.Id, two.Address),
                 "a Windows peer cannot start a Mac desktop session");
+            two.Send(one.Address, Signed("lanup1", offer));
+            check(!received.Any() && Reply()?.Op == "err", "Windows cannot offer a Mac LAN update");
             sender.Platform = "Mac";
             check(a.CanShareWith(sender.Id, two.Address) && !a.CanShareWith(sender.Id, one.Address),
                 "desktop requests are bound to the discovered Mac address");
             a.Grant(sender, PeerAccess.None);
             check(!a.CanShareWith(sender.Id, two.Address), "revocation stops desktop access");
+            a.Grant(sender, PeerAccess.Control);
+            two.Send(one.Address, Signed("lanup1", offer));
+            check(!received.Any() && Reply()?.Op == "err" && !a.AllowsLanUpdate(sender.Id, two.Address),
+                "Control permission alone cannot authorize a LAN update");
             a.Grant(sender, PeerAccess.Update);
+            busy = true;
+            two.Send(one.Address, Signed("lanup1", offer));
+            check(!received.Any() && Reply() is { Op: "err", Value: "正在投屏。" }, "Busy receiver signs a specific refusal");
+            busy = false;
+            var lan = Signed("lanup1", offer);
+            two.Send(one.Address, lan);
+            var accepted = one.Last;
+            two.Send(one.Address, lan);
+            check(received.Count == 1 && received[0].id == sender.Id && received[0].address.Equals(two.Address) &&
+                received[0].port == 49152 && received[0].token == Guid.Parse(identifier) &&
+                Reply() is { Op: "ok", Value: "LAN1" } && accepted.SequenceEqual(one.Last) && !calls.Any(),
+                "LAN1 acknowledges a single typed transfer bound to the discovered Mac IP");
+            check(a.AllowsLanUpdate(sender.Id, two.Address) && !a.AllowsLanUpdate(sender.Id, one.Address),
+                "Transfer authorization remains scoped to the discovered address");
+            var address = two.Address;
+            two.Address = IPAddress.Parse("192.168.1.142");
+            two.Send(one.Address, Signed("lanup1", offer));
+            two.Address = address;
+            sender.LastSeen -= 16;
+            two.Send(one.Address, Signed("lanup1", offer));
+            check(received.Count == 1 && !a.AllowsLanUpdate(sender.Id, two.Address),
+                "Changed address or expired discovery cannot authorize transfer");
+            sender.LastSeen = PeerPacket.Now;
             sender.Platform = "Windows";
             check(target.RemoteAccess == PeerAccess.Update && sender.RemoteAccess == PeerAccess.Update &&
                 target.Online && sender.Online, "mutual control and update enabled after signed discovery");

@@ -207,7 +207,8 @@ private struct Movie: Sendable {
         guard info.st_size > 0 else { throw ServerError.empty }
         size = info.st_size
         mimeType = source == nil ? VideoServer.mimeType(for: file) : "video/mp2t"
-        let ext = source != nil ? "ts" : (mimeType == "application/octet-stream" ? "bin" : file.pathExtension.lowercased())
+        let suffix = file.pathExtension.lowercased()
+        let ext = source != nil ? "ts" : (mimeType == "application/octet-stream" && suffix != "zip" ? "bin" : suffix)
         path = "/\(UUID().uuidString)/video.\(ext)"
     }
 

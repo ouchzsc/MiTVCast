@@ -13,7 +13,7 @@ enum PeerUpdater {
     }()
 
     private static func latest() async throws -> PeerRelease? {
-        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        guard let version = AppVersion.number
         else { throw Problem("请使用已打包的 MiTVCast.app 检查更新。") }
         let (data, response) = try await session.data(from: PeerRelease.endpoint)
         guard (response as? HTTPURLResponse)?.statusCode == 200, response.url == PeerRelease.endpoint
@@ -22,6 +22,39 @@ enum PeerUpdater {
     }
 
     static func check() async throws -> String? { try await latest()?.version }
+
+    static func sendWindowsPackage(to device: PeerComputer, local: URL, link: PeerControl,
+                                   report: @MainActor (String, Double?) -> Void) async throws -> String {
+        guard !installing else { throw Problem("已有更新正在进行。") }
+        installing = true
+        defer { installing = false }
+        report("正在核对本机构建签名和 ZIP 的 SHA-256…", nil)
+        try Task.checkCancellation()
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appending(path: "MiTVCast-Transfer-" + UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false,
+                                    attributes: [.posixPermissions: 0o700])
+        let notifications = NotificationCenter.default
+        let observer = notifications.addObserver(forName: NSApplication.willTerminateNotification,
+                                                 object: nil, queue: .main) { _ in
+            try? FileManager.default.removeItem(at: folder)
+        }
+        defer {
+            notifications.removeObserver(observer)
+            try? manager.removeItem(at: folder)
+        }
+
+        let scoped = local.startAccessingSecurityScopedResource()
+        defer { if scoped { local.stopAccessingSecurityScopedResource() } }
+        let (release, copy) = try await LANRelease.snapshotWindowsPackage(local, in: folder)
+        try Task.checkCancellation()
+        report("正在等待 Windows 接收 \(release.version) 完整版…", nil)
+        return try await link.transferUpdate(copy, release: release, to: device) { fraction in
+            let progress = min(1, max(0, fraction))
+            if progress >= 1 { report("文件已发送，正在等待 Windows 校验并确认…", nil) }
+            else { report("正在发送 \(release.version) 完整版（\(Int(progress * 100))%）", progress) }
+        }
+    }
 
     static func install(canRestart: @escaping @MainActor () -> Bool) async throws -> String {
         guard !installing else { throw Problem("已在更新 MiTVCast。") }

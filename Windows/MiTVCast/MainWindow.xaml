@@ -125,6 +125,8 @@
             </Button>
             <Image x:Name="Logo" Width="40" Height="40" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
             <TextBlock Text="MiTVCast" FontWeight="Bold" FontSize="24" VerticalAlignment="Center"/>
+            <TextBlock x:Name="VersionText" FontSize="13" Foreground="{StaticResource Muted}"
+                       HorizontalAlignment="Left" VerticalAlignment="Center" Margin="9,4,0,0"/>
         </DockPanel>
 
         <Grid Grid.Row="1">

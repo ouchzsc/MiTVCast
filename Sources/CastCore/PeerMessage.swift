@@ -73,6 +73,12 @@ struct PeerMessage {
         switch op {
         case "here": return ["Mac,0", "Mac,1", "Mac,2", "Windows,0", "Windows,1", "Windows,2"].contains(value)
         case "desk1": return value.isEmpty
+        case "lanup1":
+            let parts = value.split(separator: ",", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3, let port = UInt16(parts[0]), port >= 49152, String(port) == parts[0],
+                  let token = UUID(uuidString: String(parts[1])) else { return false }
+            return token.uuidString == parts[1] && parts[1] != "00000000-0000-0000-0000-000000000000" &&
+                   (try? LANRelease.fields(String(parts[2]))) != nil
         case "ok", "err": return true
         default: return PeerCommand(rawValue: op) != nil && value.isEmpty
         }

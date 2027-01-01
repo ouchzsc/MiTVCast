@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>1.9.0</Version>
+    <Version>1.9.2</Version>
     <ApplicationIcon>../MiTVCast/MiTVCast.ico</ApplicationIcon>
     <Description>MiTVCast 当前用户安装程序</Description>
     <PackageZip Condition="'$(PackageZip)' == ''">$(MSBuildThisFileDirectory)../../dist/MiTVCast-win-x64.zip</PackageZip>
@@ -11,6 +11,9 @@
     <Reference Include="System.Drawing" />
     <Reference Include="System.Security" />
     <Compile Include="../MiTVCast/DesktopNetwork.cs" Link="DesktopNetwork.cs" />
+    <Compile Include="../MiTVCast/PeerProfile.cs" Link="PeerProfile.cs" />
+    <Compile Include="../MiTVCast/UpgradeProfile.cs" Link="UpgradeProfile.cs" />
+    <Compile Include="../MiTVCast/UpgradeContext.cs" Link="UpgradeContext.cs" />
     <Reference Include="System.IO.Compression" />
     <EmbeddedResource Include="$(PackageZip)" LogicalName="MiTVCast.zip" />
   </ItemGroup>

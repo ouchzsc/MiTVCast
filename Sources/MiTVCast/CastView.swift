@@ -11,7 +11,10 @@ struct CastView: View {
             HStack(spacing: 10) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable().frame(width: 46, height: 46).padding(.leading, -5)
-                Text("MiTVCast").font(.system(size: 23, weight: .bold, design: .rounded))
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("MiTVCast").font(.system(size: 23, weight: .bold, design: .rounded))
+                    AppVersionLabel()
+                }
                 Spacer()
                 Button { showComputers = true } label: {
                     Label("电脑互控", systemImage: "desktopcomputer.and.macbook")

@@ -43,6 +43,14 @@ public final class PeerControl {
         let created: Int64
         var timeout: Int64 { command == .check ? 40 : (command == .play ? 24 : 10) }
     }
+    private final class Transfer {
+        let nonce = PeerMessage.randomID()
+        let server = VideoServer()
+        let id, address: String
+        var reply, status: PeerMessage?
+        var query: String?
+        init(_ id: String, _ address: String) { self.id = id; self.address = address }
+    }
     private struct Reply {
         let data: Data
         let expires: Int64
@@ -85,6 +93,7 @@ public final class PeerControl {
     @ObservationIgnored private var nextDiscovery: Int64 = 0
     @ObservationIgnored private var desktopRequest: (nonce: String, id: String, address: String)?
     @ObservationIgnored private var desktopReply: PeerMessage?
+    @ObservationIgnored private var transfer: Transfer?
     @ObservationIgnored private var loadFailed = false
     private let identity: PeerIdentity
     private var state: State
@@ -162,6 +171,8 @@ public final class PeerControl {
     }
 
     public func stop() {
+        transfer?.server.stop()
+        transfer = nil
         desktopRequest = nil
         desktopReply = nil
         enabled = false
@@ -221,7 +232,7 @@ public final class PeerControl {
     }
 
     func openDesktop(_ selection: PeerComputer, networks: () -> PeerDatagram.LAN) async throws -> DesktopInvitation {
-        guard desktopRequest == nil, let target = desktopDestination(for: selection, on: networks()) else {
+        guard transfer == nil, desktopRequest == nil, let target = desktopDestination(for: selection, on: networks()) else {
             throw PeerFailure("电脑离线、权限已关闭或有其他桌面正在连接。")
         }
         let nonce = PeerMessage.randomID()
@@ -258,6 +269,107 @@ public final class PeerControl {
         return DesktopDestination(platform: peer.platform, address: peer.address, on: lan)
     }
 
+    /// Only the private, verified snapshot from LANRelease is offered. The
+    /// receiver independently verifies the offline signature before downloading.
+    public func transferUpdate(_ file: URL, release: LANRelease, to selection: PeerComputer,
+                               progress: @MainActor (Double) -> Void) async throws -> String {
+        try await transferUpdate(file, release: release, to: selection, networks: { .current() }, serve: { server, local, remote in
+            try await server.start(file: file, localIP: local, tvIP: remote)
+        }, progress: progress)
+    }
+
+    func transferUpdate(_ file: URL, release: LANRelease, to selection: PeerComputer, networks: () -> PeerDatagram.LAN,
+                        serve: (VideoServer, String, String) async throws -> URL,
+                        progress: @MainActor (Double) -> Void) async throws -> String {
+        try Task.checkCancellation()
+        let id = selection.id
+        func route() -> PeerDatagram.LAN.Network? {
+            let lan = networks()
+            guard selection.canUpdate, active(id, at: now())?.access == 2,
+                  let target = desktopDestination(for: selection, on: lan),
+                  let host = lan.targets(for: target.address).first else { return nil }
+            return lan.networks.filter { $0.index == host.index && $0.contains(host.address) }.max { $0.mask < $1.mask }
+        }
+        guard transfer == nil, desktopRequest == nil, !waiting(id), let address = selection.address,
+              let network = route() else { throw PeerFailure("请确认 Windows 在线、允许更新且当前没有其他请求。") }
+        guard file.isFileURL, file.pathExtension == "zip",
+              let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size == release.size
+        else { throw PeerFailure("无法读取 Windows 完整版 ZIP。") }
+        let local = PeerDatagram.LAN.string(in_addr(s_addr: network.local.bigEndian))
+        let job = Transfer(id, address)
+        transfer = job
+        defer {
+            job.server.stop()
+            if transfer === job { transfer = nil }
+        }
+        let url: URL
+        do { url = try await serve(job.server, local, address) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw PeerFailure("无法启动局域网传输，请检查 Mac 的本地网络权限。") }
+        guard let port = url.port, url.lastPathComponent == "video.zip" else { throw PeerFailure("更新包地址无效。") }
+        let offer = "\(port),\(url.deletingLastPathComponent().lastPathComponent),\(release.manifest)"
+        let wire = PeerMessage.encode(from: identity, to: id, at: now(), nonce: job.nonce,
+                                      op: "lanup1", name: name, value: offer)
+        guard !wire.isEmpty else { throw PeerFailure("无法分配局域网传输端口，请重试。") }
+        let start = ContinuousClock.now
+        var retry = 0, nextQuery = start, nextRouteCheck = start
+        var sent: Int64 = -1
+        var complete: ContinuousClock.Instant?
+        while ContinuousClock.now - start < .seconds(180) {
+            try Task.checkCancellation()
+            guard transfer === job else { throw CancellationError() }
+            let instant = ContinuousClock.now
+            if instant >= nextRouteCheck {
+                guard route() == network else { throw PeerFailure("电脑离线、地址或更新权限已变化，已停止传输。") }
+                nextRouteCheck = instant + .milliseconds(500)
+            }
+            if job.reply == nil {
+                let delays = [0, 1, 3, 6]
+                if retry < delays.count, instant - start >= .seconds(delays[retry]) {
+                    send(wire, address)
+                    retry += 1
+                }
+                if instant - start >= .seconds(10) {
+                    throw PeerFailure("未收到响应。Windows 需要 1.9.1 或更高版本，旧版请先用「更新对方」。")
+                }
+            }
+            if let reply = job.reply {
+                guard reply.op == "ok", reply.value == "LAN1" else { throw PeerFailure(reply.value) }
+                let count = job.server.bytesSent
+                if count != sent {
+                    sent = count
+                    progress(min(1, Double(count) / Double(size)))
+                }
+                if count >= size && complete == nil {
+                    complete = instant
+                    nextQuery = instant + .milliseconds(300)
+                }
+                // Status uses a separate nonce so a previous update cannot
+                // acknowledge this offer or end the current transfer.
+                if let status = job.status {
+                    job.status = nil
+                    let text = status.value
+                    if status.op == "err" || text.contains("局域网更新失败") || text.contains("局域网更新已取消") {
+                        throw PeerFailure(text)
+                    }
+                    if text.hasSuffix("当前版本无需升级") || text.contains("正在准备重启至 MiTVCast") { return text }
+                }
+                if let complete, instant - complete >= .seconds(2) {
+                    return "更新包已发出。请在 Windows 重启 MiTVCast 后点「查询状态」确认版本。"
+                }
+                if instant >= nextQuery {
+                    let nonce = PeerMessage.randomID()
+                    job.query = nonce
+                    send(PeerMessage.encode(from: identity, to: id, at: now(), nonce: nonce,
+                                            op: "status", name: name), address)
+                    nextQuery = instant + .seconds(2)
+                }
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw PeerFailure("局域网传输超时，请检查 Windows 的更新状态和 Mac 防火墙。")
+    }
+
     public func setControl(_ allowed: Bool, for id: String) {
         guard (access(id) > 0) != allowed else { return }
         setAccess(allowed ? 1 : 0, for: id)
@@ -287,7 +399,7 @@ public final class PeerControl {
     public func waiting(_ id: String) -> Bool { pending.values.contains { $0.target == id } }
 
     public func request(_ command: PeerCommand, from id: String) {
-        guard enabled, !waiting(id), let peer = active(id, at: now()), peer.access >= (command == .update ? 2 : 1) else { return }
+        guard enabled, transfer?.id != id, !waiting(id), let peer = active(id, at: now()), peer.access >= (command == .update ? 2 : 1) else { return }
         let nonce = PeerMessage.randomID(), time = now()
         let data = PeerMessage.encode(from: identity, to: id, at: time, nonce: nonce, op: command.rawValue, name: name)
         pending[nonce] = Request(target: id, address: peer.address, command: command, wire: data, created: time)
@@ -348,6 +460,17 @@ public final class PeerControl {
             return
         }
         if msg.op == "ok" || msg.op == "err" {
+            if let job = transfer, job.id == id, job.address == ip {
+                if job.nonce == msg.nonce {
+                    if job.reply == nil { job.reply = msg }
+                    return
+                }
+                if job.query == msg.nonce {
+                    job.query = nil
+                    job.status = msg
+                    return
+                }
+            }
             if let request = desktopRequest, request.nonce == msg.nonce, request.id == id, request.address == ip {
                 if desktopReply == nil { desktopReply = msg }
                 return

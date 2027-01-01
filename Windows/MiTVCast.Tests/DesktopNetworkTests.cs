@@ -1,4 +1,7 @@
+using System.IO;
 using System.Net;
+using System.Text;
+using Access = MiTVCast.DesktopNetwork.Access;
 
 namespace MiTVCast.Tests;
 
@@ -18,6 +21,43 @@ internal static class DesktopNetworkTests
         var first = Network() ?? throw new Exception("Missing private network.");
         check(first.Local.Equals(lan) && first.Mask.Equals(mask) && first.Name == "家庭", "one private profile");
         check(Network("192.168.1.147")?.Id == first.Id, "DHCP preserves network identity");
+        var saved = DesktopNetwork.ParseId(Encoding.ASCII.GetBytes(first.Id));
+        check(saved == first.Id && DesktopNetwork.Evaluate(saved, Network("192.168.1.147"), false) == Access.Authorized,
+            "Existing desktop-network v1 binding remains authorized after DHCP");
+        foreach (string invalid in new[]
+        {
+            "", "invalid", first.Id + " ", " " + first.Id, first.Id.Replace(':', '/'),
+            new string('A', 32) + ":" + adapter.ToString("N"),
+            Guid.Empty.ToString("N") + ":" + adapter.ToString("N"),
+            profile.ToString("N") + ":" + Guid.Empty.ToString("N"),
+            profile.ToString("D") + ":" + adapter.ToString("D"),
+            new string('z', 32) + ":" + adapter.ToString("N")
+        })
+        {
+            try
+            {
+                DesktopNetwork.ParseId(Encoding.ASCII.GetBytes(invalid));
+                throw new Exception("Accepted malformed desktop grant.");
+            }
+            catch (IOException ex)
+            {
+                check(ex.Message == "无法读取或解密已保存的桌面授权。" && ex.InnerException == null,
+                    "Reject noncanonical grants without exposing saved values");
+            }
+        }
+        check(DesktopNetwork.Evaluate(null, first, false) == Access.NotSaved &&
+            DesktopNetwork.Evaluate(saved, first, true) == Access.Unreadable &&
+            DesktopNetwork.Evaluate(saved, null, false) == Access.NoNetwork &&
+            DesktopNetwork.Evaluate(saved, Network(category: 0), false) == Access.NoNetwork,
+            "Missing, revoked, inaccessible and ineligible desktop grants never authorize");
+        check(DesktopNetwork.Evaluate(saved, DesktopNetwork.Choose(Guid.NewGuid(), lan, mask, single), false) == Access.Mismatch &&
+            DesktopNetwork.Evaluate(saved, DesktopNetwork.Choose(adapter, lan, mask,
+                new[] { (Guid.NewGuid(), "家庭", 1, 0x40) }), false) == Access.Mismatch,
+            "Different adapters and profiles have a separate diagnostic from a missing grant");
+        var labels = Enum.GetValues(typeof(Access)).Cast<Access>().Select(DesktopNetwork.Describe).ToArray();
+        check(labels.Distinct().Count() == labels.Length && labels.All(s => s.Length < 32 &&
+            !s.Contains(first.Name) && !s.Contains(first.Local.ToString()) && !s.Contains(first.Id) &&
+            !s.Any(char.IsControl)), "Desktop status is short, distinct and free of network identifiers");
         check(DesktopNetwork.Choose(Guid.NewGuid(), lan, mask, single)?.Id != first.Id &&
               DesktopNetwork.Choose(adapter, lan, mask, new[] { (Guid.NewGuid(), "家庭", 1, 0x40) })?.Id != first.Id,
               "same IP or name cannot transfer a desktop grant to another NIC or profile");

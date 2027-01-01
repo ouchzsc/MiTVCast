@@ -26,24 +26,30 @@ internal partial class DesktopWindow : Window
         displayed = null;
         try
         {
-            var active = DesktopNetwork.Current();
-            bool saved = DesktopNetwork.HasGrant;
-            displayed = active ?? DesktopNetwork.Candidate();
-            Revoke.IsEnabled = saved;
-            bool ready = peers.ControlEnabled && MediaTools.Available;
-            State.Text = !peers.ControlEnabled ? "电脑互控已关闭，桌面不可连接" :
-                !MediaTools.Available ? "请使用含 FFmpeg 的完整版" :
-                active != null ? "已允许此专用网络控制桌面" :
-                saved ? "已保存的授权在当前网络不生效" : "尚未授权桌面共享";
+            var (state, candidate) = DesktopNetwork.Inspect(forSelection: true);
+            displayed = candidate;
+            Revoke.IsEnabled = state != DesktopNetwork.Access.NotSaved;
+            bool available = MediaTools.Available;
+            State.Text = DesktopNetwork.Describe(state) + (!peers.ControlEnabled ? " · 电脑互控已关闭" :
+                !available ? " · 请使用含 FFmpeg 的完整版" : "");
+            if (state == DesktopNetwork.Access.Unreadable)
+            {
+                Network.Text = "无法读取或解密授权。请确认使用原 Windows 账户并检查设置权限。确认不再需要原授权后，可先撤销再重新选择。";
+                return;
+            }
             Network.Text = displayed == null
                 ? "未找到唯一可用的专用网络。请使用普通用户权限，连接单一的家庭 Wi-Fi 或有线网络后刷新。"
                 : $"「{displayed.Name}」 · {displayed.Local}  ·  Windows 专用网络";
-            Allow.IsEnabled = ready && displayed != null && active == null;
+            if (state == DesktopNetwork.Access.Mismatch)
+                Network.Text += "\n重新连接原网络和网卡即可沿用授权。允许当前网络会替换原授权。";
+            if (state == DesktopNetwork.Access.Authorized && DesktopShare.LastRequestOffNetwork)
+                Network.Text += "\n上次请求来自其他网段。请让 Mac 连接本机所在的家庭网络。";
+            Allow.IsEnabled = peers.ControlEnabled && available && displayed != null && state != DesktopNetwork.Access.Authorized;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             State.Text = "无法读取桌面授权";
-            Network.Text = ex.Message;
+            Network.Text = "请检查当前 Windows 账户的设置权限，然后刷新网络。";
         }
     }
 

@@ -16,6 +16,7 @@ internal sealed class DesktopNetwork
 {
     private const string Key = @"Software\MiTVCast";
     private const string Value = "DesktopNetworkV1";
+    private const string ReadError = "无法读取或解密已保存的桌面授权。";
     private static readonly byte[] Purpose = Encoding.ASCII.GetBytes("MiTVCast desktop network v1");
     private static volatile bool revoked;
     public string Name { get; }
@@ -31,28 +32,95 @@ internal sealed class DesktopNetwork
         Mask = mask;
     }
 
-    public static bool HasGrant
+    // RegistryKey.GetValue can return its default for an unsupported value or
+    // a failed read. Only ERROR_FILE_NOT_FOUND means there is no saved grant.
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int RegGetValueW(IntPtr key, string subkey, string value, uint flags,
+        out uint kind, [Out] byte[] data, ref int length);
+
+    private static byte[]? ReadGrant()
     {
-        get
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(Key);
-            return key?.GetValue(Value, null, RegistryValueOptions.DoNotExpandEnvironmentNames) != null;
-        }
+        const uint binaryOnly = 0x8; // RRF_RT_REG_BINARY
+        var currentUser = new IntPtr(unchecked((int)0x80000001));
+        var bytes = new byte[4096];
+        int size = bytes.Length;
+        int result = RegGetValueW(currentUser, Key, Value, binaryOnly, out uint kind, bytes, ref size);
+        if (result == 2) return null;
+        if (result != 0 || kind != 3 || size < 1 || size > bytes.Length) throw new IOException(ReadError);
+        Array.Resize(ref bytes, size);
+        return bytes;
     }
 
-    public static DesktopNetwork? Current()
+    public static bool HasGrant => ReadGrant() != null;
+
+    internal static string? ReadSavedId()
     {
         try
         {
-            if (revoked) return null;
-            using var key = Registry.CurrentUser.OpenSubKey(Key);
-            if (key?.GetValue(Value, null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not byte[] grant ||
-                grant.Length is < 1 or > 4096) return null;
-            var choice = Encoding.ASCII.GetString(ProtectedData.Unprotect(grant, Purpose, DataProtectionScope.CurrentUser));
-            var live = Candidate();
-            return !revoked && live?.Id == choice ? live : null;
+            var grant = ReadGrant();
+            if (grant == null) return null;
+            if (revoked) throw new IOException(ReadError); // Deletion failed. Never reuse this value.
+            return ParseId(ProtectedData.Unprotect(grant, Purpose, DataProtectionScope.CurrentUser));
         }
-        catch { return null; } // No registry, DPAPI or network information means no access.
+        catch (Exception) { throw new IOException(ReadError); }
+    }
+
+    internal static string ParseId(byte[] clear)
+    {
+        var id = Encoding.ASCII.GetString(clear);
+        if (id.Length != 65 || id[32] != ':' ||
+            !Guid.TryParseExact(id.Substring(0, 32), "N", out var profile) || profile == Guid.Empty ||
+            !Guid.TryParseExact(id.Substring(33), "N", out var adapter) || adapter == Guid.Empty ||
+            id != profile.ToString("N") + ":" + adapter.ToString("N"))
+            throw new IOException(ReadError);
+        return id;
+    }
+
+    internal enum Access { Unreadable, NotSaved, NoNetwork, Mismatch, Authorized }
+
+    internal static Access Evaluate(string? saved, DesktopNetwork? live, bool disabled) =>
+        saved == null ? Access.NotSaved : disabled ? Access.Unreadable :
+        live == null ? Access.NoNetwork : live.Id != saved ? Access.Mismatch : Access.Authorized;
+
+    // A candidate is for display only until its exact profile and adapter match.
+    internal static (Access State, DesktopNetwork? Network) Inspect(bool forSelection = false)
+    {
+        string? saved;
+        try { saved = ReadSavedId(); }
+        catch (IOException) { return (Access.Unreadable, null); }
+        var live = saved != null || forSelection ? Candidate() : null;
+        return (Evaluate(saved, live, revoked), live);
+    }
+
+    internal static string Describe(Access state) => state switch
+    {
+        Access.NotSaved => "未保存桌面授权",
+        Access.NoNetwork => "已授权，无可用专用网络",
+        Access.Mismatch => "已授权，网络或网卡不匹配",
+        Access.Authorized => "桌面已授权",
+        _ => "桌面授权不可读"
+    };
+
+    internal static string Summary() => Describe(Inspect().State);
+
+    public static DesktopNetwork? Current()
+    {
+        if (revoked) return null;
+        var result = Inspect();
+        return !revoked && result.State == Access.Authorized ? result.Network : null;
+    }
+
+    internal static DesktopNetwork RequireCurrent()
+    {
+        var result = Inspect();
+        if (!revoked && result.State == Access.Authorized && result.Network != null) return result.Network;
+        throw new IOException(result.State switch
+        {
+            Access.NotSaved => "Windows 未保存桌面授权，请在「电脑互控 → 远程桌面」核对并允许专用网络。",
+            Access.NoNetwork => "Windows 已保存桌面授权，但未找到唯一可用的专用网络。请检查家庭网络连接。",
+            Access.Mismatch => "Windows 已保存桌面授权，但当前网络或网卡与授权不匹配。请重新连接原网络。",
+            _ => "Windows 无法读取或解密桌面授权。请在原 Windows 用户账户下检查「电脑互控 → 远程桌面」。"
+        });
     }
 
     public void Allow()

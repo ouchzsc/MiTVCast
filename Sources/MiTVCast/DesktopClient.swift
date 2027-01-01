@@ -6,6 +6,7 @@ import Foundation
     private var receive: Task<Void, Never>?
     private(set) var frames = 0
     var rtt: Int? { stream?.rtt }
+    var encoderLabel: String? { stream?.encoderLabel }
 
     func start(_ invitation: DesktopInvitation, width: Int, height: Int, fps: Int, media: DesktopMedia,
                onFailure: @escaping @MainActor (String) -> Void) async throws -> CGSize {

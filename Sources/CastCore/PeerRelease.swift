@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 /// A release can only originate from this project's public GitHub metadata.
 /// Peers never specify a version, a path, an archive, or a download URL.
@@ -130,5 +131,82 @@ public struct PeerRelease: Sendable {
     private struct Invalid: LocalizedError {
         let errorDescription: String?
         init(_ text: String) { errorDescription = text }
+    }
+}
+
+extension LANRelease {
+    private static func openRegular(_ file: URL, bytes: ClosedRange<Int>, problem: String) throws -> FileHandle {
+        let descriptor = open(file.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard descriptor >= 0 else { throw PeerFailure(problem) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              bytes.contains(Int(info.st_size)) else {
+            Darwin.close(descriptor)
+            throw PeerFailure(problem)
+        }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
+    /// Open each input once. After signature and digest checks only the new
+    /// private copy can be offered, even if the user replaces the original ZIP.
+    public static func snapshotWindowsPackage(_ source: URL, in directory: URL) async throws
+        -> (release: LANRelease, archive: URL) {
+        try Task.checkCancellation()
+        let release = try LANRelease(signatureManifest(for: source))
+        let archive = try await release.copyVerifiedPackage(from: source, in: directory)
+        return (release, archive)
+    }
+
+    static func signatureManifest(for source: URL) throws -> String {
+        guard source.isFileURL, source.pathExtension == "zip" else {
+            throw PeerFailure("请选择本机签名构建的 Windows 完整版 ZIP。")
+        }
+        let signature = try openRegular(source.appendingPathExtension("sig"), bytes: 1...512,
+                                        problem: "找不到有效的 .zip.sig 签名文件，请将它和 ZIP 放在同一目录。")
+        defer { try? signature.close() }
+        guard let bytes = try signature.read(upToCount: 513), bytes.count <= 512,
+              try signature.read(upToCount: 1)?.isEmpty != false,
+              let manifest = String(data: bytes, encoding: .utf8),
+              !manifest.contains(where: { $0.isNewline }) else { throw PeerFailure("本机签名文件格式无效。") }
+        return manifest
+    }
+
+    func copyVerifiedPackage(from source: URL, in directory: URL) async throws -> URL {
+        try Task.checkCancellation()
+        let name = "MiTVCast-Windows-\(version)-FFmpeg.zip"
+        guard directory.isFileURL, source.isFileURL, source.lastPathComponent == name else {
+            throw PeerFailure("请选择签名对应的文件 \(name)。")
+        }
+        let reader = try Self.openRegular(source, bytes: size...size,
+                                          problem: "本机 ZIP 无法读取或大小与签名不符。")
+        defer { try? reader.close() }
+        let copy = directory.appendingPathComponent(name)
+        let output = open(copy.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard output >= 0 else { throw PeerFailure("无法创建更新包的临时副本。") }
+        let writer = FileHandle(fileDescriptor: output, closeOnDealloc: true)
+        var verified = false
+        defer {
+            if !verified {
+                try? writer.close()
+                try? FileManager.default.removeItem(at: copy)
+            }
+        }
+        var hash = SHA256()
+        var remaining = size
+        while remaining > 0 {
+            try Task.checkCancellation()
+            guard let chunk = try reader.read(upToCount: min(remaining, 256 * 1024)), !chunk.isEmpty
+            else { throw PeerFailure("读取时文件已变化，请重新选择更新包。") }
+            try writer.write(contentsOf: chunk)
+            hash.update(data: chunk)
+            remaining -= chunk.count
+        }
+        try writer.close()
+        guard try reader.read(upToCount: 1)?.isEmpty != false,
+              hash.finalize().map({ String(format: "%02x", $0) }).joined() == digest
+        else { throw PeerFailure("本机 ZIP 与签名中的 SHA-256 不符，已取消传输。") }
+        try Task.checkCancellation()
+        verified = true
+        return copy
     }
 }

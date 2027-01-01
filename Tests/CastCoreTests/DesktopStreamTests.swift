@@ -4,6 +4,21 @@ import Testing
 @testable import CastCore
 
 @MainActor @Suite struct DesktopStreamTests {
+    @Test func encoderLabelIsOptionalAndRestrictedToKnownPipelines() {
+        let aud = Data([0,0,0,1,9,0x10])
+        let sei = Data([0,0,0,1,6,5,18]) + Data("MiTVCastEncoder1".utf8)
+        let picture = Data([0,0,1,0x67,0x42,0,0x1f])
+        for (id, label) in ["NVENC", "QSV", "AMF", "x264"].enumerated() {
+            let marker = sei + Data([1, UInt8(id + 1), 0x80])
+            #expect(DesktopStream.encoderName(in: aud + marker + picture) == "DXGI · " + label)
+        }
+        #expect(DesktopStream.encoderName(in: aud.dropFirst() + sei + Data([2, 4, 128])) == "GDI · x264")
+        #expect(DesktopStream.encoderName(in: aud + picture) == nil)
+        #expect(DesktopStream.encoderName(in: aud + sei + Data([1, 2])) == nil)
+        #expect(DesktopStream.encoderName(in: aud + sei + Data([1, 9, 128])) == nil)
+        #expect(DesktopStream.encoderName(in: aud + sei + Data([3, 1, 128])) == nil)
+    }
+
     @Test func offerBindsTheSelectedIdentityAddressAndFreshRequest() async throws {
         let lab = try DesktopLab()
         defer { lab.close() }

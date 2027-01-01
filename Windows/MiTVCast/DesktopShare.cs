@@ -16,6 +16,8 @@ namespace MiTVCast;
 // permanent desktop listener, service or access to other Windows sessions.
 internal sealed class DesktopShare
 {
+    // Retain only a local diagnostic for the most recent connection attempt.
+    internal static bool LastRequestOffNetwork { get; private set; }
     private readonly PeerHost peers;
     private readonly string id, name;
     private readonly IPAddress remote;
@@ -46,13 +48,20 @@ internal sealed class DesktopShare
 
     internal async Task<string> OpenAsync()
     {
-        network = await Task.Run(DesktopNetwork.Current);
+        LastRequestOffNetwork = false;
+        network = await Task.Run(DesktopNetwork.RequireCurrent);
         if (stopped) throw new OperationCanceledException();
-        if (network == null || !ReceiverBrowser.IsLanHost(remote, network.Local, network.Mask))
-            throw new IOException("请在 Windows「电脑互控 → 远程桌面」允许当前专用网络。");
+        if (remote.AddressFamily != AddressFamily.InterNetwork ||
+            !ReceiverBrowser.IsLanHost(remote, network.Local, network.Mask))
+        {
+            LastRequestOffNetwork = true;
+            throw new IOException("发起连接的 Mac 与 Windows 不在同一授权网段。请让两台电脑连接同一个家庭网络。");
+        }
         Check();
         peers.Changed += PeerChanged;
         SystemEvents.SessionSwitch += SessionChanged;
+        SystemEvents.DisplaySettingsChanging += DisplayChanging;
+        SystemEvents.DisplaySettingsChanged += DisplayChanging;
         SystemEvents.PowerModeChanged += PowerChanged;
         NetworkChange.NetworkAddressChanged += AddressChanged;
         var fresh = await Task.Run(() => new DesktopWire());
@@ -207,6 +216,7 @@ internal sealed class DesktopShare
         if (!ui.HasShutdownStarted) ui.BeginInvoke(DispatcherPriority.Send, new Action(Stop));
     }
 
+    private void DisplayChanging(object? sender, EventArgs e) => EndFromSystem();
     private void SessionChanged(object sender, SessionSwitchEventArgs e) => EndFromSystem();
     private void AddressChanged(object? sender, EventArgs e) => EndFromSystem();
     private void PowerChanged(object sender, PowerModeChangedEventArgs e)
@@ -220,6 +230,8 @@ internal sealed class DesktopShare
         stopped = true;
         peers.Changed -= PeerChanged;
         SystemEvents.SessionSwitch -= SessionChanged;
+        SystemEvents.DisplaySettingsChanging -= DisplayChanging;
+        SystemEvents.DisplaySettingsChanged -= DisplayChanging;
         SystemEvents.PowerModeChanged -= PowerChanged;
         NetworkChange.NetworkAddressChanged -= AddressChanged;
         stop.Cancel();

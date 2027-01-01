@@ -29,6 +29,20 @@ internal static class PeerPacketTests
                 PeerPacket.Parse(Encode(op, "http://other.invalid"), b, time) == null,
                 op + " is signed and accepts no parameters");
         }
+        const string id = "5D593BDF-AF31-41AC-94E3-3DF276ADB801";
+        string fields = $",{id},1.9.2,3,{new string('a', 64)},{Convert.ToBase64String(new byte[64])}";
+        string offer = "49152" + fields;
+        check(PeerPacket.Parse(Encode("lanup1", offer), b, time)?.Value == offer &&
+            PeerPacket.Parse(Encode("lanup1", "65535" + fields), b, time)?.From == a.Id &&
+            PeerPacket.Parse(Encode("update", offer), b, time) == null, "Signed LAN offer requires a port, UUID and release manifest");
+        foreach (string invalid in new[] { "", "49152," + id, "49151" + fields, "65536" + fields, "049152" + fields, "+49152" + fields,
+            offer.Replace(id, Guid.Empty.ToString("D")), offer.Replace(id, "{" + id + "}"), offer.ToLowerInvariant(),
+            offer + "/video.zip", offer + ",sha256", "http://192.168.1.2:49152/" + id, "49152,../" + id })
+            check(PeerPacket.Parse(Encode("lanup1", invalid), b, time) == null, "Reject malformed LAN offers");
+        var wire = Encoding.ASCII.GetString(Encode("lanup1", offer));
+        var altered = wire.Replace(Convert.ToBase64String(Encoding.ASCII.GetBytes(offer)),
+            Convert.ToBase64String(Encoding.ASCII.GetBytes("49153" + fields)));
+        check(PeerPacket.Parse(Encoding.ASCII.GetBytes(altered), b, time) == null, "LAN port is covered by the signature");
         check(PeerPacket.Parse(Encode("find"), b, time)?.To == "*" &&
             PeerPacket.Parse(Encode("here", "Mac,0"), b, time)?.Nonce == nonce &&
             PeerPacket.Parse(Encode("here", "Windows,1"), b, time)?.Value == "Windows,1" &&

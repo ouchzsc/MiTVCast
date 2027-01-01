@@ -1,64 +1,9 @@
 using System.IO;
 using System.Net;
-using System.Security.Cryptography;
 using System.Text;
-using System.Web.Script.Serialization;
 using System.Windows.Threading;
 
 namespace MiTVCast;
-
-internal sealed class PeerLimit
-{
-    public string Name { get; set; } = "";
-    public string Platform { get; set; } = "";
-    public bool AllowControl { get; set; }
-}
-
-internal sealed class PeerSettings
-{
-    public int Format { get; set; } = 2;
-    public string Identity { get; set; } = "";
-    public bool Enabled { get; set; } = true;
-    public Dictionary<string, PeerLimit> Limits { get; set; } = new();
-    public Dictionary<string, long> Nonces { get; set; } = new();
-
-    public static PeerSettings Read(string file)
-    {
-        if (!File.Exists(file)) return new PeerSettings();
-        var raw = ProtectedData.Unprotect(File.ReadAllBytes(file), null, DataProtectionScope.CurrentUser);
-        return Decode(Encoding.UTF8.GetString(raw));
-    }
-
-    internal static PeerSettings Decode(string json)
-    {
-        var parser = new JavaScriptSerializer();
-        if (parser.DeserializeObject(json) is not Dictionary<string, object> fields ||
-            !fields.TryGetValue("Enabled", out var power) || power is not bool enabled)
-            throw new InvalidDataException("互控设置无效。");
-        // MC1 identities were random. Never transfer their authorizations to a new signing identity.
-        if (!fields.ContainsKey("Format") && fields.ContainsKey("Trust")) return new PeerSettings { Enabled = enabled };
-        var settings = parser.Deserialize<PeerSettings>(json);
-        if (settings == null || settings.Format != 2 || string.IsNullOrEmpty(settings.Identity) ||
-            settings.Limits.Count > 64 || settings.Limits.Any(kv => !PeerPacket.ValidHex(kv.Key) || kv.Value == null) ||
-            settings.Nonces.Count > 512) throw new InvalidDataException("互控设置无效。");
-        return settings;
-    }
-
-    public void Save(string file)
-    {
-        var raw = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(this));
-        var encrypted = ProtectedData.Protect(raw, null, DataProtectionScope.CurrentUser);
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        var temp = file + "." + Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllBytes(temp, encrypted);
-            if (File.Exists(file)) File.Replace(temp, file, null);
-            else File.Move(temp, file);
-        }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
-    }
-}
 
 internal enum PeerAccess { None, Control, Update }
 
@@ -88,6 +33,7 @@ internal sealed class PeerHost : IDisposable
 {
     private readonly string file;
     private readonly Func<string, string, Task<string>> control;
+    private readonly Action<string, IPAddress, LanRelease>? acceptLanUpdate;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(4) };
     private readonly Dictionary<string, PeerDevice> devices = new();
     private readonly PeerHistory history = new();
@@ -116,18 +62,23 @@ internal sealed class PeerHost : IDisposable
         internal Pending(string id, IPAddress address) { Id = id; Address = address; }
     }
 
-    public PeerHost(string file, Func<string, string, Task<string>> control, IPeerLink? transport = null)
+    public PeerHost(string file, Func<string, string, Task<string>> control, IPeerLink? transport = null,
+        Action<string, IPAddress, LanRelease>? acceptLanUpdate = null)
     {
         link = transport ?? new PeerLan();
         link.Received += Receive;
         this.file = file;
         this.control = control;
+        this.acceptLanUpdate = acceptLanUpdate;
         timer.Tick += (_, _) => Discover();
     }
 
-    public void Restore()
+    // The helper and the first start of an upgrade must see the very same
+    // local identity and permissions. Discovery starts only after this check.
+    public void Restore(string? expectedProfile = null)
     {
-        settings = PeerSettings.Read(file);
+        settings = PeerSettings.Read(file, requireExisting: expectedProfile != null);
+        if (expectedProfile != null) UpgradeProfile.Verify(expectedProfile, ProfileToken());
         if (settings.Identity == "")
         {
             using var fresh = PeerIdentity.Generate();
@@ -139,6 +90,8 @@ internal sealed class PeerHost : IDisposable
             devices[limit.Key] = new PeerDevice(limit.Key, limit.Value.Name) { Platform = limit.Value.Platform };
         if (Enabled) { timer.Start(); Discover(); }
     }
+
+    internal string ProfileToken() => UpgradeProfile.Token(settings, DesktopNetwork.ReadSavedId());
 
     public void Enable(bool enabled)
     {
@@ -163,6 +116,9 @@ internal sealed class PeerHost : IDisposable
         Active(id, address) && devices[id].Platform == "Mac" && Granted(id) != PeerAccess.None;
 
     public bool AllowsUpdate(string id) => Active(id) && Granted(id) == PeerAccess.Update;
+
+    internal bool AllowsLanUpdate(string id, IPAddress address) =>
+        link.Ready && Active(id, address) && devices[id].Platform == "Mac" && Granted(id) == PeerAccess.Update;
 
     public void Grant(PeerDevice device, PeerAccess access)
     {
@@ -270,7 +226,7 @@ internal sealed class PeerHost : IDisposable
         }
         if (p.Op == "desk1" && devices[p.From].Platform != "Mac") return;
         var access = Granted(p.From);
-        if (access == PeerAccess.None || p.Op == "update" && access != PeerAccess.Update)
+        if (access == PeerAccess.None || (p.Op is "update" or "lanup1") && access != PeerAccess.Update)
         {
             string denied = access == PeerAccess.None ? "对方已关闭本机的控制权限。" : "对方已关闭本机的更新权限。";
             link.Send(ip, PeerPacket.Create(identity!, p.From, p.Nonce, "err", Name, denied, PeerPacket.Now));
@@ -299,7 +255,17 @@ internal sealed class PeerHost : IDisposable
                 }
                 catch { throw new IOException("无法保存互控设置。"); }
             }
-            text = await control(p.From, p.Op);
+            if (p.Op == "lanup1")
+            {
+                // PeerLan checks the source IPv4, subnet and fixed MC2 source port.
+                // Bind the offer to that same live, signed discovery identity.
+                if (acceptLanUpdate == null || !AllowsLanUpdate(p.From, ip) ||
+                    LanRelease.Parse(p.Value) is not { } release)
+                    throw new IOException("请从已发现且有更新权限的 Mac 发起局域网更新。");
+                acceptLanUpdate(p.From, ip, release);
+                text = "LAN1";
+            }
+            else text = await control(p.From, p.Op);
         }
         catch (IOException ex) { op = "err"; text = ex.Message; }
         catch { op = "err"; text = "操作失败，请在对方电脑上查看。"; }

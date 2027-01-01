@@ -14,7 +14,7 @@ internal static class DesktopVideoTests
         try { DesktopVideo.Fit(1920, 1080, 3840, 2160, 120); throw new Exception("Invalid desktop quality accepted"); }
         catch (ArgumentOutOfRangeException) { check(true, "Only predefined desktop presets"); }
 
-        var command = DesktopVideo.Arguments(2560, 1440, 1280, 720, 30);
+        var command = DesktopEncoding.Arguments(2560, 1440, 1280, 720, 30, false, DesktopCodec.X264);
         check(command.Contains("-offset_x 0 -offset_y 0 -video_size 2560x1440 -i desktop") &&
               command.Contains("-xerror") && command.Contains("-nostdin") && command.Contains("aud=1:repeat-headers=1") &&
               command.EndsWith("-flush_packets 1 -f h264 pipe:1", StringComparison.Ordinal),
@@ -49,6 +49,26 @@ internal static class DesktopVideoTests
         Reject(check, "Reject mixed slices", aud, sps, pps, idr, delta, aud);
         Reject(check, "Reject empty frame", aud, aud);
         Reject(check, "Reject data before AUD", sps, pps, idr, aud);
+
+        var driverOutput = Join(key, predicted, smallAud, idr, aud);
+        var recovered = new DesktopVideo.AccessUnits().Push(driverOutput, driverOutput.Length).ToArray();
+        check(recovered.Length == 3 && recovered[2].SequenceEqual(Join(smallAud, sps, pps, idr)),
+            "hardware IDR without repeated headers uses the last complete SPS/PPS pair");
+        var tagged = DesktopVideo.Describe(key, DesktopCodec.Nvenc, true);
+        check(tagged.Length == key.Length + 26 &&
+            tagged.Take(aud.Length).SequenceEqual(aud) &&
+            tagged.Skip(aud.Length + 7).Take(16).SequenceEqual(System.Text.Encoding.ASCII.GetBytes("MiTVCastEncoder1")) &&
+            tagged.Skip(aud.Length + 23).Take(3).SequenceEqual(new byte[] { 1, 1, 128 }) &&
+            tagged.Skip(aud.Length + 26).SequenceEqual(key.Skip(aud.Length)), "inline SEI describes the selected GPU without changing slices");
+        var direct = DesktopVideo.Plans(new[] { 0x10de, 0x8086, 0x10de }, true, true).ToArray();
+        check(direct[0] == (DesktopCodec.Nvenc, true, false) && direct[1] == (DesktopCodec.Nvenc, true, true) &&
+              direct[2] == (DesktopCodec.Qsv, true, true) && direct.Last() == (DesktopCodec.X264, false, false) &&
+              direct.Distinct().Count() == direct.Length, "try native D3D11, memory conversion, secondary GPU and software");
+        check(DesktopVideo.Plans(new[] { 0x1002 }, false, true).SequenceEqual(new[]
+            { (DesktopCodec.Amf, false, false), (DesktopCodec.X264, false, false) }), "GDI only if output selection is ambiguous");
+        check(DesktopVideo.Plans(new[] { 0x10de }, true, false).First() == (DesktopCodec.Nvenc, true, true) &&
+              DesktopVideo.Plans(new[] { 0x8086 }, true, true).First() == (DesktopCodec.Qsv, true, true) &&
+              DesktopVideo.Plans(Array.Empty<int>(), false, false).Count() == 4, "fallback for resize and unavailable enumeration");
 
         var parserAtLimit = new DesktopVideo.AccessUnits();
         var padding = new byte[DesktopVideo.AccessUnits.Limit - key.Length];

@@ -1,6 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
+using System.Text;
 using System.IO;
 using System.Runtime.InteropServices;
 
@@ -68,18 +68,58 @@ internal sealed class DesktopVideo : IDisposable
         return size;
     }
 
-    internal static string Arguments(int screenWidth, int screenHeight, int width, int height, int fps)
+    // Vendor enumeration is a hint. A codec is selected only after its
+    // process has produced a complete independently decodable access unit.
+    internal static IEnumerable<(DesktopCodec codec, bool dxgi, bool download)> Plans(
+        int[] vendors, bool duplicate, bool sameSize)
     {
-        int rate = height <= 720 ? 6000 : fps == 60 ? 18000 : 11000;
-        // Only the primary monitor, cursor included. FFmpeg must fail on a
-        // broken output pipe if the parent disappears. No file or network sink.
-        return string.Format(CultureInfo.InvariantCulture,
-            "-hide_banner -nostdin -loglevel error -xerror -f gdigrab -framerate {4} -draw_mouse 1 " +
-            "-offset_x 0 -offset_y 0 -video_size {0}x{1} -i desktop -map 0:v:0 -an -sn -dn " +
-            "-filter_threads 2 -vf scale={2}:{3}:flags=fast_bilinear,setsar=1 -pix_fmt yuv420p " +
-            "-fps_mode passthrough -c:v libx264 -preset ultrafast -tune zerolatency -bf 0 -g {4} " +
-            "-sc_threshold 0 -crf 21 -maxrate {5}k -bufsize {6}k -x264-params aud=1:repeat-headers=1:annexb=1 " +
-            "-flush_packets 1 -f h264 pipe:1", screenWidth, screenHeight, width, height, fps, rate, rate / 2);
+        var codecs = new List<DesktopCodec>();
+        foreach (int vendor in vendors)
+        {
+            var codec = vendor switch
+            {
+                0x10DE => DesktopCodec.Nvenc,
+                0x8086 => DesktopCodec.Qsv,
+                0x1002 => DesktopCodec.Amf,
+                _ => DesktopCodec.X264
+            };
+            if (codec != DesktopCodec.X264 && !codecs.Contains(codec)) codecs.Add(codec);
+        }
+        if (codecs.Count == 0) codecs.AddRange(new[] { DesktopCodec.Nvenc, DesktopCodec.Qsv, DesktopCodec.Amf });
+        if (duplicate)
+        {
+            foreach (var codec in codecs)
+            {
+                // For a second adapter or downscaling, bridge via CPU memory.
+                if (sameSize && codec == DesktopCodec.Nvenc && codec == codecs[0])
+                    yield return (codec, true, false);
+                yield return (codec, true, true);
+            }
+        }
+        foreach (var codec in codecs) yield return (codec, false, false);
+        if (duplicate) yield return (DesktopCodec.X264, true, true);
+        yield return (DesktopCodec.X264, false, false);
+    }
+
+    // Optional H.264 user_data_unregistered SEI. Existing clients discard
+    // type 6 NALs; current clients show which path actually produced video.
+    internal static byte[] Describe(byte[] frame, DesktopCodec codec, bool dxgi)
+    {
+        int end = frame.Length >= 6 && frame[2] == 1 ? 5 : 6;
+        if (frame.Length <= end || frame.Length > AccessUnits.Limit - 26 || frame[end - 2] != 9 || frame[end] != 0)
+            return frame;
+        byte encoder = codec switch
+        {
+            DesktopCodec.Nvenc => 1, DesktopCodec.Qsv => 2, DesktopCodec.Amf => 3,
+            DesktopCodec.X264 => 4, _ => throw new ArgumentException(nameof(codec))
+        };
+        var tag = new byte[] { 0, 0, 0, 1, 6, 5, 18 }.Concat(Encoding.ASCII.GetBytes("MiTVCastEncoder1"))
+            .Concat(new byte[] { dxgi ? (byte)1 : (byte)2, encoder, 128 }).ToArray();
+        var result = new byte[frame.Length + tag.Length];
+        Buffer.BlockCopy(frame, 0, result, 0, end);
+        Buffer.BlockCopy(tag, 0, result, end, tag.Length);
+        Buffer.BlockCopy(frame, end, result, end + tag.Length, frame.Length - end);
+        return result;
     }
 
     public async Task RunAsync(Func<byte[], Task> submit, CancellationToken token)
@@ -102,21 +142,68 @@ internal sealed class DesktopVideo : IDisposable
 
     private void CheckDisplay()
     {
-        if (Primary() != screen) throw new IOException("主屏幕已变化，桌面共享已停止。请重新连接。");
+        if (Primary() != screen) throw new InvalidOperationException("主屏幕已变化，桌面共享已停止。请重新连接。");
     }
 
     private async Task CaptureAsync(Func<byte[], Task> submit, CancellationToken external, CancellationToken stopped)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(external, stopped);
-        var token = deadline.Token;
-        token.ThrowIfCancellationRequested();
+        external.ThrowIfCancellationRequested();
+        stopped.ThrowIfCancellationRequested();
         var tool = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
         if (!File.Exists(tool) || (File.GetAttributes(tool) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("桌面共享需要安装带 FFmpeg 的 MiTVCast 完整版。");
         using var executable = new FileStream(tool, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var clock = Stopwatch.StartNew();
+        var adapter = DesktopAdapter.Inspect(ScreenWidth, ScreenHeight);
+        var plans = Plans(adapter.Vendors, adapter.CanDuplicate, Width == ScreenWidth && Height == ScreenHeight);
+        foreach (var plan in plans)
+        {
+            external.ThrowIfCancellationRequested();
+            stopped.ThrowIfCancellationRequested();
+            CheckDisplay();
+            bool final = !plan.dxgi && plan.codec == DesktopCodec.X264;
+            // Reserve time for the known-compatible path before Mac's frame timeout.
+            if (!final && clock.ElapsedMilliseconds >= 5500) continue;
+            string args = DesktopEncoding.Arguments(ScreenWidth, ScreenHeight, Width, Height, fps,
+                plan.dxgi, plan.codec, plan.download);
+            bool streaming = false;
+            Task Forward(byte[] frame)
+            {
+                if (!streaming)
+                {
+                    CheckDisplay();
+                    if (plan.dxgi && !DesktopAdapter.Inspect(ScreenWidth, ScreenHeight).CanDuplicate)
+                        throw new InvalidOperationException("主屏幕已变化。");
+                    frame = Describe(frame, plan.codec, plan.dxgi);
+                    streaming = true;
+                }
+                external.ThrowIfCancellationRequested();
+                stopped.ThrowIfCancellationRequested();
+                return submit(frame);
+            }
+            try
+            {
+                await EncodeAsync(tool, args, final ? 3500 : 2300, Forward, external, stopped).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (!streaming && !final && !external.IsCancellationRequested &&
+                !stopped.IsCancellationRequested && ex is IOException or InvalidDataException)
+            {
+                // Never retry a disconnect, revocation, display change, or a
+                // failed write. A retry is for encoder startup only.
+                Debug.WriteLine($"Desktop startup failed: {plan.dxgi}, {plan.codec}, {plan.download}");
+            }
+        }
+    }
+
+    private async Task EncodeAsync(string tool, string args, int firstFrameTimeout, Func<byte[], Task> submit,
+        CancellationToken external, CancellationToken stopped)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(external, stopped);
+        var token = deadline.Token;
         using var encoder = new Process
         {
-            StartInfo = new ProcessStartInfo(tool, Arguments(ScreenWidth, ScreenHeight, Width, Height, fps))
+            StartInfo = new ProcessStartInfo(tool, args)
             {
                 WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory,
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
@@ -141,14 +228,23 @@ internal sealed class DesktopVideo : IDisposable
             using var output = encoder.StandardOutput.BaseStream;
             var input = new byte[65536];
             var units = new AccessUnits();
-            deadline.CancelAfter(10000);
+            var displayClock = Stopwatch.StartNew();
+            deadline.CancelAfter(firstFrameTimeout);
             while (true)
             {
                 int n = await output.ReadAsync(input, 0, input.Length, token).ConfigureAwait(false);
                 if (n == 0) throw new IOException("桌面编码已结束，请检查主屏幕和 FFmpeg。");
                 foreach (var frame in units.Push(input, n))
                 {
-                    CheckDisplay();
+                    // EnumDisplaySettings can block in the driver. Display
+                    // change notifications also stop the session immediately.
+                    if (MonitorFromPoint(System.Drawing.Point.Empty, 1) != screen.monitor)
+                        throw new InvalidOperationException("主屏幕已变化。");
+                    if (displayClock.ElapsedMilliseconds >= 500)
+                    {
+                        CheckDisplay();
+                        displayClock.Restart();
+                    }
                     token.ThrowIfCancellationRequested();
                     // Hold at most one pending write. Stalled transport or encoder
                     // ends the session instead of queueing dependent P frames.
@@ -204,6 +300,45 @@ internal sealed class DesktopVideo : IDisposable
         private byte[] data = new byte[65536];
         private int length, zeros, prefix = -1, payload;
         private bool aud, sps, pps, idr, predicted, synced;
+        private int lastType, audEnd;
+        private byte[]? sequenceHeader, pictureHeader;
+
+        // Some hardware drivers emit parameter sets only at stream startup.
+        // Cache complete headers within one encoder run, never across restarts.
+        private void FinishNal(int next)
+        {
+            if (lastType == 9) audEnd = next;
+            if (lastType is not (7 or 8)) return;
+            int size = next - payload + 1;
+            if (size is < 2 or > 65535) throw new InvalidDataException("桌面参数集无效。");
+            var nal = new byte[4 + size];
+            nal[3] = 1;
+            Buffer.BlockCopy(data, payload - 1, nal, 4, size);
+            if (lastType == 7) sequenceHeader = nal;
+            else pictureHeader = nal;
+        }
+
+        private byte[] CompleteFrame(int size)
+        {
+            if (size > Limit || idr == predicted || (idr ? sps != pps || (!synced && !sps) : !synced || sps || pps))
+                throw new InvalidDataException("桌面视频帧缺少必要数据。");
+            if (idr && !sps)
+            {
+                if (sequenceHeader == null || pictureHeader == null || audEnd <= 0 ||
+                    size > Limit - sequenceHeader.Length - pictureHeader.Length)
+                    throw new InvalidDataException("桌面关键帧无效。");
+                int extra = sequenceHeader.Length + pictureHeader.Length;
+                var restored = new byte[size + extra];
+                Buffer.BlockCopy(data, 0, restored, 0, audEnd);
+                sequenceHeader.CopyTo(restored, audEnd);
+                pictureHeader.CopyTo(restored, audEnd + sequenceHeader.Length);
+                Buffer.BlockCopy(data, audEnd, restored, audEnd + extra, size - audEnd);
+                return restored;
+            }
+            var frame = new byte[size];
+            Buffer.BlockCopy(data, 0, frame, 0, size);
+            return frame;
+        }
 
         public IEnumerable<byte[]> Push(byte[] bytes, int count)
         {
@@ -219,15 +354,15 @@ internal sealed class DesktopVideo : IDisposable
                     int type = b & 31;
                     if ((b & 128) != 0 || (!aud && (prefix != 0 || type != 9)) || (aud && prefix <= payload))
                         throw new InvalidDataException("桌面视频数据无效。");
+                    FinishNal(prefix);
+                    lastType = type;
                     switch (type)
                     {
                         case 9:
                             if (aud)
                             {
-                                if (prefix > Limit || idr == predicted || (idr ? !sps || !pps : !synced || sps || pps))
-                                    throw new InvalidDataException("桌面视频帧缺少必要数据。");
-                                var frame = new byte[prefix];
-                                Buffer.BlockCopy(data, 0, frame, 0, prefix);
+                                var frame = CompleteFrame(prefix);
+                                audEnd = 0;
                                 length -= prefix;
                                 Buffer.BlockCopy(data, prefix, data, 0, length);
                                 synced = true;

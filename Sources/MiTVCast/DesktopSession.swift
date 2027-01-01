@@ -3,13 +3,14 @@ import CastCore
 import Observation
 
 enum DesktopQuality: String, CaseIterable {
-    case standard = "720p · 30 FPS"
-    case sharp = "1080p · 30 FPS"
-    case smooth = "1080p · 60 FPS"
+    case smooth = "1080p60"
+    case sharp = "1080p30"
+    case standard = "720p30"
 
     var width: Int { self == .standard ? 1280 : 1920 }
     var height: Int { self == .standard ? 720 : 1080 }
     var fps: Int { self == .smooth ? 60 : 30 }
+    var title: String { "\(height)p · \(fps) FPS" }
 }
 
 @MainActor @Observable
@@ -20,7 +21,9 @@ final class DesktopSession {
 
     let device: PeerComputer
     private let link: PeerControl
-    var quality = DesktopQuality.standard
+    private let defaults: UserDefaults
+    private let qualityKey: String
+    private(set) var quality: DesktopQuality
     private(set) var phase = Phase.idle
     private(set) var metrics = ""
     private(set) var canvas: DesktopCanvas?
@@ -39,9 +42,19 @@ final class DesktopSession {
         }
     }
 
-    init(device: PeerComputer, link: PeerControl) {
+    init(device: PeerComputer, link: PeerControl, defaults: UserDefaults = .standard) {
         self.device = device
         self.link = link
+        self.defaults = defaults
+        qualityKey = "MiTVCast.desktop.quality." + device.id
+        quality = defaults.string(forKey: qualityKey).flatMap(DesktopQuality.init(rawValue:)) ?? .smooth
+    }
+
+    // Preserve the user's choice across DHCP changes and encoder fallbacks.
+    func selectQuality(_ choice: DesktopQuality) {
+        guard !busy else { return }
+        quality = choice
+        defaults.set(choice.rawValue, forKey: qualityKey)
     }
 
     func connect() {
@@ -113,6 +126,7 @@ final class DesktopSession {
                 let fps = Int((Double(frames - lastFrames) / ((now - lastSample) / .seconds(1))).rounded())
                 let size = canvas.videoSize
                 self.metrics = "\(Int(size.width)) × \(Int(size.height)) · \(fps) FPS" +
+                    (client.encoderLabel.map { " · " + $0 } ?? "") +
                     (client.rtt.map { " · 往返 \($0) ms" } ?? "")
                 lastSample = now
                 lastFrames = frames
