@@ -104,28 +104,36 @@ internal sealed class LibraryBlob : IDisposable
         return bytes;
     }
 
-    public static async Task<byte[]> FetchAsync(string offer, IPAddress peerIP)
+    public static async Task<byte[]> FetchAsync(string offer, IPAddress peerIP, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         RequireLan(peerIP);
-        var (port, token, digest) = Fields(offer, "blob");
-        if (!PeerPacket.ValidHex(token) || !PeerPacket.ValidHex(digest, 64)) throw Failure();
+        var (port, ticket, digest) = Fields(offer, "blob");
+        if (!PeerPacket.ValidHex(ticket) || !PeerPacket.ValidHex(digest, 64)) throw Failure();
         using var client = new TcpClient(AddressFamily.InterNetwork);
-        using var timeout = new CancellationTokenSource(8000);
+        // Framework NetworkStream may ignore cancellation. Close only this offer's socket.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(8000);
         using var registration = timeout.Token.Register(client.Close);
         try
         {
             await client.ConnectAsync(peerIP, port).ConfigureAwait(false);
             var stream = client.GetStream();
-            var request = Encoding.ASCII.GetBytes(token);
+            var request = Encoding.ASCII.GetBytes(ticket);
             await stream.WriteAsync(request, 0, request.Length).ConfigureAwait(false);
             byte[] header = await ReadAsync(stream, 4).ConfigureAwait(false);
             int count = IPAddress.NetworkToHostOrder(BitConverter.ToInt32(header, 0));
             if (count is < 1 or > Limit) throw Failure();
             byte[] result = await ReadAsync(stream, count).ConfigureAwait(false);
             if (Digest(result) != digest) throw Failure();
+            token.ThrowIfCancellationRequested();
             return result;
         }
-        catch (Exception ex) when (SocketError(ex)) { throw Failure(); }
+        catch (Exception ex) when (SocketError(ex))
+        {
+            token.ThrowIfCancellationRequested();
+            throw Failure();
+        }
     }
 
     private static (int port, string token, string value) Fields(string offer, string tag)

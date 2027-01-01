@@ -81,6 +81,9 @@ internal class LibraryView(
 
     fun start() = fetch()
 
+    val backdropId: String?
+        get() = selected?.takeIf { grid && request == null && it.art }?.id
+
     fun imageIds(): List<String> {
         if (request != null || entries.isEmpty() || !source.thumbnails) return emptyList()
         val first = LibraryLayout.start(directory.index) - offset
@@ -276,7 +279,7 @@ internal class LibraryView(
         val hero = grid && focus != null
         val device = if (source.supportsRequests || multiple) source.device else "共享视频"
         if (hero) {
-            cards.backdrop(canvas, thumbnails.image(source, focus.id))
+            cards.backdrop(canvas, thumbnails.backdrop(source, focus.id))
             canvas.brand(mark, text, 67)
             canvas.label(device, 268f, 75f, 22f, TvStyle.SOFT, if (multiple) 400f else 564f)
         } else canvas.libraryHeader(mark, text, device, if (multiple) 404f else 580f)

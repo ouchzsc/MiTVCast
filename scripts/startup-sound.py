@@ -1,4 +1,4 @@
-"""Render MiTVCast's single, nonmusical logo impact with no external samples."""
+"""Render the original 1.9.8 effect for comparison without replacing the selected production audio."""
 from math import sin, exp, tanh, tau
 from pathlib import Path
 import struct
@@ -49,7 +49,7 @@ for i in range(round(rate * duration)):
             tail += gain * samples[i-delay]
     samples.append(.63 * tanh(1.36*x + tail) * min(1., t/.045, (duration-t)/.25))
 
-path = Path(__file__).resolve().parents[1] / 'Resources' / 'Startup' / 'mitv_start.wav'
+path = Path(__file__).resolve().parents[1] / '.build' / 'legacy-startup' / 'mitv_start.wav'
 path.parent.mkdir(exist_ok=True, parents=True)
 with wave.open(str(path), 'wb') as w:
     w.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))

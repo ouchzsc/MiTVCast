@@ -294,10 +294,13 @@ internal sealed class PeerHost : IDisposable
 
     public Task<string> RequestAsync(PeerDevice device, string op) => RequestCoreAsync(device, op, "");
 
-    public Task<string> LibraryRequestAsync(PeerDevice peer, string value) => RequestCoreAsync(peer, "lib1", value);
+    public Task<string> LibraryRequestAsync(PeerDevice peer, string value, CancellationToken token = default) =>
+        RequestCoreAsync(peer, "lib1", value, token);
 
-    private async Task<string> RequestCoreAsync(PeerDevice device, string op, string value)
+    private async Task<string> RequestCoreAsync(PeerDevice device, string op, string value,
+        CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (!Active(device.Id) || !link.Ready || device.Address == null || !devices.TryGetValue(device.Id, out var same) || same != device)
             throw new IOException("电脑已离线。");
         if (device.RemoteAccess == PeerAccess.None) throw new IOException("对方已关闭本机的控制权限。");
@@ -329,9 +332,12 @@ internal sealed class PeerHost : IDisposable
             };
             for (int i = 0; i < attempts; i++)
             {
+                token.ThrowIfCancellationRequested();
                 CheckLibraryTarget();
                 if (i < 5 || library && (i % 3 == 0 || i == attempts - 1)) link.Send(request.Address, packet);
-                if (await Task.WhenAny(request.Result.Task, Task.Delay(i < 2 ? 600 : 1800)) != request.Result.Task) continue;
+                var completed = await Task.WhenAny(request.Result.Task, Task.Delay(i < 2 ? 600 : 1800, token));
+                token.ThrowIfCancellationRequested();
+                if (completed != request.Result.Task) continue;
                 var reply = await request.Result.Task;
                 if (!Enabled || !devices.TryGetValue(device.Id, out same) || same != device) throw new IOException("设备已移除。");
                 CheckLibraryTarget();

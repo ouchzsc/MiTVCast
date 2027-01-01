@@ -59,7 +59,7 @@ public partial class MainWindow
             dragging = false;
             Render();
         }
-        if (page != Shelf) ++browseVersion;
+        if (page != Shelf) InvalidateShelf();
         HomePage.Visibility = Show(page == HomePage);
         Shelf.Visibility = Show(page == Shelf);
         Viewer.Visibility = Show(page == Viewer);

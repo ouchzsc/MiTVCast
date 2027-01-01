@@ -104,6 +104,14 @@ internal static class LibraryShelfTests
                 buttons.All(b => b.IsVisible && b.ActualWidth > 100 && b.TranslatePoint(new Point(0, b.ActualHeight), shelf).Y <= shelf.ActualHeight + 1),
                 "the feature appears only once above the first visible row of cards");
             Capture("library-videos.png");
+            var hd = BitmapSource.Create(1920, 1080, 96, 96, PixelFormats.Bgr24, null, new byte[1920 * 1080 * 3], 1920 * 3);
+            hd.Freeze();
+            var other = ids.First(id => id != shelf.FeaturedId);
+            shelf.SetBackdrop(other, hd);
+            shelf.SetBackdrop(shelf.FeaturedId!, hd);
+            Layout();
+            check(shelf.Backdrop.Source == hd && shelf.PreviewFor(other) != hd,
+                "only the visible feature accepts its own HD background");
             shelf.SetPreview(ids[0], null, 3723);
             Layout();
             check(AutomationProperties.GetHelpText(buttons[0]) == "1:02:03", "hour-long content keeps minutes and seconds");

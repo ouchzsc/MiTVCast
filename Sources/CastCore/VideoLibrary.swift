@@ -15,6 +15,8 @@ public struct LibraryPage: Codable, Sendable, Equatable {
     public let offset: Int
     public let total: Int
     public let items: [LibraryItem]
+    /// Older desktop sources omit this flag and only accept ordinary art requests.
+    public var backdrop: Int? = nil
 }
 
 public enum LibraryError: LocalizedError {
@@ -244,7 +246,7 @@ public actor VideoLibrary {
         try Task.checkCancellation()
         guard parent.current else { throw LibraryError.changed }
         thumbnailPage = previews
-        return LibraryPage(id: id, offset: start, total: children.count, items: items)
+        return LibraryPage(id: id, offset: start, total: children.count, items: items, backdrop: 1)
     }
 
     public func isPreviewFolder(id: String) -> Bool {

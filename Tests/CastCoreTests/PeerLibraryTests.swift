@@ -18,7 +18,7 @@ import Testing
             PeerMessage.encode(from: sender, to: target.id, at: time, nonce: PeerMessage.randomID(),
                                op: "lib1", name: "Mac", value: value)
         }
-        let reads = ["list,-,0", "list,\(id),10000000", "art,\(id)", "open,\(id)", "close,\(id)", "state,\(id)"]
+        let reads = ["list,-,0", "list,\(id),10000000", "art,\(id)", "backdrop,\(id)", "open,\(id)", "close,\(id)", "state,\(id)"]
         let writes = ["cast,\(id),10.0.0.1", "cast,\(id),172.31.255.1", "cast,\(id),192.168.1.10",
                       "seek,\(id),8640000", "pause,\(id)", "resume,\(id)", "stop,\(id)"]
         for value in reads + writes {
@@ -28,6 +28,7 @@ import Testing
         }
         for bad in ["list,,0", "list,-,-32", "list,-,000", "list,-,33", "list,-,10000032", "list,-,0,",
                     "open,../film.mp4", "open,http://example.org", "art,-", "art,{\(id)}", "stop,\(id),1",
+                    "backdrop,-", "backdrop,../film.jpg", "backdrop,\(id),1",
                     "open,00000000-0000-0000-0000-000000000000",
                     "pause, \(id)", "seek,\(id),+1", "seek,\(id),8640001", "seek,\(id),１", "play,\(id)",
                     "cast,\(id),10.1", "cast,\(id),10.0.01.1", "cast,\(id),172.32.1.2", "cast,\(id),127.0.0.1",

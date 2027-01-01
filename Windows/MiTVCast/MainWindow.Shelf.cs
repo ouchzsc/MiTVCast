@@ -19,8 +19,21 @@ public partial class MainWindow
     private Action? acceptDialog;
     private IInputElement? dialogOrigin;
     private readonly SemaphoreSlim thumbnails = new(1, 1);
+    private readonly SemaphoreSlim backdrops = new(1, 1);
+    private CancellationTokenSource? shelfImages;
 
     internal void AttachLibrary(DesktopLibrary library) => desktopLibrary = library;
+
+    private int InvalidateShelf()
+    {
+        // Invalidate callbacks before cancellation can wake a waiting preview.
+        int version = ++browseVersion;
+        var previous = shelfImages;
+        shelfImages = null;
+        previous?.Cancel();
+        previous?.Dispose();
+        return version;
+    }
 
     private void BindLibraryPages()
     {
@@ -83,7 +96,7 @@ public partial class MainWindow
     private void ShowSources()
     {
         if (selectedTV == null) return;
-        ++browseVersion;
+        InvalidateShelf();
         shelfSource = outputTV = null;
         visiblePage = null;
         parents.Clear();
@@ -157,7 +170,7 @@ public partial class MainWindow
     {
         var source = shelfSource;
         if (source == null || lifetime.IsCancellationRequested) return;
-        int version = ++browseVersion;
+        int version = InvalidateShelf();
         visiblePage = null;
         var peer = ShelfPeer;
         denied = peer?.RemoteAccess == PeerAccess.None;
@@ -174,32 +187,58 @@ public partial class MainWindow
         try
         {
             var page = await desktopLibrary.PageAsync(peer, folder.Id, folder.Offset);
-            if (version != browseVersion) return;
+            if (version != browseVersion || lifetime.IsCancellationRequested) return;
+            shelfImages = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            var token = shelfImages.Token;
             visiblePage = page;
             folder.Offset = page.Offset;
             Shelf.ShowVideos(source, BackLabel, folder.Name, outputTV?.Name ?? "这台电脑", page.Total, page.Offset,
                 page.Items, folder.Series);
-            // Stop loading as soon as the user navigates; only one peer request at a time.
+            // Keep the fast previews in order. Only the featured tile gets a separate
+            // full-size request, which must not block the rest of the grid.
             foreach (var item in page.Items.Where(i => LibraryShelf.Displayable(i) && (!i.Folder || i.Episodes != null))
                          .OrderByDescending(i => i.Id == Shelf.FeaturedId))
             {
-                if (version != browseVersion) return;
-                await thumbnails.WaitAsync(lifetime.Token);
+                if (version != browseVersion || token.IsCancellationRequested) return;
+                await thumbnails.WaitAsync(token);
                 try
                 {
-                    if (version != browseVersion) return;
-                    var preview = await desktopLibrary.PreviewAsync(peer, item.Id);
-                    if (version == browseVersion) Shelf.SetPreview(item.Id, preview.Image, preview.Duration);
+                    if (version != browseVersion || token.IsCancellationRequested) return;
+                    var preview = await desktopLibrary.PreviewAsync(peer, item.Id, token);
+                    if (version == browseVersion && !token.IsCancellationRequested)
+                        Shelf.SetPreview(item.Id, preview.Image, preview.Duration);
                 }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
                 catch (Exception) { /* A missing preview must not make the movie inaccessible. */ }
                 finally { thumbnails.Release(); }
+                if (version == browseVersion && !token.IsCancellationRequested &&
+                    item.Id == Shelf.FeaturedId && page.OffersBackdrop(item.Id))
+                    _ = LoadBackdropAsync(desktopLibrary, peer, page, item.Id, version, token);
             }
         }
         catch (Exception ex)
         {
-            if (version == browseVersion)
+            if (version == browseVersion && !lifetime.IsCancellationRequested)
                 Shelf.ShowMessage(source, BackLabel, ex is IOException ? ex.Message : "无法读取共享视频，请检查连接后重试。", false);
         }
+    }
+
+    private async Task LoadBackdropAsync(DesktopLibrary library, PeerDevice? peer, LibraryPage page, string id,
+        int version, CancellationToken token)
+    {
+        try
+        {
+            await backdrops.WaitAsync(token);
+            try
+            {
+                if (version != browseVersion || token.IsCancellationRequested) return;
+                var bitmap = await library.BackdropAsync(peer, page, id, token);
+                if (bitmap != null && version == browseVersion && !token.IsCancellationRequested)
+                    Shelf.SetBackdrop(id, bitmap);
+            }
+            finally { backdrops.Release(); }
+        }
+        catch (Exception) { /* The small preview remains usable even when the HD source disappears. */ }
     }
 
     private void PickItem(string id)

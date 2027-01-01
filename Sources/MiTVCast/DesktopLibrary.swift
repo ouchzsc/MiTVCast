@@ -3,6 +3,7 @@ import CastCore
 import Foundation
 import ImageIO
 import Observation
+import UniformTypeIdentifiers
 
 struct LibraryPlayback: Equatable {
     let active, paused: Bool
@@ -47,6 +48,7 @@ final class DesktopLibrary {
         let address: String
         let library: VideoLibrary
         var blobs = [LibraryBlob]()
+        var backdrop: LibraryBlob?
         var stream: (id: String, server: VideoServer)?
         var inFlight = 0
         init(address: String, library: VideoLibrary) {
@@ -58,6 +60,8 @@ final class DesktopLibrary {
             stream = nil
             blobs.forEach { $0.stop() }
             blobs.removeAll()
+            backdrop?.stop()
+            backdrop = nil
         }
     }
 
@@ -201,10 +205,22 @@ final class DesktopLibrary {
         switch fields[0] {
         case "list":
             guard fields.count == 3, let offset = Int(fields[2]) else { throw LibraryError.invalid }
+            reader.backdrop?.stop()
+            reader.backdrop = nil
             return try publish(await library.page(id: id == "-" ? "" : id, offset: offset))
         case "art":
             let art = try await inspect(library, id: id)
             return try publish(art)
+        case "backdrop":
+            // One active background per reader. Reuse the current page's
+            // thumbnail grant, including for a collection's representative.
+            guard let jpeg = await library.thumbnail(id: id, executable: executable, profile: .backdrop)
+            else { throw LibraryError.unavailable }
+            try check()
+            let blob = try LibraryBlob(data: jpeg, localIP: LibraryBlob.localIP(for: address), peerIP: address)
+            reader.backdrop?.stop()
+            reader.backdrop = blob
+            return blob.offer
         case "open":
             let video = try await library.video(id: id)
             try check()
@@ -325,6 +341,33 @@ final class DesktopLibrary {
             guard self.local === local else { throw LibraryError.changed }
         }
         return (art.image, art.duration)
+    }
+
+    // Check dimensions before creating a full-size bitmap from a remote JPEG.
+    static func validBackdrop(_ bytes: Data) -> Bool {
+        let profile = LibraryThumbnailProfile.backdrop
+        guard bytes.count <= profile.byteLimit, bytes.starts(with: [0xff, 0xd8, 0xff]),
+              bytes.suffix(2).elementsEqual([0xff, 0xd9]),
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
+              CGImageSourceGetCount(source) == 1,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else { return false }
+        return (1...profile.width).contains(width) && (1...profile.height).contains(height)
+    }
+
+    func backdrop(_ peer: PeerComputer?, id: String) async throws -> Data? {
+        try Task.checkCancellation()
+        if let peer {
+            let bytes = try await fetch(peer, "backdrop,\(id)")
+            guard Self.validBackdrop(bytes) else { throw LibraryError.invalid }
+            return bytes
+        }
+        guard let local else { throw LibraryError.unavailable }
+        let bytes = await local.thumbnail(id: id, executable: executable, profile: .backdrop)
+        guard self.local === local else { throw LibraryError.changed }
+        return bytes
     }
 
     func playURL(_ peer: PeerComputer?, id: String) async throws -> URL {

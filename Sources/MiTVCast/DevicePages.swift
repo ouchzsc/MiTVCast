@@ -268,7 +268,8 @@ struct CastView: View {
                                 inactive("这个文件夹里还没有视频。", button: "刷新目录") { browser.path.refresh = UUID() }
                             } else {
                                 MovieGrid(page: page, folder: query.path.current, viewport: area.size,
-                                          previews: browser.previews, choose: { select($0, from: source) },
+                                          previews: browser.previews, backdrop: browser.backdrop,
+                                          choose: { select($0, from: source) },
                                           go: { browser.path.go(to: $0) })
                             }
                         } else {
@@ -285,7 +286,8 @@ struct CastView: View {
             let folder = query.path.current
             await browser.read(query, page: {
                 try await model.library.page(source.peer, folder: folder.id, offset: folder.offset)
-            }, preview: { try await model.library.preview(source.peer, id: $0) })
+            }, preview: { try await model.library.preview(source.peer, id: $0) },
+               backdrop: { try await model.library.backdrop(source.peer, id: $0) })
         }
     }
 

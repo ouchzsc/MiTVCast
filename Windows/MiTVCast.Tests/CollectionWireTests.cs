@@ -190,7 +190,7 @@ internal static class CollectionWireTests
     private static async Task DesktopAsync(string dir, string root, Action<bool, string> check)
     {
         DesktopArt(check);
-        File.WriteAllBytes(Path.Combine(root, "Series", "S01E01.jpg"), Jpeg(768));
+        File.WriteAllBytes(Path.Combine(root, "Series", "S01E01.jpg"), Jpeg(1920));
         static async Task<bool> Denied(Func<Task> action)
         {
             try { await action(); return false; }
@@ -212,13 +212,24 @@ internal static class CollectionWireTests
             source.Share(root);
             var peer = client.Devices.Single();
             var caller = host.Devices.Single();
-            var rows = (await reader.PageAsync(peer, "", 0)).Items.ToDictionary(i => i.Name);
+            var page = await reader.PageAsync(peer, "", 0);
+            var rows = page.Items.ToDictionary(i => i.Name);
             check(rows["Series"].Episodes == 2 && rows["Collection"].Episodes == 0 &&
                 rows["Empty"].Episodes == null && rows["Clip.mp4"].Episodes == null,
                 "MC2 preserves optional metadata across signed discovery and the page transfer");
             string id = rows["Series"].Id;
             var cover = await reader.PreviewAsync(peer, id);
-            string localId = (await source.PageAsync(null, "", 0)).Items.Single(i => i.Name == "Series").Id;
+            var local = await source.PageAsync(null, "", 0);
+            string localId = local.Items.Single(i => i.Name == "Series").Id;
+            var legacy = new LibraryPage(page.Id, page.Offset, page.Total, page.Items);
+            check(!legacy.SupportsBackdrop && await reader.BackdropAsync(peer, legacy, id) == null &&
+                !page.OffersBackdrop(rows["Empty"].Id), "skip HD for legacy peers and plain folders");
+            check((await source.BackdropAsync(null, local, localId)) is { PixelWidth: 1920, PixelHeight: 1080 } &&
+                (await reader.BackdropAsync(peer, page, id)) is { PixelWidth: 1920, PixelHeight: 1080, IsFrozen: true },
+                "local and MC2 collection backdrops preserve full size in bounded raw JPEG transfers");
+            await reader.PageAsync(peer, id, 0);
+            check(await Denied(() => reader.BackdropAsync(peer, page, id)),
+                "changing the remote page expires the old backdrop grant");
             string episode = (await source.PageAsync(null, localId, 0)).Items.First().Id;
             check(Fits((await source.PreviewAsync(null, localId)).Image, 768) &&
                 Fits((await source.PreviewAsync(null, episode)).Image, 768) && Fits(cover.Image, 768),
@@ -226,8 +237,10 @@ internal static class CollectionWireTests
             check(cover.Image is { Length: > 0 } && cover.Duration == 0 &&
                 await Denied(() => reader.PlayURLAsync(peer, id)) && await Denied(() => source.PreviewAsync(null, id)),
                 "MC2 folder art has zero duration, cannot play and is isolated to its signed session");
+            await reader.PageAsync(peer, "", 0);
             host.Grant(caller, PeerAccess.None);
-            check(await Denied(() => host.LibraryHandler!(caller.Id, IPAddress.Loopback, "art," + id)),
+            check(await Denied(() => host.LibraryHandler!(caller.Id, IPAddress.Loopback, "backdrop," + id)) &&
+                await Denied(() => host.LibraryHandler!(caller.Id, IPAddress.Loopback, "art," + id)),
                 "Revoking peer access also revokes collection covers");
         }
         finally { window.Close(); }

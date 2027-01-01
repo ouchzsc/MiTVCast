@@ -32,7 +32,7 @@ public partial class MainWindow
             return;
         }
         var session = new ScreenSession(peer, item.Id) { TV = tv?.IP };
-        int generation = ++browseVersion;
+        int generation = InvalidateShelf();
         startingMovie = true;
         Shelf.IsEnabled = false;
         try
@@ -160,7 +160,7 @@ public partial class MainWindow
 
     private void CloseLibraryPages()
     {
-        ++browseVersion;
+        InvalidateShelf();
         screening = null;
         Viewer.Reset();
         ReleaseStream();

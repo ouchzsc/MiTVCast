@@ -55,6 +55,7 @@ struct MovieGrid: View {
     let folder: LibraryPath.Folder
     let viewport: CGSize
     let previews: [String: MoviePreview]
+    let backdrop: NSImage?
     let choose: (CastCore.LibraryItem) -> Void
     let go: (Int) -> Void
 
@@ -67,7 +68,7 @@ struct MovieGrid: View {
         let content = GalleryContents(page: page, folder: folder)
         VStack(alignment: .leading, spacing: 0) {
             if let item = content.feature {
-                FeaturedMovie(item: item, preview: previews[item.id], choose: { choose(item) })
+                FeaturedMovie(item: item, preview: previews[item.id], backdrop: backdrop, choose: { choose(item) })
                     .frame(height: bannerHeight(solo: content.tiles.isEmpty))
             }
             if !content.tiles.isEmpty {
@@ -141,6 +142,7 @@ private struct MovieArtwork: View {
 private struct FeaturedMovie: View {
     let item: CastCore.LibraryItem
     let preview: MoviePreview?
+    let backdrop: NSImage?
     let choose: () -> Void
     @FocusState private var focused: Bool
     @State private var hover = false
@@ -151,7 +153,7 @@ private struct FeaturedMovie: View {
             Button(action: choose) {
                 ZStack(alignment: .bottomLeading) {
                     Color.base
-                    MovieArtwork(item: item, image: preview?.image)
+                    MovieArtwork(item: item, image: backdrop ?? preview?.image)
                         .frame(width: area.size.width * 0.79)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                     LinearGradient(stops: [

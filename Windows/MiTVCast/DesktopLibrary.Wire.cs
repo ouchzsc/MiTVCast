@@ -46,7 +46,7 @@ internal static class DesktopLibraryWire
 
     internal static byte[] Page(LibraryPage page) => Encode(new
     {
-        id = page.Id, offset = page.Offset, total = page.Total,
+        id = page.Id, offset = page.Offset, total = page.Total, backdrop = 1,
         items = page.Items.Select(i => Item(i, true)).ToArray()
     });
 
@@ -122,7 +122,8 @@ internal static class DesktopLibraryWire
             }
             items.Add(new LibraryItem(id, TVMessage.Clean(name, "未命名"), directory, size, episodes));
         }
-        return new LibraryPage(folder, offset, total, items);
+        bool backdrop = fields.TryGetValue("backdrop", out var capability) && capability is 1;
+        return new LibraryPage(folder, offset, total, items, backdrop);
     }
 
     internal static (byte[]? Image, int Duration) ReadArt(byte[] bytes)

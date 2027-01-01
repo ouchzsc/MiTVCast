@@ -72,8 +72,9 @@ import SystemConfiguration
                 var listedTorrents = Set<String>()
                 var currentFiles = Set<String>()
                 let pictures = ThumbnailQueue()
+                var backdrop: Task<Void, Never>?
                 let pinger = Self.keepAlive(socket)
-                defer { pinger.cancel(); pictures.cancel() }
+                defer { pinger.cancel(); pictures.cancel(); backdrop?.cancel() }
                 while true {
                     let request = try await receive(socket)
                     try Task.checkCancellation()
@@ -84,7 +85,12 @@ import SystemConfiguration
                     } : nil
                     let reply: URLSessionWebSocketTask.Message
                     var nextFiles: Set<String>?
-                    if request.op != "thumbnail" { pictures.cancel() }
+                    // The newest focused item supersedes the previous background,
+                    // but neither image channel invalidates the other.
+                    if request.op != "thumbnail" {
+                        backdrop?.cancel()
+                        if request.op != "backdrop" { pictures.cancel() }
+                    }
                     do {
                         guard let id = request.id else { throw Failure("电视端请求无效。") }
                         switch request.op {
@@ -116,10 +122,23 @@ import SystemConfiguration
                                 try? await socket.send(self.picture(id, requestID, data))
                             }) { continue }
                             reply = try picture(id, requestID, nil)
+                        case "backdrop":
+                            guard supportsThumbnails, hello.backdrop == 1, Self.validID(id), let requestID else {
+                                throw Failure("背景图请求无效。")
+                            }
+                            let granted = currentFiles.contains(id)
+                            backdrop = Task {
+                                guard !Task.isCancelled else { return }
+                                let image = granted ? await thumbnail(id, .backdrop) : nil
+                                let bytes = image.flatMap { $0.count <= LibraryThumbnailProfile.backdrop.byteLimit ? $0 : nil }
+                                try? await self.sendChunks(bytes ?? Data(), op: "backdrop", id: id, requestID: requestID, to: socket)
+                            }
+                            continue
                         case "torrent":
                             guard supportsTorrents, listedTorrents.contains(id) else { throw LibraryError.invalid }
                             let bytes = try await torrent(id)
-                            try await sendTorrent(bytes, id: id, requestID: requestID, to: socket)
+                            guard (1...VideoLibrary.torrentLimit).contains(bytes.count) else { throw LibraryError.invalid }
+                            try await sendChunks(bytes, op: "torrent", id: id, requestID: requestID, to: socket)
                             continue
                         case "select":
                             guard Self.validID(id), !listedTorrents.contains(id) else { throw Failure("视频编号无效。") }
@@ -169,7 +188,10 @@ import SystemConfiguration
             fields["deviceId"] = deviceID
             fields["device"] = Self.clean(computer, fallback: "Mac", maxLength: 96)
             fields["platform"] = "macOS"
-            if hello.thumbnail == 1 { fields["thumbnail"] = 1 }
+            if hello.thumbnail == 1 {
+                fields["thumbnail"] = 1
+                if hello.backdrop == 1 { fields["backdrop"] = 1 }
+            }
         }
         try await socket.send(try encode(fields))
         return hello
@@ -208,14 +230,15 @@ import SystemConfiguration
         }
     }
 
-    private func sendTorrent(_ bytes: Data, id: String, requestID: String?, to socket: URLSessionWebSocketTask) async throws {
-        guard (1...VideoLibrary.torrentLimit).contains(bytes.count) else { throw LibraryError.invalid }
+    private func sendChunks(_ bytes: Data, op: String, id: String, requestID: String?,
+                            to socket: URLSessionWebSocketTask) async throws {
         let chunkSize = 24 * 1024
-        for offset in stride(from: 0, to: bytes.count, by: chunkSize) {
+        // Missing backgrounds still complete the request with one empty chunk.
+        for offset in stride(from: 0, to: max(1, bytes.count), by: chunkSize) {
             try Task.checkCancellation()
             let start = bytes.startIndex + offset
             let chunk = bytes[start..<min(start + chunkSize, bytes.endIndex)]
-            let message = try encode(["op": "torrent", "id": id, "offset": offset,
+            let message = try encode(["op": op, "id": id, "offset": offset,
                                       "total": bytes.count, "data": chunk.base64EncodedString()], requestID: requestID)
             try await socket.send(message)
         }
@@ -243,7 +266,7 @@ import SystemConfiguration
 
     private struct Request: Decodable {
         let op: String
-        let version, library, libraries, torrent, thumbnail, episodes: Int?
+        let version, library, libraries, torrent, thumbnail, episodes, backdrop: Int?
         let receiverID, id, requestId: String?
         let offset: Int?
     }

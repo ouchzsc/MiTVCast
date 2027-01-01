@@ -6,12 +6,31 @@ namespace MiTVCast;
 
 internal sealed partial class DesktopLibrary
 {
+    // List calls start on the dispatcher, but their scans can finish in either order.
+    // Invalidate immediately, including when the latest request subsequently fails.
+    internal sealed class PageSelection
+    {
+        private long revision;
+        internal LibraryPage? Current { get; private set; }
+
+        internal async Task<LibraryPage> TrackAsync(Task<LibraryPage> scan, CancellationToken token)
+        {
+            long request = ++revision;
+            Current = null;
+            var page = await scan;
+            token.ThrowIfCancellationRequested();
+            if (request == revision) Current = page;
+            return page;
+        }
+    }
+
     // ID tables, payloads and video streams are isolated per signed discovery identity.
     // A different peer cannot reuse IDs issued to the local UI or another peer.
     private sealed class Session
     {
         private readonly CancellationTokenSource lifetime = new();
         private readonly Queue<LibraryBlob> replies = new();
+        private LibraryBlob? backdrop;
         private VideoServer? stream;
         private string? streamId;
         internal bool Streaming => stream != null;
@@ -22,6 +41,8 @@ internal sealed partial class DesktopLibrary
         internal CancellationToken Token { get; }
         internal IPAddress? Address { get; }
         internal int Pending;
+        private readonly PageSelection pages = new();
+        internal LibraryPage? CurrentPage => pages.Current;
 
         internal Session(VideoLibrary files, IPAddress? address = null)
         {
@@ -30,11 +51,11 @@ internal sealed partial class DesktopLibrary
             Token = lifetime.Token;
         }
 
-        internal async Task<LibraryPage> PageAsync(string folder, int offset)
+        internal Task<LibraryPage> PageAsync(string folder, int offset)
         {
-            var page = await Task.Run(() => Files.Page(folder, offset, Token), Token);
-            Token.ThrowIfCancellationRequested();
-            return page;
+            backdrop?.Dispose();
+            backdrop = null;
+            return pages.TrackAsync(Task.Run(() => Files.Page(folder, offset, Token), Token), Token);
         }
 
         internal string Offer(byte[] data)
@@ -44,6 +65,14 @@ internal sealed partial class DesktopLibrary
             if (replies.Count >= VideoLibrary.PageSize) replies.Dequeue().Dispose();
             replies.Enqueue(blob);
             return blob.Offer;
+        }
+
+        internal string OfferBackdrop(byte[] jpeg)
+        {
+            var ip = Address!;
+            backdrop?.Dispose();
+            backdrop = new LibraryBlob(jpeg, LibraryBlob.LocalIP(ip), ip);
+            return backdrop.Offer;
         }
 
         internal string Open(string id)
@@ -100,6 +129,7 @@ internal sealed partial class DesktopLibrary
             lifetime.Dispose();
             foreach (var blob in replies) blob.Dispose();
             replies.Clear();
+            backdrop?.Dispose();
             stream?.Dispose();
             window.ReleaseSelection(casting);
         }
@@ -163,6 +193,13 @@ internal sealed partial class DesktopLibrary
                         var art = await PreviewLocalAsync(session, id);
                         CheckAccess();
                         return session.Offer(DesktopLibraryWire.Art(art));
+                    case "backdrop":
+                        var requestedPage = session.CurrentPage;
+                        var jpeg = await BackdropLocalAsync(session, id);
+                        CheckAccess();
+                        if (jpeg == null || requestedPage != session.CurrentPage) throw new IOException();
+                        // Send one bounded raw JPEG in the existing signed blob.
+                        return session.OfferBackdrop(jpeg);
                     case "open": return session.Open(id);
                     case "close": session.CloseStream(id); return "ok";
                     default:

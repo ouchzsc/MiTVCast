@@ -99,7 +99,7 @@ class MainActivity : Activity(), Player.Listener {
         }
         library = MediaLibraries(this, { source, id, offset -> server?.browse(source, id, offset) },
             { source, id, requestId -> server?.select(source, id, requestId) },
-            { source, id, token -> server?.thumbnail(source, id, token) })
+            { source, id, token, backdrop -> server?.artwork(source, id, token, backdrop) })
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(surface, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
@@ -150,7 +150,7 @@ class MainActivity : Activity(), Player.Listener {
         }) { source, message ->
             if (server === current) {
                 library.receive(source, message)
-                if (player == null) showControls()
+                if (player == null && message.optString("op") != "backdrop") showControls()
             }
         }
         server = current

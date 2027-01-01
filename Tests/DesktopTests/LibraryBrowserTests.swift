@@ -71,6 +71,44 @@ struct LibraryBrowserTests {
         #expect(browser.previews[movie.id]?.duration == 3)
     }
 
+    @Test func onlyVisibleFeatureOnANegotiatedPageLoadsAFullSizeImage() async throws {
+        let browser = LibraryBrowser()
+        let other = CastCore.LibraryItem(id: "other", name: "Other.mp4", folder: false, size: 1)
+        var requests = [String]()
+        var listing = page([folder, movie, other])
+        for pass in 0...2 {
+            if pass == 1 {
+                listing.backdrop = 1
+                browser.path.refresh = UUID()
+            }
+            await browser.read(try query(browser), page: { listing }, preview: { _ in (nil, 38) },
+                               backdrop: { requests.append($0); return DeviceArtwork.mac.data })
+            #expect(requests == (pass == 0 ? [] : [movie.id]))
+            #expect(browser.previews[movie.id]?.duration == 38)
+            #expect((browser.backdrop != nil) == (pass > 0))
+        }
+        browser.path.enter(.init(id: folder.id, name: "第一季", folder: true, size: 0, episodes: 1))
+        await browser.read(try query(browser), page: {
+            LibraryPage(id: folder.id, offset: 0, total: 1, items: [movie], backdrop: 1)
+        }, preview: { _ in (nil, 10) }, backdrop: { _ in Issue.record(); return nil })
+        #expect(browser.backdrop == nil)
+    }
+
+    @Test func refreshDiscardsAnOutstandingBackgroundAndKeepsOrdinaryPreviews() async throws {
+        let browser = LibraryBrowser()
+        let first = try query(browser), second = try query(browser, root: "two")
+        var listing = page([movie])
+        listing.backdrop = 1
+        await browser.read(first, page: { listing }, preview: { _ in (nil, 1) }, backdrop: { _ in
+            await browser.read(second, page: { listing }, preview: { _ in (DeviceArtwork.mac.data, 2) },
+                               backdrop: { _ in throw LibraryError.unavailable })
+            return DeviceArtwork.mac.data
+        })
+        #expect(browser.loaded == second && browser.backdrop == nil)
+        #expect(browser.previews[movie.id]?.duration == 2)
+        #expect(browser.previews[movie.id]?.image?.isValid == true)
+    }
+
     @Test func canceledPageCanRetryAndRejectsDuplicateIdentifiers() async throws {
         let browser = LibraryBrowser()
         let request = try query(browser)
@@ -122,7 +160,9 @@ struct LibraryBrowserTests {
                                            path: browser.path, localRoot: library.root)
         await browser.read(request, page: {
             try await library.page(nil, folder: "", offset: 0)
-        }, preview: { try await library.preview(nil, id: $0) })
+        }, preview: { try await library.preview(nil, id: $0) },
+           backdrop: { try await library.backdrop(nil, id: $0) })
+        #expect(browser.backdrop?.isValid == true)
         let item = try #require(browser.page?.items.first)
         #expect(browser.page?.total == 1 && item.displayTitle == "Test")
         #expect(browser.previews[item.id]?.image?.isValid == true)

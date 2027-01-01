@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.IO;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
@@ -158,6 +157,11 @@ public partial class LibraryShelf : UserControl
         if (visible.TryGetValue(id, out var tile) && !tile.PlainFolder) tile.Update(image, duration);
     }
 
+    internal void SetBackdrop(string id, BitmapSource image)
+    {
+        if (Feature.DataContext is Tile tile && tile.Id == id) tile.SetPoster(image);
+    }
+
     private sealed class Tile : INotifyPropertyChanged
     {
         public string Id { get; }
@@ -244,21 +248,13 @@ public partial class LibraryShelf : UserControl
                     $"{seconds / 60:00}:{seconds % 60:00}";
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Time)));
             }
-            if (bytes == null || bytes.Length == 0 || bytes.Length > ThumbnailImage.MaxDesktopJpegBytes) return;
-            try
-            {
-                using var stream = new MemoryStream(bytes, writable: false);
-                var decoder = new JpegBitmapDecoder(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
-                var frame = decoder.Frames[0];
-                int width = ThumbnailImage.Width(ThumbnailProfile.Desktop);
-                if (frame.PixelWidth <= 0 || frame.PixelWidth > width ||
-                    frame.PixelHeight <= 0 || frame.PixelHeight > width * 9 / 16) return;
-                var bitmap = new WriteableBitmap(frame);
-                bitmap.Freeze();
-                Poster = bitmap;
-            }
-            catch (Exception ex) when (ex is IOException or FormatException or NotSupportedException or ArgumentException
-                or InvalidOperationException or System.Runtime.InteropServices.COMException) { return; }
+            if (ThumbnailImage.Decode(bytes, ThumbnailProfile.Desktop) is { } bitmap) SetPoster(bitmap);
+        }
+
+        internal void SetPoster(BitmapSource bitmap)
+        {
+            if (Poster is BitmapSource current && current.PixelWidth > bitmap.PixelWidth) return;
+            Poster = bitmap;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Poster)));
         }
     }

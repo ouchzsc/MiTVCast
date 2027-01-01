@@ -40,7 +40,7 @@ struct LibraryThumbnailTests {
     private func checkJPEG(_ data: Data?, profile: LibraryThumbnailProfile = .legacyTV,
                            size: (Int, Int)? = nil) throws {
         let bytes = try #require(data)
-        #expect(bytes.count <= (profile == .desktop ? 64 : 24) * 1024)
+        #expect(bytes.count <= profile.byteLimit)
         let source = try #require(CGImageSourceCreateWithData(bytes as CFData, nil))
         #expect(CGImageSourceGetType(source) as String? == UTType.jpeg.identifier)
         let pixels = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
@@ -69,7 +69,7 @@ struct LibraryThumbnailTests {
                           profile: profile, size: (768, 432))
         }
         try image(.png, width: 128, height: 72).write(to: cover)
-        for profile in [LibraryThumbnailProfile.legacyTV, .desktop, .television] {
+        for profile in [LibraryThumbnailProfile.legacyTV, .desktop, .television, .backdrop] {
             try checkJPEG(await library.thumbnail(id: id, executable: nil, profile: profile),
                           profile: profile, size: (128, 72))
         }
@@ -77,6 +77,30 @@ struct LibraryThumbnailTests {
         let fallback = await library.thumbnail(id: id, executable: nil, profile: .television)
         try checkJPEG(fallback)
         try checkJPEG(await library.thumbnail(id: id, executable: nil, profile: .desktop), profile: .desktop)
+    }
+
+    @Test func highDefinitionBackdropsPreserveDetailWithinBothLimits() async throws {
+        let root = try folder()
+        defer { try? fm.removeItem(at: root) }
+        try Data([1]).write(to: root.appendingPathComponent("电影.mp4"))
+        let cover = root.appendingPathComponent("电影.png")
+        let library = try VideoLibrary(root: root)
+        let page = try await library.page(id: "", offset: 0)
+        #expect(page.backdrop == 1)
+        let id = try #require(page.items.first?.id)
+        #expect(LibraryThumbnailProfile.backdrop.byteLimit == 320 * 1024)
+        for (width, height, w, h) in [(3840, 2160, 1920, 1080), (1920, 800, 1920, 800),
+                                      (800, 1600, 540, 1080), (1280, 720, 1280, 720)] {
+            try image(.png, width: width, height: height).write(to: cover)
+            try checkJPEG(await library.thumbnail(id: id, executable: nil, profile: .backdrop),
+                          profile: .backdrop, size: (w, h))
+        }
+        try image(.png, width: 1920, height: 1080, noise: true).write(to: cover)
+        let noisy = try #require(await library.thumbnail(id: id, executable: nil, profile: .backdrop))
+        try checkJPEG(noisy, profile: .backdrop)
+        let source = try #require(CGImageSourceCreateWithData(noisy as CFData, nil))
+        let pixels = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(pixels.width >= 960 && pixels.width * 9 == pixels.height * 16)
     }
 
     @Test(arguments: ["jpg", "jpeg", "png"])
@@ -146,6 +170,7 @@ struct LibraryThumbnailTests {
         try checkJPEG(await library.thumbnail(id: parentID, executable: nil))
         let page = try await library.page(id: parentID, offset: 0)
         #expect(await library.thumbnail(id: parentID) == nil)
+        #expect(await library.thumbnail(id: parentID, profile: .backdrop) == nil)
         let id = try #require(page.items.first?.id)
         try checkJPEG(await library.thumbnail(id: id, executable: nil))
         _ = try await library.page(id: parentID, offset: 32)
@@ -186,7 +211,7 @@ struct LibraryThumbnailTests {
         let tool = try #require(Self.ffmpeg)
         let job = Process()
         job.executableURL = tool
-        job.arguments = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=640x360:r=5:d=2",
+        job.arguments = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=1920x1080:r=5:d=2",
                          "-c:v", "mpeg4", "-threads", "1", file.path]
         try job.run()
         job.waitUntilExit()
@@ -200,7 +225,9 @@ struct LibraryThumbnailTests {
         #expect(await library.thumbnail(id: seed, executable: tool) == nil)
         try checkJPEG(await library.thumbnail(id: id, executable: tool), size: (384, 216))
         try checkJPEG(await library.thumbnail(id: id, executable: tool, profile: .desktop),
-                      profile: .desktop, size: (640, 360))
+                      profile: .desktop, size: (768, 432))
+        try checkJPEG(await library.thumbnail(id: id, executable: tool, profile: .backdrop),
+                      profile: .backdrop, size: (1920, 1080))
         try image(.jpeg).write(to: root.appendingPathComponent("test.jpg"))
         try checkJPEG(await library.thumbnail(id: id, executable: nil))
         try Data([4, 5, 6]).write(to: file)

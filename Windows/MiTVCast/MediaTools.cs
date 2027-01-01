@@ -81,11 +81,13 @@ internal static class MediaTools
         try
         {
             using var output = new MemoryStream();
+            // The bounded, full-size still is re-encoded to its smaller wire limit.
+            int maxFrame = profile == ThumbnailProfile.Backdrop ? 4 * 1024 * 1024 : 512 * 1024;
             var buffer = new byte[32768];
             int count;
             while ((count = proc.StandardOutput.BaseStream.Read(buffer, 0, buffer.Length)) != 0)
             {
-                if (output.Length + count > 512 * 1024) return null;
+                if (output.Length + count > maxFrame) return null;
                 output.Write(buffer, 0, count);
             }
             proc.WaitForExit();

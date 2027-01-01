@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Security.Cryptography;
+using System.Windows.Media.Imaging;
 
 namespace MiTVCast;
 
@@ -104,12 +105,15 @@ internal sealed partial class DesktopLibrary : IDisposable
             !peers.Devices.Contains(peer)) throw Offline();
     }
 
-    private async Task<byte[]> RequestBytesAsync(PeerDevice peer, string request)
+    private async Task<byte[]> RequestBytesAsync(PeerDevice peer, string request, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         var address = peer.Address ?? throw Offline();
-        string offer = await peers.LibraryRequestAsync(peer, request);
+        string offer = await peers.LibraryRequestAsync(peer, request, token);
+        token.ThrowIfCancellationRequested();
         RequirePeer(peer, address);
-        byte[] result = await LibraryBlob.FetchAsync(offer, address);
+        byte[] result = await LibraryBlob.FetchAsync(offer, address, token);
+        token.ThrowIfCancellationRequested();
         RequirePeer(peer, address);
         return result;
     }
@@ -121,21 +125,64 @@ internal sealed partial class DesktopLibrary : IDisposable
         return DesktopLibraryWire.ReadPage(await RequestBytesAsync(peer, request), folder, offset);
     }
 
-    public async Task<(byte[]? Image, int Duration)> PreviewAsync(PeerDevice? peer, string id)
+    public async Task<(byte[]? Image, int Duration)> PreviewAsync(PeerDevice? peer, string id,
+        CancellationToken token = default)
     {
-        if (peer == null) return await PreviewLocalAsync(Local, id);
-        await previews.WaitAsync();
+        token.ThrowIfCancellationRequested();
+        if (peer == null) return await PreviewLocalAsync(Local, id, token);
+        await previews.WaitAsync(token);
         try
         {
-            byte[] bytes = await RequestBytesAsync(peer, "art," + id);
-            return await Task.Run(() => DesktopLibraryWire.ReadArt(bytes));
+            byte[] bytes = await RequestBytesAsync(peer, "art," + id, token);
+            var preview = await Task.Run(() => DesktopLibraryWire.ReadArt(bytes), token);
+            token.ThrowIfCancellationRequested();
+            return preview;
         }
         finally { previews.Release(); }
     }
 
-    private async Task<(byte[]? Image, int Duration)> PreviewLocalAsync(Session session, string id)
+    public async Task<BitmapSource?> BackdropAsync(PeerDevice? peer, LibraryPage page, string id,
+        CancellationToken token = default)
     {
-        var token = session.Token;
+        token.ThrowIfCancellationRequested();
+        // A legacy peer silently ignores unknown requests. Never probe it with one.
+        if (!page.OffersBackdrop(id)) return null;
+        await previews.WaitAsync(token);
+        try
+        {
+            var bytes = peer == null ? await BackdropLocalAsync(Local, id, token) :
+                await RequestBytesAsync(peer, "backdrop," + id, token);
+            var bitmap = await Task.Run(() => ThumbnailImage.Decode(bytes, ThumbnailProfile.Backdrop), token);
+            token.ThrowIfCancellationRequested();
+            return bitmap;
+        }
+        finally { previews.Release(); }
+    }
+
+    private async Task<byte[]?> BackdropLocalAsync(Session session, string id, CancellationToken pageToken = default)
+    {
+        using var linked = pageToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(session.Token, pageToken) : null;
+        var token = linked?.Token ?? session.Token;
+        var page = session.CurrentPage;
+        if (page?.OffersBackdrop(id) != true) return null;
+        await decoders.WaitAsync(token);
+        try
+        {
+            if (page != session.CurrentPage) return null;
+            var bytes = await Task.Run(() => session.Files.Thumbnail(id, token, ThumbnailProfile.Backdrop), token);
+            token.ThrowIfCancellationRequested();
+            return page == session.CurrentPage ? bytes : null;
+        }
+        finally { decoders.Release(); }
+    }
+
+    private async Task<(byte[]? Image, int Duration)> PreviewLocalAsync(Session session, string id,
+        CancellationToken pageToken = default)
+    {
+        using var linked = pageToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(session.Token, pageToken) : null;
+        var token = linked?.Token ?? session.Token;
         await decoders.WaitAsync(token);
         try
         {

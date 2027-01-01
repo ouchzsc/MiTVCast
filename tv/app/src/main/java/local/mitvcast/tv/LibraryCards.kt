@@ -11,8 +11,7 @@ import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
 
-/** Artwork is deliberately drawn straight from the bounded thumbnail cache.
- * The TV never creates a full-resolution bitmap just to animate a selection. */
+/** Cards draw from the thumbnail cache. Only the settled selection may use an HD backdrop. */
 internal class LibraryCards {
     private val pen = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val box = RectF()

@@ -36,9 +36,14 @@ internal sealed class LibraryPage
     public int Offset { get; }
     public int Total { get; }
     public IReadOnlyList<LibraryItem> Items { get; }
+    public bool SupportsBackdrop { get; }
 
-    internal LibraryPage(string id, int offset, int total, IReadOnlyList<LibraryItem> items)
+    internal bool OffersBackdrop(string id) => SupportsBackdrop &&
+        Items.Any(i => i.Id == id && (!i.Folder || i.Episodes != null));
+
+    internal LibraryPage(string id, int offset, int total, IReadOnlyList<LibraryItem> items, bool supportsBackdrop = false)
     {
+        SupportsBackdrop = supportsBackdrop;
         Id = id;
         Offset = offset;
         Total = total;
@@ -184,7 +189,7 @@ internal sealed class VideoLibrary
                     items.Add(new LibraryItem(key, child));
                 }
             }
-            return new LibraryPage(id, start, children.Count, items);
+            return new LibraryPage(id, start, children.Count, items, supportsBackdrop: true);
         }
     }
 }

@@ -148,6 +148,7 @@ internal sealed class FolderShare : IDisposable
                     announcement["device"] = TVMessage.Clean(device, "Windows 电脑", 96);
                     announcement["platform"] = "Windows";
                     if (socket.SupportsThumbnails) announcement["thumbnail"] = 1;
+                    if (socket.SupportsBackdrop) announcement["backdrop"] = 1;
                 }
                 await socket.SendAsync(announcement, token);
                 token.ThrowIfCancellationRequested();
@@ -175,10 +176,11 @@ internal sealed class FolderShare : IDisposable
             token.ThrowIfCancellationRequested();
             if (request.Operation is "state" or "heartbeat") continue;
             string? id = request.Text("id");
-            if (request.Operation == "thumbnail" && socket.SupportsThumbnails && id != null && TVMessage.IsID(id)
+            bool backdrop = request.Operation == "backdrop" && socket.SupportsBackdrop;
+            if ((backdrop || request.Operation == "thumbnail" && socket.SupportsThumbnails) && id != null && TVMessage.IsID(id)
                 && request.Text("requestId") is string thumbnailId && TVMessage.IsID(thumbnailId))
             {
-                await thumbnails.RequestAsync(id, thumbnailId);
+                await thumbnails.RequestAsync(id, thumbnailId, backdrop);
                 continue;
             }
             if (request.Operation is "browse" or "select") thumbnails.Cancel(clearPage: request.Operation == "browse");

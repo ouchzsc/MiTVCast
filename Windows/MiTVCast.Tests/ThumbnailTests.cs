@@ -62,14 +62,24 @@ internal static class ThumbnailTests
         {
             using var source = new MemoryStream(png);
             return Dimensions(ThumbnailImage.Cover(source, true, default, profile),
-                profile == ThumbnailProfile.Desktop ? 64 * 1024 : 24 * 1024);
+                ThumbnailImage.Limit(profile));
         }
         var small = Picture(true, 153, 90);
-        foreach (var profile in new[] { ThumbnailProfile.Legacy, ThumbnailProfile.TV, ThumbnailProfile.Desktop })
+        foreach (var profile in new[] { ThumbnailProfile.Legacy, ThumbnailProfile.TV, ThumbnailProfile.Desktop, ThumbnailProfile.Backdrop })
             check(Size(small, profile) == (153, 90), "never upscale small covers: " + profile);
         check(Size(Picture(true, 540, 960), ThumbnailProfile.Desktop) == (243, 432) &&
             Size(Picture(true, 1536, 480), ThumbnailProfile.TV) == (768, 240),
             "portrait and ultrawide covers preserve their aspect ratio");
+        const ThumbnailProfile hd = ThumbnailProfile.Backdrop;
+        check(Size(Picture(true, 2560, 1440), hd) == (1920, 1080) && Size(Picture(true, 2400, 1000), hd) == (1920, 800),
+            "HD background fits within 1920 x 1080 without stretching");
+        var oversized = new byte[ThumbnailImage.MaxBackdropBytes + 1];
+        Picture(false, 96, 54).CopyTo(oversized, 0);
+        check(ThumbnailImage.Decode(oversized, hd) == null && ThumbnailImage.Decode(Picture(false, 1921, 400), hd) == null &&
+            ThumbnailImage.Decode(Picture(false, 384, 1081), hd) == null &&
+            ThumbnailImage.Decode(Picture(true, 64, 36), hd) == null &&
+            ThumbnailImage.Decode(Picture(false, 1920, 1080), ThumbnailProfile.Desktop) == null,
+            "HD decoder checks JPEG bytes, dimensions and profile before decoding pixels");
         using var detailed = new MemoryStream(noise);
         var large = ThumbnailImage.Cover(detailed, true, default, ThumbnailProfile.Desktop);
         check(large is { Length: > 24576 } && Dimensions(large, 64 * 1024) == (768, 432),
@@ -100,6 +110,29 @@ internal static class ThumbnailTests
             new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json).Count != 4)
             throw new Exception("Thumbnail response has the wrong fields or request ID");
         return Convert.FromBase64String(reply.Text("data")!);
+    }
+
+    private static async Task<byte[]> BackdropAsync(SocketTV.Connection tv, string id)
+    {
+        var requestId = Guid.NewGuid().ToString("D");
+        await tv.SendAsync(new { op = "backdrop", id, requestId });
+        using var output = new MemoryStream();
+        int? total = null;
+        do
+        {
+            var json = await tv.ReadAsync();
+            var reply = new TVMessage(json);
+            total ??= reply.Number("total");
+            if (reply.Operation != "backdrop" || reply.Text("id") != id || reply.Text("requestId") != requestId ||
+                reply.Number("offset") != output.Length || total is null or > 320 * 1024 || reply.Number("total") != total ||
+                new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json).Count != 6)
+                throw new InvalidDataException("Bad backdrop envelope");
+            var chunk = Convert.FromBase64String(reply.Text("data")!);
+            if (chunk.Length != Math.Min(24576, total.Value - output.Length))
+                throw new InvalidDataException("Bad backdrop chunk length");
+            output.Write(chunk, 0, chunk.Length);
+        } while (output.Length < total.Value);
+        return output.ToArray();
     }
 
     public static async Task RunAsync(string folder, bool audio, Action<bool, string> check)
@@ -134,14 +167,15 @@ internal static class ThumbnailTests
                 var accept = tv.AcceptAsync(new JavaScriptSerializer().Serialize(new
                 {
                     op = "hello", version = 1, receiverID = tv.ID, library = 1, torrent = 1,
-                    capability.libraries, capability.thumbnail
+                    capability.libraries, capability.thumbnail, backdrop = capability.thumbnail == 0 ? 1 : 0
                 }));
                 share.Start(root, tv.Target);
                 using var channel = await accept;
                 string json = await channel.ReadAsync();
                 var hello = new TVMessage(json);
                 bool supported = capability.libraries == 1 && capability.thumbnail == 1;
-                check(hello.Operation == "library" && (supported ? hello.Number("thumbnail") == 1 : !json.Contains("thumbnail")),
+                check(hello.Operation == "library" && !json.Contains("backdrop") &&
+                    (supported ? hello.Number("thumbnail") == 1 : !json.Contains("thumbnail")),
                     "thumbnail announcement requires both features");
                 if (supported)
                 {
@@ -173,11 +207,36 @@ internal static class ThumbnailTests
             share.Start(root, tv.Target);
             using (var channel = await hd)
             {
-                await channel.ReadAsync();
+                check(!(await channel.ReadAsync()).Contains("backdrop"), "older TV greetings keep the exact announcement shape");
                 var top = await BrowseAsync(channel, "");
+                await channel.SendAsync(new { op = "backdrop", id = top["film.mp4"], requestId = Guid.NewGuid().ToString("D") });
+                check(new TVMessage(await channel.ReadAsync()).Operation == "libraryError", "unnegotiated TV cannot request backdrops");
                 check(Dimensions(await RequestAsync(channel, top["film.mp4"]), 24 * 1024) == (768, 432) &&
                     Dimensions(await RequestAsync(channel, top["child"]), 24 * 1024) == (768, 432),
                     "episode-aware TV receives larger movie and folder covers within its original byte limit");
+            }
+            share.Stop();
+            File.WriteAllBytes(Path.Combine(root, "film.jpeg"), Picture(false, 1920, 1080));
+            var backdrop = tv.AcceptAsync(new JavaScriptSerializer().Serialize(new
+            {
+                op = "hello", version = 1, receiverID = tv.ID, library = 1, libraries = 1,
+                thumbnail = 1, episodes = 1, backdrop = 1
+            }));
+            share.Start(root, tv.Target);
+            using (var channel = await backdrop)
+            {
+                check(new TVMessage(await channel.ReadAsync()).Number("backdrop") == 1, "TV opts into full-size backdrops");
+                var top = await BrowseAsync(channel, "");
+                var data = await BackdropAsync(channel, top["film.mp4"]);
+                check(data.Length > 24576 && Dimensions(data, 320 * 1024) == (1920, 1080) &&
+                    Dimensions(await RequestAsync(channel, top["film.mp4"]), 24576) == (768, 432),
+                    "TV receives multi-frame HD and still has independent bounded grid images");
+                check(Dimensions(await BackdropAsync(channel, top["child"]), 320 * 1024) == (960, 540) &&
+                    (await BackdropAsync(channel, Guid.NewGuid().ToString("D"))).Length == 0,
+                    "HD respects the collection representative and requires a visible ID");
+                await BrowseAsync(channel, top["child"]);
+                check((await BackdropAsync(channel, top["film.mp4"])).Length == 0,
+                    "HD requests from a prior TV page receive an empty frame");
             }
             share.Stop();
             if (audio)

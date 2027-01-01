@@ -150,10 +150,11 @@ internal class LanServer(
         sendLibrary(source, message)
     }
 
-    fun thumbnail(source: LibrarySource, id: String, requestId: String) {
-        require(source.thumbnails && ID.matches(id) && ID.matches(requestId))
-        // A thumbnail has its own lifetime. It never supersedes a browse or selection.
-        sendLibrary(source, JSONObject().put("op", "thumbnail").put("id", id).put("requestId", requestId))
+    fun artwork(source: LibrarySource, id: String, requestId: String, backdrop: Boolean) {
+        require(source.thumbnails && (!backdrop || source.backdrops) && ID.matches(id) && ID.matches(requestId))
+        // Neither image request supersedes a directory or playback request.
+        val operation = if (backdrop) "backdrop" else "thumbnail"
+        sendLibrary(source, JSONObject().put("op", operation).put("id", id).put("requestId", requestId))
     }
 
     private fun sendLibrary(source: LibrarySource, message: JSONObject) {
@@ -235,7 +236,7 @@ internal class LanServer(
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
             conn.send(JSONObject().put("op", "hello").put("version", 1).put("name", NAME)
                 .put("receiverID", receiverID).put("library", 1).put("libraries", 1)
-                .put("episodes", 1).put("resume", 1).put("thumbnail", 1).toString())
+                .put("episodes", 1).put("resume", 1).put("thumbnail", 1).put("backdrop", 1).toString())
             main.post { if (server === this && conn.isOpen) clients[conn] = Role.NEW }
         }
 
@@ -259,7 +260,7 @@ internal class LanServer(
                     val next = LibrarySource(peer, command.getString("name"),
                         command.optString("device").trim().ifBlank { "电脑 · $peer" },
                         command.optString("platform"), command.optString("deviceId").ifEmpty { null },
-                        command.optInt("thumbnail") == 1)
+                        command.optInt("thumbnail") == 1, command.optInt("backdrop") == 1)
                     if (source != null && source.key != next.key) return reject(conn)
                     // Retire only the exact installation being replaced. Its close callback
                     // and already queued replies must not remove or update the new library.
@@ -272,8 +273,9 @@ internal class LanServer(
                     libraries[conn] = next
                     onLibrary(next, command)
                 }
-                "thumbnail" -> {
+                "thumbnail", "backdrop" -> {
                     if (source == null || !source.thumbnails) return reject(conn)
+                    if (command.getString("op") == "backdrop" && !source.backdrops) return reject(conn)
                     onLibrary(source, command)
                 }
                 "page", "libraryError" -> {
@@ -365,7 +367,7 @@ internal class LanServer(
                 "platform" -> fields.put(key, text(24))
                 "title" -> fields.put(key, text(512, allowEmpty = true))
                 "name", "error" -> fields.put(key, text(512))
-                "thumbnail" -> fields.put(key, number(1).toInt().also { require(it == 1) })
+                "thumbnail", "backdrop" -> fields.put(key, number(1).toInt().also { require(it == 1) })
                 "data" -> fields.put(key, text(32_768, allowEmpty = true))
                 "id" -> {
                     val id = text(36, allowEmpty = !item)
@@ -428,11 +430,18 @@ internal class LanServer(
             }
             "library" -> if (command.has("deviceId")) {
                 val fields = arrayOf("op", "name", "deviceId", "device", "platform")
-                if (command.has("thumbnail")) command.requireFields(*fields, "thumbnail")
-                else command.requireFields(*fields)
+                when {
+                    command.has("backdrop") -> command.requireFields(*fields, "thumbnail", "backdrop")
+                    command.has("thumbnail") -> command.requireFields(*fields, "thumbnail")
+                    else -> command.requireFields(*fields)
+                }
             } else command.requireFields("op", "name")
             "thumbnail" -> {
                 command.requireFields("op", "id", "requestId", "data")
+                require(command.getString("id").isNotEmpty())
+            }
+            "backdrop" -> {
+                command.requireFields("op", "id", "requestId", "data", "offset", "total")
                 require(command.getString("id").isNotEmpty())
             }
             "libraryError" -> command.requireReplyFields("op", "error")

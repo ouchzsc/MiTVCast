@@ -11,7 +11,7 @@ internal class MediaLibraries(
     context: Context,
     private val browse: (LibrarySource, String, Int) -> Unit,
     private val select: (LibrarySource, String, String?) -> Unit,
-    requestImage: (LibrarySource, String, String) -> Unit
+    requestImage: (LibrarySource, String, String, Boolean) -> Unit
 ) : FrameLayout(context) {
     private val prefs = context.getSharedPreferences("libraries", Context.MODE_PRIVATE)
     private val devices = LibrarySwitcher(prefs.getString("preferred", null))
@@ -46,7 +46,8 @@ internal class MediaLibraries(
 
     private fun refreshImages() {
         val active = devices.active.takeIf { visibility == View.VISIBLE }
-        thumbnails.show(active, pages[active]?.imageIds().orEmpty())
+        val page = pages[active]
+        thumbnails.show(active, page?.imageIds().orEmpty(), page?.backdropId)
     }
 
     private fun changeLayout() {
@@ -83,7 +84,7 @@ internal class MediaLibraries(
                 // connection to older desktops and makes the first switch immediate.
                 page.start()
             }
-            "thumbnail" -> thumbnails.receive(source, message)
+            "thumbnail", "backdrop" -> thumbnails.receive(source, message)
             "offline" -> {
                 remove(source)
                 devices.disconnect(source)

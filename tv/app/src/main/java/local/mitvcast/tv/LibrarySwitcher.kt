@@ -9,7 +9,8 @@ internal class LibrarySource(
     val device: String,
     val platform: String,
     deviceId: String?,
-    val thumbnails: Boolean = false
+    val thumbnails: Boolean = false,
+    val backdrops: Boolean = false
 ) {
     val key = deviceId?.lowercase() ?: "ip:$peer"
     val supportsRequests = deviceId != null

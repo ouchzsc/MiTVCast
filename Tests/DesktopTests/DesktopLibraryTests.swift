@@ -124,6 +124,7 @@ import UniformTypeIdentifiers
         try pair.source.share(pair.media)
         let root = try await pair.viewer.page(peer, folder: "", offset: 0)
         #expect(root.items.map(\.name) == ["旅行"])
+        #expect(root.backdrop == 1)
         let directory = try #require(root.items.first)
         #expect(directory.folder && directory.episodes == 33)
         let series = try await pair.viewer.preview(peer, id: directory.id)
@@ -136,17 +137,46 @@ import UniformTypeIdentifiers
             #expect(pixels.width == 768 && pixels.height == 432)
         }
         try checkCover(series.image)
+        func checkBackdrop(_ id: String) async throws {
+            let raw = try #require(try await pair.viewer.backdrop(peer, id: id))
+            #expect(DesktopLibrary.validBackdrop(raw))
+            let source = try #require(CGImageSourceCreateWithData(raw as CFData, nil))
+            let pixels = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            #expect(pixels.width == 960 && pixels.height == 540)
+        }
+        try await checkBackdrop(directory.id)
         await #expect(throws: PeerFailure.self) { try await pair.viewer.playURL(peer, id: directory.id) }
         let first = try await pair.viewer.page(peer, folder: directory.id, offset: 0)
         #expect(first.total == 33 && first.items.count == 32)
+        await #expect(throws: PeerFailure.self) { try await pair.viewer.backdrop(peer, id: directory.id) }
         let last = try await pair.viewer.page(peer, folder: directory.id, offset: 32)
         #expect(last.offset == 32 && last.items.map(\.name) == ["第33集.mp4"])
         let item = try #require(last.items.first)
         let art = try await pair.viewer.preview(peer, id: item.id)
         #expect(art.duration == (ffmpeg == nil ? 0 : 2))
         try checkCover(art.image)
+        try await checkBackdrop(item.id)
         await #expect(throws: PeerFailure.self) { try await pair.viewer.playURL(peer, id: directory.id) }
         await #expect(throws: PeerFailure.self) { try await pair.viewer.page(peer, folder: item.id, offset: 0) }
+    }
+
+    @Test func remoteBackgroundChecksBothDimensionsAndPayloadBeforeDecoding() throws {
+        func make(_ width: Int, _ height: Int, type: UTType = .jpeg) throws -> Data {
+            let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            let data = NSMutableData()
+            let dest = try #require(CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, try #require(context.makeImage()), nil)
+            try #require(CGImageDestinationFinalize(dest))
+            return data as Data
+        }
+        let good = try make(1920, 1080)
+        #expect(DesktopLibrary.validBackdrop(good))
+        #expect(!DesktopLibrary.validBackdrop(good.dropLast(2)))
+        #expect(!DesktopLibrary.validBackdrop(good + Data(count: 320 * 1024) + Data([0xff, 0xd9])))
+        #expect(try !DesktopLibrary.validBackdrop(make(1921, 8)))
+        #expect(try !DesktopLibrary.validBackdrop(make(8, 1081)))
+        #expect(try !DesktopLibrary.validBackdrop(make(100, 100, type: .png)))
     }
 
     @Test func streamsUseReaderScopedIDsAndHonorRangesAndClose() async throws {

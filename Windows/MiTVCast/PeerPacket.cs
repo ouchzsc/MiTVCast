@@ -54,7 +54,7 @@ internal sealed class PeerPacket
                  !id.ToString("D").Equals(fields[1], StringComparison.OrdinalIgnoreCase)) return false;
         switch (fields[0])
         {
-            case "art" or "open" or "close" or "state" or "pause" or "resume" or "stop":
+            case "art" or "backdrop" or "open" or "close" or "state" or "pause" or "resume" or "stop":
                 return fields.Length == 2;
             case "list" or "seek":
                 if (fields.Length != 3 || !int.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out int n)
@@ -72,7 +72,7 @@ internal sealed class PeerPacket
 
     // These requests only affect transient, in-memory library state.
     internal bool TransientLibraryRequest => Op == "lib1" &&
-        Value.Split(',')[0] is "list" or "art" or "open" or "close" or "state";
+        Value.Split(',')[0] is "list" or "art" or "backdrop" or "open" or "close" or "state";
 
     private static string Base64(string value) => Convert.ToBase64String(Utf8.GetBytes(value));
     public static byte[] Create(PeerIdentity sender, string to, string nonce, string op, string name,

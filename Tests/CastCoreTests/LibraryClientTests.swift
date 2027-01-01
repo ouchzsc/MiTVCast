@@ -185,6 +185,7 @@ import Testing
         defer { task.cancel(); tv.close() }
         try await tv.wait { tv.messages.count == 1 }
         #expect(tv.messages.first?["thumbnail"] as? Int == 1)
+        #expect(tv.messages.first?["backdrop"] == nil)
         func ask(_ id: String, expecting result: Data? = nil) async throws {
             let token = UUID().uuidString.lowercased()
             let count = tv.messages.count
@@ -208,6 +209,104 @@ import Testing
         try await ask(video)
         try await ask(dir)
         #expect(reads == (episodes ? [dir, video, torrent] : [video, torrent]))
+    }
+
+    @Test func highDefinitionBackgroundChunksAreBoundedAndScopedToCurrentPage() async throws {
+        let suite = "MiTVCast.Test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tv = try LibraryTV()
+        let hello = #"{"op":"hello","version":1,"receiverID":"\#(tv.id)","library":1,"libraries":1,"thumbnail":1,"episodes":1,"backdrop":1}"#
+        let renderer = try await tv.start(greeting: hello)
+        let client = LibraryClient(defaults: defaults)
+        let series = UUID().uuidString, invalid = UUID().uuidString, sized = UUID().uuidString
+        let bytes = Data(repeating: 0xff, count: 320 * 1024)
+        var reads = [String]()
+        let task = Task {
+            try await client.run(tv: renderer, name: "视频", onConnected: { _ in },
+                browse: { id, _, _ in
+                    let items = id.isEmpty ? [
+                        LibraryItem(id: series, name: "剧集", folder: true, size: 0, episodes: 5),
+                        LibraryItem(id: sized, name: "film.mp4", folder: false, size: 20),
+                        LibraryItem(id: invalid, name: "空目录", folder: true, size: 0)] : []
+                    return LibraryPage(id: id, offset: 0, total: items.count, items: items, backdrop: 1)
+                }, thumbnail: { id, profile in
+                    #expect(profile == .backdrop)
+                    reads.append(id)
+                    return id == series ? bytes : bytes + Data([0])
+                }, select: { _, _ in Issue.record() })
+        }
+        defer { task.cancel(); tv.close() }
+        try await tv.wait { tv.messages.count == 1 }
+        #expect(tv.messages[0]["backdrop"] as? Int == 1)
+        func ask(_ id: String, size: Int = 0) async throws {
+            let token = UUID().uuidString
+            let before = tv.messages.count
+            tv.send(#"{"op":"backdrop","id":"\#(id)","requestId":"\#(token)"}"#)
+            let chunk = 24 * 1024, count = max(1, (size + chunk - 1) / chunk)
+            try await tv.wait { tv.messages.count >= before + count }
+            var received = Data()
+            for message in tv.messages.dropFirst(before) {
+                #expect(message.count == 6)
+                #expect(message["op"] as? String == "backdrop" && message["id"] as? String == id)
+                #expect(message["requestId"] as? String == token)
+                #expect(message["total"] as? Int == size && message["offset"] as? Int == received.count)
+                let encoded = try #require(message["data"] as? String)
+                let data = try #require(Data(base64Encoded: encoded))
+                #expect(data.count == min(chunk, size - received.count))
+                received.append(data)
+            }
+            #expect(received == bytes.prefix(size))
+        }
+        try await ask(series)
+        tv.send(#"{"op":"browse","id":"","offset":0}"#)
+        try await tv.wait { tv.messages.count == 3 }
+        #expect(tv.messages.last?["backdrop"] == nil)
+        try await ask(invalid)
+        try await ask(sized)
+        try await ask(series, size: bytes.count)
+        tv.send(#"{"op":"browse","id":"\#(series)","offset":0}"#)
+        try await tv.wait { tv.messages.last?["op"] as? String == "page" }
+        try await ask(series)
+        #expect(reads == [sized, series])
+    }
+
+    @Test func changingFocusCancelsOnlyTheBackdropAndKeepsThumbnailsFlowing() async throws {
+        let suite = "MiTVCast.Test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tv = try LibraryTV()
+        let hello = #"{"op":"hello","version":1,"receiverID":"\#(tv.id)","library":1,"libraries":1,"thumbnail":1,"episodes":1,"backdrop":1}"#
+        let renderer = try await tv.start(greeting: hello)
+        let client = LibraryClient(defaults: defaults)
+        let ids = (0...1).map { _ in UUID().uuidString }
+        var started = false, cancelled = false
+        let task = Task {
+            try await client.run(tv: renderer, name: "视频", onConnected: { _ in },
+                browse: { id, _, _ in
+                    let items = ids.map { LibraryItem(id: $0, name: "v.mov", folder: false, size: 20) }
+                    return LibraryPage(id: id, offset: 0, total: 2, items: items)
+                }, thumbnail: { id, profile in
+                    if profile == .backdrop && id == ids[0] {
+                        started = true
+                        do { try await Task.sleep(for: .seconds(10)) }
+                        catch { cancelled = true }
+                    }
+                    return Data([0xff])
+                }, select: { _, _ in Issue.record() })
+        }
+        defer { task.cancel(); tv.close() }
+        try await tv.wait { tv.messages.count == 1 }
+        tv.send(#"{"op":"browse","id":"","offset":0}"#)
+        try await tv.wait { tv.messages.count == 2 }
+        tv.send(#"{"op":"backdrop","id":"\#(ids[0])","requestId":"\#(UUID().uuidString)"}"#)
+        try await tv.wait { started }
+        tv.send(#"{"op":"thumbnail","id":"\#(ids[0])","requestId":"\#(UUID().uuidString)"}"#)
+        try await tv.wait { tv.messages.count == 3 }
+        #expect(!cancelled && tv.messages.last?["op"] as? String == "thumbnail")
+        tv.send(#"{"op":"backdrop","id":"\#(ids[1])","requestId":"\#(UUID().uuidString)"}"#)
+        try await tv.wait { cancelled && tv.messages.count == 4 }
+        #expect(tv.messages.last?["op"] as? String == "backdrop" && tv.messages.last?["id"] as? String == ids[1])
     }
 
     @Test(arguments: ["select", "browse"])

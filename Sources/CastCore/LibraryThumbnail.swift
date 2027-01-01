@@ -3,14 +3,26 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// TV cover payloads must still fit the legacy WebSocket message budget.
-/// Desktop artwork travels separately, over the signed library's binary transfer.
+/// Grid thumbnails stay small. Only the featured image uses a segmented
+/// transfer to the TV or a signed binary transfer to a desktop.
 public enum LibraryThumbnailProfile: Sendable {
-    case legacyTV, television, desktop
+    case legacyTV, television, desktop, backdrop
 
-    var width: Int { self == .legacyTV ? 384 : 768 }
-    var height: Int { self == .legacyTV ? 216 : 432 }
-    var byteLimit: Int { self == .desktop ? 64 * 1024 : 24 * 1024 }
+    public var width: Int {
+        switch self {
+        case .legacyTV: return 384
+        case .television, .desktop: return 768
+        case .backdrop: return 1920
+        }
+    }
+    public var height: Int { width * 9 / 16 }
+    public var byteLimit: Int {
+        switch self {
+        case .legacyTV, .television: return 24 * 1024
+        case .desktop: return 64 * 1024
+        case .backdrop: return 320 * 1024
+        }
+    }
 }
 
 /// One low-priority job at a time, including across socket reconnects. No
@@ -127,7 +139,9 @@ final class LibraryThumbnail: @unchecked Sendable {
             }
             var bytes = Data()
             while let part = try pipe.fileHandleForReading.read(upToCount: 64 << 10), !part.isEmpty {
-                guard bytes.count + part.count <= 512 << 10 else { return nil }
+                // Preserve detail in the intermediate FFmpeg frame; enforce the
+                // smaller wire budget after stripping metadata and re-encoding.
+                guard bytes.count + part.count <= (profile == .backdrop ? 4 << 20 : 512 << 10) else { return nil }
                 bytes.append(part)
             }
             job.waitUntilExit()
@@ -151,9 +165,18 @@ final class LibraryThumbnail: @unchecked Sendable {
                                        kCGImageSourceCreateThumbnailWithTransform: true,
                                        kCGImageSourceThumbnailMaxPixelSize: min(profile.width, max(width, height))]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        // Keep high-contrast detail at native resolution when possible. For
+        // noisy footage step down gradually before resorting to grid size.
+        if profile == .backdrop {
+            for w in [profile.width, 1600, 1280, 960] {
+                if let data = encode(image, width: w, height: w * 9 / 16, qualities: [0.91, 0.81, 0.71, 0.58]) {
+                    return data
+                }
+            }
+        }
         // On detailed scenes prefer a clean smaller image to an overcompressed backdrop.
         if profile != .legacyTV, image.width > 384 || image.height > 216,
-           let data = encode(image, width: profile.width, height: profile.height, qualities: [0.88, 0.70, 0.54, 0.40]) {
+           let data = encode(image, width: 768, height: 432, qualities: [0.88, 0.70, 0.54, 0.40]) {
             return data
         }
         return encode(image, width: 384, height: 216, qualities: [0.84, 0.65, 0.48, 0.32, 0.16])
@@ -171,6 +194,7 @@ final class LibraryThumbnail: @unchecked Sendable {
         context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let pixels = context.makeImage() else { return nil }
         for quality in qualities {
+            guard !lock.withLock({ cancelled }) else { return nil }
             let output = NSMutableData()
             guard let dest = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
             else { return nil }

@@ -81,7 +81,7 @@ struct PeerMessage {
                   uuid.uuidString == id.uppercased() else { return false }
         }
         switch fields[0] {
-        case "art", "open", "close", "state", "pause", "resume", "stop":
+        case "art", "backdrop", "open", "close", "state", "pause", "resume", "stop":
             return fields.count == 2
         case "list", "seek":
             guard fields.count == 3, let n = Int(fields[2]), n >= 0, String(n) == fields[2] else { return false }
@@ -103,7 +103,7 @@ struct PeerMessage {
     var transientLibraryRequest: Bool {
         guard op == "lib1" else { return false }
         switch value.prefix(while: { $0 != "," }) {
-        case "list", "art", "open", "close", "state": return true
+        case "list", "art", "backdrop", "open", "close", "state": return true
         default: return false
         }
     }

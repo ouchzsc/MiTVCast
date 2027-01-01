@@ -1,5 +1,6 @@
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 
 namespace MiTVCast.Tests;
 
@@ -9,6 +10,7 @@ internal static class LibraryBlobTests
     {
         var loopback = IPAddress.Loopback;
         check(loopback.Equals(LibraryBlob.LocalIP(loopback)), "Resolve only the selected peer's route");
+        await CancelStalledOfferAsync(check);
         async Task Reject(string offer, string reason)
         {
             try { await LibraryBlob.FetchAsync(offer, loopback); }
@@ -49,5 +51,42 @@ internal static class LibraryBlobTests
             catch (IOException) { check(true, "Reject malformed video descriptor"); continue; }
             throw new Exception("Invalid descriptor accepted");
         }
+    }
+
+    private static async Task CancelStalledOfferAsync(Action<bool, string> check)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            using var page = new CancellationTokenSource();
+            using var guard = new CancellationTokenSource(5000);
+            using var unblockAccept = guard.Token.Register(listener.Stop);
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            string offer = $"blob,{port},{new string('a', 32)},{new string('b', 64)}";
+            var fetch = LibraryBlob.FetchAsync(offer, IPAddress.Loopback, page.Token);
+            using var peer = await listener.AcceptTcpClientAsync();
+            using var unblockRead = guard.Token.Register(peer.Close);
+            using var stream = peer.GetStream();
+            // Wait for the entire request instead of sleeping. Withhold the response
+            // so only navigation can release the client's pending header read.
+            var request = new byte[32];
+            for (int at = 0; at < request.Length;)
+            {
+                int count = await stream.ReadAsync(request, at, request.Length - at);
+                if (count == 0) throw new EndOfStreamException();
+                at += count;
+            }
+            check(!fetch.IsCompleted && request.All(b => b == (byte)'a'), "preview is waiting for the TCP offer payload");
+            page.Cancel();
+            try { await fetch; throw new Exception("cancelled TCP offer unexpectedly completed"); }
+            catch (OperationCanceledException) { }
+            bool closed;
+            try { closed = await stream.ReadAsync(request, 0, 1) == 0; }
+            catch (IOException) { closed = true; } // A reset also releases the remote endpoint.
+            check(closed && fetch.IsCanceled && !guard.IsCancellationRequested,
+                "page cancellation closes the stalled TCP transfer before its normal timeout");
+        }
+        finally { listener.Stop(); }
     }
 }

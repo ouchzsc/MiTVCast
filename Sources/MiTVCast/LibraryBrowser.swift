@@ -91,6 +91,7 @@ final class LibraryBrowser {
     var path = LibraryPath()
     private(set) var page: LibraryPage?
     private(set) var previews: [String: MoviePreview] = [:]
+    private(set) var backdrop: NSImage?
     private(set) var problem: String?
     private(set) var loaded: Query?
     private var generation = UUID()
@@ -106,12 +107,23 @@ final class LibraryBrowser {
         page = nil
         problem = nil
         previews.removeAll()
+        backdrop = nil
     }
 
-    // The sender issues thumbnail grants only for the latest page. Fetch previews
-    // serially and discard late replies after navigation, refresh or source changes.
+    // The sender issues thumbnail grants only for the latest page. Keep one
+    // background in memory, independently of the small grid previews.
+    private func loadBackdrop(_ query: Query, request: UUID, fetch: (String) async throws -> Data?) async {
+        guard generation == request, path == query.path, !Task.isCancelled,
+              backdrop == nil, let page, page.backdrop == 1,
+              let feature = GalleryContents(page: page, folder: query.path.current).feature,
+              let data = try? await fetch(feature.id),
+              generation == request, path == query.path, !Task.isCancelled else { return }
+        backdrop = NSImage(data: data)
+    }
+
     func read(_ query: Query, page fetch: () async throws -> LibraryPage,
-              preview: (String) async throws -> (image: Data?, duration: Int)) async {
+              preview: (String) async throws -> (image: Data?, duration: Int),
+              backdrop: (String) async throws -> Data? = { _ in nil }) async {
         let request = UUID()
         generation = request
         if loaded != query || page == nil {
@@ -131,6 +143,7 @@ final class LibraryBrowser {
                 return
             }
         }
+        async let background: Void = loadBackdrop(query, request: request, fetch: backdrop)
         for item in page?.visibleItems ?? [] where item.offersPreview && previews[item.id] == nil {
             guard generation == request, path == query.path, !Task.isCancelled else { return }
             guard let result = try? await preview(item.id) else { continue }
@@ -138,5 +151,6 @@ final class LibraryBrowser {
             previews[item.id] = MoviePreview(image: result.image.flatMap(NSImage.init(data:)),
                                             duration: item.folder ? 0 : max(0, result.duration))
         }
+        await background
     }
 }

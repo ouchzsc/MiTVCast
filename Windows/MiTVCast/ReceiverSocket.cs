@@ -47,6 +47,7 @@ internal sealed class ReceiverSocket : IDisposable
     public bool SupportsLibrary { get; private set; }
     public bool SupportsMultipleLibraries { get; private set; }
     public bool SupportsThumbnails { get; private set; }
+    public bool SupportsBackdrop { get; private set; }
     public bool SupportsEpisodes { get; private set; }
     public bool SupportsResume { get; private set; }
 
@@ -86,6 +87,7 @@ internal sealed class ReceiverSocket : IDisposable
             SupportsLibrary = hello.Number("library") == 1 && ReceiverID != null;
             SupportsMultipleLibraries = hello.Number("libraries") == 1;
             SupportsThumbnails = library && SupportsMultipleLibraries && hello.Number("thumbnail") == 1;
+            SupportsBackdrop = SupportsThumbnails && hello.Number("backdrop") == 1;
             SupportsEpisodes = library && SupportsLibrary && hello.Number("episodes") == 1;
             SupportsResume = !library && hello.Number("resume") == 1;
             if (library && !SupportsLibrary)

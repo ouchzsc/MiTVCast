@@ -45,6 +45,7 @@ internal static class PeerLibraryTests
 
     public static async Task RunAsync(string folder, Action<bool, string> check)
     {
+        await CheckPageSelectionAsync(check);
         using var mac = PeerIdentity.Generate();
         CheckProtocol(mac, check);
         var root = Path.Combine(folder, Guid.NewGuid().ToString("N"));
@@ -75,6 +76,7 @@ internal static class PeerLibraryTests
                 var status = host.RequestAsync(peer, "status");
                 check((await Task.WhenAll(jobs)).SequenceEqual(values) && await status == "ready" &&
                     link.Queries.Count == 3, "out-of-order previews do not overwrite each other or block status");
+                await CheckPreviewCancellationAsync(host, peer, link, check);
                 string to = link.Queries.First().From;
                 packets = new[] { "list,-,0", "cast," + Id + ",192.168.2.30" }.Select(value =>
                     PeerPacket.Create(mac, to, PeerPacket.RandomHex(), "lib1", "Mac", value, PeerPacket.Now)).ToArray();
@@ -99,6 +101,91 @@ internal static class PeerLibraryTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
+    private static async Task CheckPreviewCancellationAsync(PeerHost host, PeerDevice peer, Link link, Action<bool, string> check)
+    {
+        // The simulated peer answers only the initial three previews. All subsequent
+        // queries wait for a retry until the corresponding page is cancelled.
+        using var previous = new CancellationTokenSource();
+        int sent = link.Queries.Count;
+        var hd = host.LibraryRequestAsync(peer, "backdrop," + Id, previous.Token);
+        check(!hd.IsCompleted && link.Queries.Count == sent + 1, "HD request is waiting for a signed reply");
+        previous.Cancel();
+        try { await hd; throw new Exception("cancelled HD request completed"); }
+        catch (OperationCanceledException) { }
+        var skipped = host.LibraryRequestAsync(peer, "art," + Id, previous.Token);
+        try { await skipped; throw new Exception("obsolete preview was sent"); }
+        catch (OperationCanceledException) { }
+        check(hd.IsCanceled && skipped.IsCanceled && link.Queries.Count == sent + 1,
+            "leaving a page stops retries and prevents queued previews from sending");
+
+        // The new page must still be able to use every slot in the existing request limit.
+        using var next = new CancellationTokenSource();
+        var jobs = Enumerable.Range(0, 32).Select(_ => host.LibraryRequestAsync(peer, "art," + Id, next.Token)).ToArray();
+        try
+        {
+            check(jobs.All(job => !job.IsCompleted), "cancelled HD request releases its pending slot");
+            var overflow = host.LibraryRequestAsync(peer, "art," + Id, next.Token);
+            check(overflow.IsFaulted && overflow.Exception?.InnerException is IOException,
+                "pending library requests are still bounded at 32");
+        }
+        finally { next.Cancel(); }
+        try { await Task.WhenAll(jobs); throw new Exception("cancelled previews completed"); }
+        catch (OperationCanceledException) { }
+        check(jobs.All(job => job.IsCanceled) && await host.RequestAsync(peer, "status") == "ready",
+            "cancelling page previews leaves unrelated peer commands available");
+    }
+
+    private static async Task CheckPageSelectionAsync(Action<bool, string> check)
+    {
+        static LibraryPage Page(string id) => new("", 0, 1,
+            new[] { new LibraryItem(id, "clip.mp4", false, 1) }, supportsBackdrop: true);
+        var previous = Page(Id);
+        var latest = Page("5D593BDF-AF31-41AC-94E3-3DF276ADB802");
+        var pages = new DesktopLibrary.PageSelection();
+        await pages.TrackAsync(Task.FromResult(previous), default);
+        check(pages.Current?.OffersBackdrop(Id) == true, "completed list grants its visible backdrop");
+
+        // Control completion order without relying on filesystem speed or timer delays.
+        var first = new TaskCompletionSource<LibraryPage>();
+        var second = new TaskCompletionSource<LibraryPage>();
+        var a = pages.TrackAsync(first.Task, default);
+        var b = pages.TrackAsync(second.Task, default);
+        check(pages.Current == null, "starting a new list revokes the previous page immediately");
+        first.SetResult(previous);
+        check(await a == previous && pages.Current == null, "obsolete list cannot grant HD while a newer list is pending");
+        second.SetResult(latest);
+        check(await b == latest && pages.Current == latest, "latest list grants its own page");
+
+        first = new TaskCompletionSource<LibraryPage>();
+        a = pages.TrackAsync(first.Task, default);
+        await pages.TrackAsync(Task.FromResult(latest), default);
+        first.SetResult(previous);
+        check(await a == previous && pages.Current == latest && !latest.OffersBackdrop(Id),
+            "a late list still answers its caller without overwriting the current HD grant");
+
+        first = new TaskCompletionSource<LibraryPage>();
+        a = pages.TrackAsync(first.Task, default);
+        try
+        {
+            await pages.TrackAsync(Task.FromException<LibraryPage>(new IOException()), default);
+            throw new Exception("failed list unexpectedly succeeded");
+        }
+        catch (IOException) { }
+        first.SetResult(previous);
+        await a;
+        check(pages.Current == null, "failed navigation cannot resurrect a stale backdrop grant");
+
+        await pages.TrackAsync(Task.FromResult(previous), default);
+        using var cancel = new CancellationTokenSource();
+        second = new TaskCompletionSource<LibraryPage>();
+        b = pages.TrackAsync(second.Task, cancel.Token);
+        cancel.Cancel();
+        second.SetResult(latest);
+        try { await b; throw new Exception("cancelled list unexpectedly succeeded"); }
+        catch (OperationCanceledException) { }
+        check(pages.Current == null, "cancellation before publication leaves neither page authorized");
+    }
+
     internal static void CheckProtocol(PeerIdentity sender, Action<bool, string> check)
     {
         // Generated independently with CryptoKit and a disposable test identity.
@@ -112,7 +199,7 @@ internal static class PeerLibraryTests
             "macOS lib1 cast signature and UUID case");
         PeerPacket? Decode(string value) => PeerPacket.Parse(
             PeerPacket.Create(sender, target, PeerPacket.RandomHex(), "lib1", "PC", value, now), target, now);
-        string[] reads = { "list,-,0", $"list,{Id},10000000", $"art,{Id.ToLowerInvariant()}", $"open,{Id}",
+        string[] reads = { "list,-,0", $"list,{Id},10000000", $"art,{Id.ToLowerInvariant()}", $"backdrop,{Id}", $"open,{Id}",
             $"close,{Id}", $"state,{Id}" };
         string[] writes = { $"cast,{Id},10.0.0.1", $"cast,{Id},172.31.255.1", $"cast,{Id},192.168.1.10",
             $"seek,{Id},8640000", $"pause,{Id}", $"resume,{Id}", $"stop,{Id}" };
@@ -123,7 +210,7 @@ internal static class PeerLibraryTests
         }
         string[] invalid = { "list,,0", "list,-,-32", "list,-,000", "list,-,33", "list,-,10000032", "list,-,0,",
             "open,../film.mp4", "open,http://example.org", "art,-", $"art,{{{Id}}}", $"stop,{Id},1", $"pause, {Id}",
-            "open," + Guid.Empty.ToString("D"),
+            "open," + Guid.Empty.ToString("D"), "backdrop,-", $"backdrop,{Id},1", "backdrop,../poster.jpg",
             $"seek,{Id},+1", $"seek,{Id},8640001", $"seek,{Id},１", $"play,{Id}", $"cast,{Id},10.1",
             $"cast,{Id},10.0.01.1", $"cast,{Id},172.32.1.2", $"cast,{Id},127.0.0.1", $"cast,{Id},192.168.1.1:80",
             $"cast,{Id},192.168.1.1/" };
