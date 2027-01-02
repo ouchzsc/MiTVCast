@@ -25,7 +25,8 @@ Mac 1.9.22、Windows 1.9.23 和电视 1.27 起，打开「电视直播」即可�
 
 - **看央视**　节目单覆盖 CCTV-1 至 CCTV-17 和 CCTV-5+。每分钟自动更新，也可手动刷新。节目已结束、会员标识缺失或不明确时，频道会暂时隐藏。
 - **看 NBA**　在「NBA 转播」查看 CCTV-5、CCTV-5+ 和 CCTV-16 的转播。今明两天的预告按北京时间显示。开播后，符合条件的场次才可点选。录像、集锦和赛前节目不计入直播。
-- **用电视观看**　用左右键选择顶部的「CCTV」或「NBA」，按下键进入频道列表，按确认键观看。播放时左右键或频道键换台，确认键暂停或继续，菜单键可重试或用浏览器打开，返回键退出播放。电视需要可用的系统 WebView 或浏览器。选「我的订阅」可继续使用原来的片单。
+- **用电视观看**　用左右键选择顶部的「CCTV」或「NBA」，按下键进入频道列表，按确认键观看。播放时左右键或频道键换台，确认键暂停或继续，菜单键可重试或用浏览器打开，返回键退出播放。选「我的订阅」可继续使用原来的片单。
+- **旧款电视**　普通版使用系统 WebView。如果打开央视网后一直转圈或频繁卡顿，可安装下方的 ARM 兼容版。它在应用内使用 GeckoView，保留原来的频道、订阅和观看记录。首次打开直播需要等待网页加载。
 - **用电脑观看**　Mac 在应用内播放，也可以用浏览器打开。Windows 使用默认浏览器。内置频道使用央视网播放器，无法通过「投电视」发送网页。要在电视上观看，请直接打开电视端。自有直播订阅的投屏功能保持不变。
 
 打开节目单会连接央视的节目接口，选中频道后才加载央视网页及播放器。应用不提供登录或购买入口。电视播出与网络转播范围可能不同，部分节目或地区无法在网上收看。NBA 仅限央视安排并开放网络播放的场次。
@@ -351,6 +352,15 @@ adb -s "$TV" install -r dist/MiTVCast-TV.apk
 adb -s "$TV" shell am start -n local.mitvcast.tv/.MainActivity
 adb disconnect "$TV"
 ```
+
+旧款 ARM 电视可另行构建兼容版，需要 Android 8.0 或以上，构建机需额外安装 Android SDK Platform 37.2。先用 `adb -s "$TV" shell getprop ro.product.cpu.abi` 确认电视系统架构。以下命令适用于 `armeabi-v7a`，64 位系统可把参数和文件名里的架构换成 `arm64-v8a`。
+
+```sh
+scripts/build-tv.sh -PtvGecko=armeabi-v7a
+adb -s "$TV" install -r dist/MiTVCast-TV-armeabi-v7a.apk
+```
+
+兼容版只内置对应架构的 [Mozilla GeckoView](https://firefox-source-docs.mozilla.org/mobile/android/geckoview/consumer/geckoview-quick-start.html)，只用于显示内置央视频道页，不更新系统浏览器。普通版仍支持 Android 6.0 及以上。
 
 可用 Android Studio 打开 `tv/`，或运行 `scripts/build-tv.sh :app:lintDebug` 检查电视端。更新安装需使用同一签名密钥。
 
