@@ -41,7 +41,7 @@ internal sealed class CinemaCatalog
     internal CinemaCatalog(IEnumerable<OnlineSubscription> sources,
         Func<Uri, CancellationToken, Task<byte[]>>? fetch = null)
     {
-        sites = sources.Where(VodShare.Eligible).Select(s => new VodSite(s)).GroupBy(s => s.Source)
+        sites = sources.Where(VodSite.Eligible).Select(s => new VodSite(s)).GroupBy(s => s.Source)
             .Select(g => g.First()).ToArray();
         this.fetch = fetch ?? ((url, ct) => OnlineFeed.CinemaBytesAsync(url, false, ct));
     }
@@ -104,7 +104,7 @@ internal sealed class CinemaCatalog
         finally { budget.Release(); }
     }
 
-    internal static string Text(Fields row, string key, int limit = 160)
+    private static string Text(Fields row, string key, int limit = 160)
     {
         if (!row.TryGetValue(key, out var value)) return "";
         string text = value switch
@@ -261,7 +261,7 @@ internal sealed class CinemaCatalog
         return new CinemaBatch { Items = result, HasMore = pending.Count > 0, Failed = failures.Count };
     }
 
-    internal static bool ValidId(string id) => id.Length is > 0 and <= 128 &&
+    private static bool ValidId(string id) => id.Length is > 0 and <= 128 &&
         id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '-' or '.' or '_');
 
     internal static string Synopsis(Fields row, string name)

@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace MiTVCast;
 
-// One decoder thread owns the device and its small queue. Closing the window
+// One decoder thread owns the device and its small queue. Leaving the player
 // cancels that thread; it resets and releases its own output, never system audio.
 internal sealed class OnlinePlayerAudio : IDisposable
 {

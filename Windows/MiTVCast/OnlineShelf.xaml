@@ -251,12 +251,6 @@
                         </StackPanel>
                     </Button>
                 </StackPanel>
-                <Button x:Name="ShareButton" DockPanel.Dock="Right" Click="OpenShare" Margin="0,0,12,0" Visibility="Collapsed">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F4;" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="ShareLabel" Text="电视选片"/>
-                    </StackPanel>
-                </Button>
                 <TextBlock x:Name="Heading" FontSize="23" FontWeight="Bold" VerticalAlignment="Center"/>
             </DockPanel>
 
@@ -510,33 +504,6 @@
                 </StackPanel>
             </Border>
         </Grid>
-        <Grid x:Name="SharePanel" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
-            <Rectangle Fill="#99000000" MouseLeftButtonDown="DismissOverlay"/>
-            <Border Style="{StaticResource Panel}" Width="410">
-                <DockPanel>
-                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,16">
-                        <Button x:Name="ShareClose" DockPanel.Dock="Right" Click="ReturnClick" Content="&#xE711;" Style="{StaticResource Symbol}" AutomationProperties.Name="关闭"/>
-                        <TextBlock Text="在电视上选片" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    </DockPanel>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel>
-                            <TextBlock x:Name="ShareStatus" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,12"/>
-                            <TextBlock x:Name="ShareHint" Foreground="{StaticResource Soft}" TextWrapping="Wrap" LineHeight="22"/>
-                            <StackPanel x:Name="ShareOptions">
-                                <StackPanel x:Name="ShareSources" Margin="0,8,0,0"/>
-                                <Border Height="1" Background="{StaticResource Edge}" Margin="0,12"/>
-                                <TextBlock Text="选择一台可信电视后自动重连。名称、目录和播放链接通过局域网明文传输。"
-                                           Foreground="{StaticResource Soft}" TextWrapping="Wrap" LineHeight="20" FontSize="13"/>
-                                <StackPanel x:Name="ShareTargets"/>
-                                <TextBlock x:Name="NoTargets" Text="未发现电视。请打开 MiTVCast TV 1.22 或更高版本。" TextWrapping="Wrap" Margin="0,12,0,0"
-                                           Foreground="{StaticResource Soft}"/>
-                                <Button x:Name="ShareRefresh" Content="重新搜索" Click="SearchTargets" HorizontalAlignment="Left" Margin="0,12,0,0"/>
-                            </StackPanel>
-                            <Button x:Name="ShareStop" Content="停用电视选片" Click="StopShare" HorizontalAlignment="Left" Margin="0,12,0,0"/>
-                        </StackPanel>
-                    </ScrollViewer>
-                </DockPanel>
-            </Border>
-        </Grid>
+        <Decorator x:Name="PlayerHost"/>
     </Grid>
 </UserControl>

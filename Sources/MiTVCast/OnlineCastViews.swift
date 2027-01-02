@@ -3,7 +3,6 @@ import SwiftUI
 
 struct OnlineOutput {
     let cast: OnlineCasting
-    let share: VodShare
     let enabled: Bool
     let busy: Bool
     let targets: [OnlineTarget]

@@ -28,8 +28,7 @@ internal data class OnlineEntry(
     val url: String,
     val group: String = "",
     val detail: Boolean = false,
-    val hls: Boolean = false,
-    val remoteId: String? = null
+    val hls: Boolean = false
 )
 
 /**

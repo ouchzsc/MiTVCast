@@ -14,6 +14,8 @@ public partial class OnlineShelf : UserControl
     private string folder = "";
     private Action? home;
     internal event Action<OnlineEntry, bool>? CastRequested;
+    internal event Action? PlaybackChanged;
+    internal OnlinePlayer? Player => PlayerHost.Child as OnlinePlayer;
     private OnlineSubscriptions? storage;
     private List<OnlineSubscription> sources = new();
     private IReadOnlyList<OnlineEntry> items = Array.Empty<OnlineEntry>();
@@ -41,11 +43,11 @@ public partial class OnlineShelf : UserControl
             SourceBrowser.Visibility = Visibility.Visible;
             Bind(0);
         };
-        Cinema.Share += () => OpenShare(Cinema, new RoutedEventArgs());
         Cinema.Cast += item => CastRequested?.Invoke(item, false);
+        Cinema.PlayRequested += ShowPlayer;
     }
 
-    private bool HasCinema => !live && sources.Any(VodShare.Eligible);
+    private bool HasCinema => !live && sources.Any(VodSite.Eligible);
 
     private void ShowCinema()
     {
@@ -58,12 +60,12 @@ public partial class OnlineShelf : UserControl
         items = Array.Empty<OnlineEntry>();
         SourceBrowser.Visibility = Editor.Visibility = Visibility.Collapsed;
         PageContent.IsEnabled = true;
-        Cinema.Open(folder, sources.Where(VodShare.Eligible).ToArray());
-        UpdateShare();
+        Cinema.Open(folder, sources.Where(VodSite.Eligible).ToArray());
     }
 
     internal void Configure(string directory, Action returnHome)
     {
+        OnlineSubscriptions.RemoveOldReaderGrants(directory);
         folder = directory;
         home = returnHome;
     }
@@ -96,14 +98,13 @@ public partial class OnlineShelf : UserControl
 
     internal void Leave()
     {
+        Player?.Close();
         Cinema.Close();
         SourceBrowser.Visibility = Visibility.Visible;
         CancelRequest();
         history.Clear();
         storage = null;
         ManageMenu.IsOpen = Groups.IsDropDownOpen = false;
-        CloseShare();
-        ShareButton.Visibility = Visibility.Collapsed;
         page = site = null;
         imported = retryGroup = null;
         Address.Clear();
@@ -133,7 +134,6 @@ public partial class OnlineShelf : UserControl
         imported = null;
         Editor.Visibility = Visibility.Collapsed;
         PageContent.IsEnabled = true;
-        UpdateShare();
         Address.Clear();
         LabelBox.Clear();
         Empty.Visibility = VisibleIf(sources.Count == 0);
@@ -468,24 +468,45 @@ public partial class OnlineShelf : UserControl
             return;
         }
 
-        var player = live ? new OnlinePlayer(item, Entries.Items.Cast<OnlineEntry>().Where(i => !i.IsFolder).ToArray()) :
-            new OnlinePlayer(item.Url, item.PlaybackTitle, false);
-        player.Owner = Window.GetWindow(this);
-        player.ShowDialog();
-        if (player.CurrentChannel is { } tuned && Entries.Items.Contains(tuned))
+        var player = live ? new OnlinePlayer(item, Entries.Items.Cast<OnlineEntry>().Where(i => !i.IsFolder).ToArray(), Title.Text) :
+            new OnlinePlayer(item.Url, item.PlaybackTitle, false, Title.Text);
+        ShowPlayer(player, () =>
         {
-            Entries.SelectedItem = tuned;
-            Entries.ScrollIntoView(tuned);
-        }
-        if (IsVisible) Entries.Focus();
+            if (player.CurrentChannel is { } tuned && Entries.Items.Contains(tuned))
+            {
+                Entries.SelectedItem = tuned;
+                Entries.ScrollIntoView(tuned);
+            }
+            if (IsVisible) Entries.Focus();
+        });
+    }
+
+    private void ShowPlayer(OnlinePlayer player, Action restore)
+    {
+        if (Player != null || !PageContent.IsEnabled) return;
+        // Keep the shelf mounted so closing the player preserves filters, the
+        // selected episode page and scroll offset without another network load.
+        PageContent.Visibility = Visibility.Hidden;
+        PageContent.IsEnabled = false;
+        player.Closed += () =>
+        {
+            if (Player != player) return;
+            PlayerHost.Child = null;
+            PageContent.IsEnabled = true;
+            PageContent.Visibility = Visibility.Visible;
+            PlaybackChanged?.Invoke();
+            restore();
+        };
+        PlayerHost.Child = player;
+        PlaybackChanged?.Invoke();
     }
 
     private void ReturnClick(object sender, RoutedEventArgs e) => Back();
     internal void Back()
     {
+        if (Player is { } player) { player.Close(); return; }
         if (ManageMenu.IsOpen) { ManageMenu.IsOpen = false; Manage.Focus(); return; }
         if (Groups.IsDropDownOpen) { Groups.IsDropDownOpen = false; return; }
-        if (SharePanel.IsVisible) { CloseShare(); (Cinema.IsVisible ? Cinema.ShareButton : ShareButton).Focus(); return; }
         if (Editor.IsVisible) { Display(); (sources.Count > 0 ? Manage : Start).Focus(); return; }
         if (Cinema.IsVisible) { Cinema.Back(); return; }
         if (history.Count == 0)
@@ -661,8 +682,7 @@ public partial class OnlineShelf : UserControl
         sources = list;
         // Forget removed sources even when the last compatible subscription
         // was deleted and the cinema home will no longer be opened.
-        if (hadCinema) _ = new CinemaCollection(folder, sources.Where(VodShare.Eligible));
-        if (!live) Share?.ReloadSources();
+        if (hadCinema) _ = new CinemaCollection(folder, sources.Where(VodSite.Eligible));
         if (!hadCinema && HasCinema) ShowCinema();
         else Bind(index);
     }

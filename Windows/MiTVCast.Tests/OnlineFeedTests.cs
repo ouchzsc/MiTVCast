@@ -153,15 +153,26 @@ internal static class OnlineFeedTests
                 "explicit catalog requests never expand episode links in search results");
             var selected = OnlineFeed.Parse(page[0].Url,
                 "{\"list\":[{\"vod_id\":5,\"vod_play_url\":\"other.mp4\"},{\"vod_id\":17,\"vod_play_url\":\"a.mp4#b.mp4\"}]}",
-                false, default, forVodShare: true);
+                false, default, cinemaDetail: true);
             check(selected.Count == 2 && selected.All(i => i.IsEpisode) && selected[1].Title == "第 2 集" &&
                 selected[0].Url.AbsolutePath.EndsWith("/a.mp4") && !movies[0].IsEpisode,
-                "shared episode details only expand the selected record, even without a display title");
-            bool mismatched = false;
-            try { OnlineFeed.Parse(page[0].Url, "{\"list\":[{\"vod_id\":5,\"vod_play_url\":\"other.mp4\"}]}",
-                    false, default, forVodShare: true); }
-            catch (InvalidDataException) { mismatched = true; }
-            check(mismatched, "shared details reject unrelated titles");
+                "cinema episode details only expand the selected record, even without a display title");
+            const string noId = "{\"list\":[{\"vod_play_url\":\"legacy.mp4\"}]}";
+            check(OnlineFeed.Parse(page[0].Url, noId, false, default).Single().IsEpisode,
+                "traditional lists still accept a single detail with a missing ID");
+            foreach (var body in new[] { noId, "{\"list\":[{\"vod_id\":5,\"vod_play_url\":\"other.mp4\"}]}" })
+            {
+                bool mismatched = false;
+                try { OnlineFeed.Parse(page[0].Url, body, false, default, cinemaDetail: true); }
+                catch (InvalidDataException) { mismatched = true; }
+                check(mismatched, "cinema details require an exact title ID");
+            }
+            try
+            {
+                await OnlineFeed.CinemaEpisodesAsync(new Uri("https://127.0.0.1/api.php/provide/vod/?ac=detail&ids=17"), default);
+                check(false, "cinema details must reject local addresses");
+            }
+            catch (InvalidDataException) { }
             foreach (string path in new[] { "invalid", "empty", "bad-json", "bad-url", "loop", "large", "items", "error?key=private" })
             {
                 bool rejected = false;

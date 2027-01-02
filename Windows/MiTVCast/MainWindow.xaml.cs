@@ -70,8 +70,8 @@ public partial class MainWindow : Window
         string directory = Path.GetDirectoryName(Path.GetFullPath(settings))!;
         Channels.Configure(directory, () => GoHome(Channels, new RoutedEventArgs()));
         OnlineBar.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding("IsEnabled") { Source = Channels.PageContent });
-        ConfigureVodShare(directory);
         Channels.CastRequested += ChooseOnlineTV;
+        Channels.PlaybackChanged += RenderOnlineBar;
         BindLibraryPages();
         VersionText.Text = VersionLabel;
         var icon = BitmapFrame.Create(new Uri("pack://application:,,,/MiTVCast;component/MiTVCast.ico"));
@@ -96,7 +96,6 @@ public partial class MainWindow : Window
         lifetime.Cancel();
         CancelOnlineDialog();
         DisconnectOnline();
-        Channels.Share?.Dispose();
         Channels.Leave();
         CloseLibraryPages();
         DisposePeers();
@@ -114,7 +113,6 @@ public partial class MainWindow : Window
     {
         if (searching || playback != null || lifetime.IsCancellationRequested) return;
         searching = true;
-        UpdateVodShare();
         refreshTimer.Stop();
         SearchState.Text = "正在搜索电视…";
         SearchMessage.Text = "请确认电视已开机，并与电脑连接同一局域网。";
@@ -145,7 +143,6 @@ public partial class MainWindow : Window
             searching = false;
             if (!lifetime.IsCancellationRequested)
             {
-                UpdateVodShare();
                 refreshTimer.Interval = TimeSpan.FromSeconds(10);
                 refreshTimer.Start();
                 Render();
@@ -167,7 +164,6 @@ public partial class MainWindow : Window
         if (Sharing.ConnectedReceiver is Renderer connected) combined.Insert(0, connected);
         if (forced != null) combined.Insert(0, forced);
         devices = Renderer.Ordered(combined);
-        UpdateVodShare();
         updating = true;
         var selected = forced == null ? Renderer.Preferred(devices, preferred, pinnedService) :
             devices.First(r => r.Control == forced.Control);
@@ -218,14 +214,15 @@ public partial class MainWindow : Window
 
     private void DragFiles(object sender, DragEventArgs e)
     {
-        bool valid = !Intro.IsVisible && !OverlayVisible && !Viewer.IsVisible && !startingMovie && playback == null && e.Data.GetDataPresent(DataFormats.FileDrop);
+        bool valid = !Intro.IsVisible && !OverlayVisible && !Viewer.IsVisible && Channels.Player == null &&
+            !startingMovie && playback == null && e.Data.GetDataPresent(DataFormats.FileDrop);
         e.Effects = valid ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
     }
 
     private async void DropFiles(object sender, DragEventArgs e)
     {
-        if (Intro.IsVisible || OverlayVisible || Viewer.IsVisible || startingMovie || playback != null) return;
+        if (Intro.IsVisible || OverlayVisible || Viewer.IsVisible || Channels.Player != null || startingMovie || playback != null) return;
         OpenCast(sender, e);
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length == 1)
             await LoadAsync(files[0]);
@@ -422,7 +419,7 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (Viewer.IsVisible || startingMovie) return;
+        if (Viewer.IsVisible || Channels.Player != null || startingMovie) return;
         if (Channels.IsVisible)
         {
             if (e.Key == Key.Escape) Channels.Back();

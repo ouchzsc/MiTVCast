@@ -86,13 +86,22 @@ internal static class OnlineShelfTests
             Capture("live");
             shelf.Groups.SelectedIndex = 1;
             check(shelf.Entries.Items.Count == 2, "group filter");
+            Layout();
             var channels = shelf.Entries.Items.Cast<OnlineEntry>().ToArray();
-            var player = new OnlinePlayer(channels[0], channels);
-            Click(player.Previous);
-            check(player.CurrentChannel == channels[1] && player.Heading.Text == "海洋世界", "previous channel wraps in the filtered group");
-            Click(player.Next);
+            // Exercise the real card without yielding to Loaded or opening the stream.
+            DeviceHomeTests.Descendants<Button>(shelf.Entries)
+                .Single(b => b.Name == "OpenEntry" && b.DataContext == channels[0])
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var player = shelf.Player ?? throw new InvalidOperationException("Missing live player");
+            check(Window.GetWindow(player) == window && player.Timeline.Visibility == Visibility.Collapsed &&
+                player.Tuning.Visibility == Visibility.Visible, "Live playback replaces the grid and offers channels without a timeline");
+            player.Previous.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            check(player.CurrentChannel == channels[1] && player.MovieTitle.Text == "海洋世界", "previous channel wraps in the filtered group");
+            player.Next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             check(player.CurrentChannel == channels[0], "next channel returns to the first filtered entry");
-            player.Close();
+            Click(player.ReturnButton);
+            check(shelf.Player == null && shelf.Entries.SelectedItem == channels[0] && shelf.Groups.SelectedIndex == 1,
+                "Back restores the live group and tuned row");
             shelf.Search.Text = "海";
             check(shelf.Entries.Items.Count == 1 && shelf.Entries.SelectedItem is OnlineEntry { Title: "海洋世界" },
                 "channel search within selected group");
@@ -307,8 +316,8 @@ internal static class OnlineShelfTests
             Click(shelf.Cinema.ManageButton);
             await WaitFor(() => shelf.Reload.IsEnabled && shelf.Entries.Items.Count == 10000);
             var grid = DeviceHomeTests.Descendants<OnlineGrid>(shelf.Entries).Single();
-            check(grid.Children.Count > 0 && grid.Children.Count < 100 && shelf.ShareButton.IsVisible,
-                "large catalogs only realize visible cards and offer TV browsing for eligible subscriptions");
+            check(grid.Children.Count > 0 && grid.Children.Count < 100,
+                "large catalogs only realize visible cards");
             shelf.Entries.ScrollIntoView(shelf.Entries.Items[9999]);
             await WaitFor(() => shelf.Entries.ItemContainerGenerator.ContainerFromIndex(9999) != null);
             window.Width = window.MinWidth;
@@ -317,12 +326,6 @@ internal static class OnlineShelfTests
             shelf.Search.Text = "纪行 10000";
             Layout();
             check(shelf.Entries.Items.Count == 1 && grid.VerticalOffset == 0, "filtering resets the virtual grid at the last row");
-            Click(shelf.ShareButton);
-            check(shelf.SharePanel.IsVisible && shelf.ShareSources.Children.Count == 1 && !shelf.PageContent.IsEnabled &&
-                shelf.Share?.Enabled == false, "opening TV browsing lists only eligible sources and never grants access");
-            Click(shelf.ShareClose);
-            check(!shelf.SharePanel.IsVisible && shelf.PageContent.IsEnabled && !File.Exists(Path.Combine(directory,"vod-share.bin")),
-                "closing the TV picker leaves sharing disabled and browsing enabled");
         }
         finally
         {

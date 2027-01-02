@@ -110,7 +110,7 @@ internal sealed class CinemaCollection
 
     private static Record Create(CinemaTitle item, CinemaVariant? watched = null) => new()
     {
-        Title = VodCatalog.Label(item.Title, "在线视频"), Section = item.Section, Year = item.Year,
+        Title = VodSite.Label(item.Title, "在线视频"), Section = item.Section, Year = item.Year,
         Keys = item.Variants.OrderByDescending(v => v == watched)
             .Select(v => new Key { Source = v.SourceId, Detail = v.DetailId }).ToList()
     };
@@ -138,7 +138,7 @@ internal sealed class CinemaCollection
         if (elapsed < duration)
         {
             var entry = Create(title, variant);
-            entry.Episode = VodCatalog.Label(episode.Title, "");
+            entry.Episode = VodSite.Label(episode.Title, "");
             entry.Elapsed = elapsed;
             entry.Duration = duration;
             data.History.Insert(0, entry);

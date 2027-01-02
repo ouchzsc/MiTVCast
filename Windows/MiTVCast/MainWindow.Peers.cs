@@ -66,6 +66,7 @@ public partial class MainWindow
             if (quitting || tray == null || peers?.Enabled != true || Application.Current?.Dispatcher.HasShutdownStarted == true) return;
             e.Cancel = true;
             peerWindow?.Close();
+            Channels.Player?.Close();
             if (localStream != null) { Viewer.Reset(); ViewerBack(); }
             Hide();
             if (!trayExplained)
@@ -134,7 +135,6 @@ public partial class MainWindow
     {
         bool enabled = peers?.Enabled == true;
         SetLibraryPaused(!enabled);
-        UpdateVodShare();
         if (!enabled) DisconnectOnline();
         RenderHomeState();
         PeersButton.Foreground = (Brush)FindResource(enabled ? "Mint" : "Muted");
@@ -246,7 +246,7 @@ public partial class MainWindow
 
     private bool CanRestart(string sender) => !lifetime.IsCancellationRequested && peers?.AllowsUpdate(sender) == true &&
         playback == null && inspecting == null && !busy && !dragging && desktopShare == null &&
-        !startingMovie && localStream == null && screening == null && desktopLibrary?.HasReaders != true;
+        !startingMovie && Channels.Player == null && localStream == null && screening == null && desktopLibrary?.HasReaders != true;
 
     private bool CanRestartFromMac(string sender, IPAddress ip)
     {

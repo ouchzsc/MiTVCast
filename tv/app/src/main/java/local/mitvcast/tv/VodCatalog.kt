@@ -16,34 +16,18 @@ import java.util.concurrent.atomic.AtomicLong
 internal class VodCatalog(
     addresses: List<String>,
     private val currentYear: Int = Calendar.getInstance().get(Calendar.YEAR),
-    private val transport: VodTransport? = null,
-    private val fetch: (String) -> String
+    fetch: (String) -> String
 ) : Closeable {
-    constructor(addresses: List<String>, transport: VodTransport) :
-        this(addresses, transport = transport, fetch = { transport.http.fetchCatalog(it) })
+    constructor(addresses: List<String>, http: OnlineHttp) : this(addresses, fetch = http::fetchCatalog)
+
+    private val parser = OnlineCatalog(fetch)
 
     private inner class Source(val id: String, val api: HttpUrl) {
         val name = label(api.toString())
-        val reader = transport?.takeIf { it.remote(id) }
-        val parser = OnlineCatalog { address ->
-            when {
-                reader != null -> reader.fetch(id, address)
-                transport != null && hasReaders -> transport.http.fetchCatalog(address, timeout = 4)
-                else -> fetch(address)
-            }
-        }
         @Volatile var failedDiscovery: Long? = null
         val offline get() = failedDiscovery?.let { System.nanoTime() - it < SECONDS.toNanos(60) } == true
 
-        fun poster(raw: String): String? {
-            val url = parser.poster(api, raw) ?: return null
-            return if (reader != null) reader.posterKey(id, raw, url) else url
-        }
-
-        fun playable(entry: OnlineEntry): Boolean {
-            val selected = reader ?: return true
-            return runCatching { VodBridge.mediaUrl(entry.url, selected.http::validate) }.isSuccess
-        }
+        fun poster(raw: String) = parser.poster(api, raw)
 
         fun url(query: VodQuery = VodQuery(), genre: VodGenre? = null, page: Int = 1,
                 discovery: Boolean = false, detail: String? = null): HttpUrl {
@@ -75,7 +59,6 @@ internal class VodCatalog(
     private val sources = addresses.distinct().take(16).mapNotNull { address ->
         endpoint(address)?.let { Source(address.encodeUtf8().sha256().hex(), it) }
     }
-    private val hasReaders = sources.any { it.reader != null }
     private val pool = Executors.newFixedThreadPool(4)
     private val revision = AtomicLong()
     @Volatile private var cursor: Cursor? = null
@@ -111,7 +94,7 @@ internal class VodCatalog(
     @Synchronized private fun discover(): Map<String, List<VodGenre>?> {
         checkActive()
         if (directory.isNotEmpty() && System.nanoTime() - discovered < SECONDS.toNanos(60)) return directory
-        val lists = parallel(sources) { VodGenre.parse(it.parser.vodObject(it.url(discovery = true))) }
+        val lists = parallel(sources) { VodGenre.parse(parser.vodObject(it.url(discovery = true))) }
         directory = sources.map { it.id }.zip(lists).toMap()
         discovered = System.nanoTime()
         for (source in sources) source.failedDiscovery = if (directory[source.id] == null) discovered else null
@@ -155,7 +138,7 @@ internal class VodCatalog(
         val keyword = VodTitle.normalized(filter.search.trim())
         val results = parallel(feeds) { feed ->
             val source = feed.source
-            val root = source.parser.vodObject(source.url(query, feed.genre, feed.page))
+            val root = parser.vodObject(source.url(query, feed.genre, feed.page))
             val rows = root.getAsJsonArray("list")
             require(rows.size() <= 500)
             val items = rows.mapNotNull { row ->
@@ -229,23 +212,13 @@ internal class VodCatalog(
     private class Detail(val title: VodTitle?, val lines: List<VodLine>, val loaded: Long = System.nanoTime())
     @Volatile private var resolved = emptyMap<VodVariant, Detail>()
 
-    private fun detail(variant: VodVariant, name: String): Detail {
+    private fun detail(variant: VodVariant): Detail {
         val source = sources.first { it.id == variant.sourceID }
         val url = source.url(detail = variant.detailID)
-        fun selected(target: HttpUrl) = source.parser.vodObject(target).getAsJsonArray("list")
+        val row = parser.vodObject(url).getAsJsonArray("list")
             .first { it.isJsonObject && it.asJsonObject.text("vod_id") == variant.detailID }.asJsonObject
-        val row = try {
-            selected(url)
-        } catch (error: Exception) {
-            // A reconnected computer has no prior list grants. Search the same
-            // source and require the exact saved ID before retrying its details.
-            checkActive()
-            if (source.reader == null || name.isBlank()) throw error
-            selected(source.url(VodQuery(search = name)))
-            selected(url)
-        }
         val title = row.vodTitle(source.id, null, VodQuery(), "", source::poster)
-        val groups = source.parser.vodEpisodes(url, row).filter(source::playable).groupBy { it.group }
+        val groups = parser.vodEpisodes(url, row).groupBy { it.group }
         val lines = groups.map { (group, episodes) ->
             val name = if (groups.size == 1) source.name else source.name + " · " + group
             VodLine(variant, name, episodes)
@@ -253,9 +226,9 @@ internal class VodCatalog(
         return Detail(title, lines)
     }
 
-    fun resolve(variants: List<VodVariant>, name: String = ""): VodTitle {
+    fun resolve(variants: List<VodVariant>): VodTitle {
         val jobs = variants.distinct().take(32)
-        val details = parallel(jobs) { detail(it, name) }
+        val details = parallel(jobs, ::detail)
         val titles = details.mapNotNull { it?.title }
         var found = titles.firstOrNull() ?: throw OnlineCatalog.Invalid("暂时无法读取影片资料，请检查订阅。")
         for (title in titles.drop(1)) if (found.matches(title)) found = found.merge(title)
@@ -267,7 +240,7 @@ internal class VodCatalog(
         val prior = resolved
         resolved = emptyMap()
         val details = parallel(item.variants.distinct().take(32)) { variant ->
-            prior[variant]?.takeIf { System.nanoTime() - it.loaded < SECONDS.toNanos(30) } ?: detail(variant, item.lookupName)
+            prior[variant]?.takeIf { System.nanoTime() - it.loaded < SECONDS.toNanos(30) } ?: detail(variant)
         }
         val lines = details.filterNotNull().flatMap { it.lines }
             .distinctBy { it.variant.sourceID to it.episodes.map(OnlineEntry::url) }
@@ -295,12 +268,10 @@ internal class VodCatalog(
 
         fun supports(address: String): Boolean = endpoint(address) != null
 
-        fun label(address: String): String = when (val host = OnlineHttp.publicUrl(address)?.host) {
-            "cj.lziapi.com" -> "量子影视"
-            "app.bfzyapi.com" -> "暴风影视"
-            else -> host ?: "影视订阅"
-        }
+        fun label(address: String): String = OnlineHttp.publicUrl(address)?.host?.let {
+            VodProvider.forHost(it)?.label ?: it
+        } ?: "影视订阅"
 
-        private fun unavailable(): Nothing = throw OnlineCatalog.Invalid("电视暂时无法读取影视目录，请检查网络或改用电脑读取。")
+        private fun unavailable(): Nothing = throw OnlineCatalog.Invalid("电视暂时无法读取影视目录，请检查网络或订阅地址。")
     }
 }

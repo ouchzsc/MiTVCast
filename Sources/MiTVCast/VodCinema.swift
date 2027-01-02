@@ -10,27 +10,24 @@ struct VodCinema: View {
     @State private var collection = VodCollection()
     @State private var artwork = VodArtwork()
     @State private var managing = false
-    @State private var sharing = false
     @State private var settings = false
     @State private var browser: VodBrowser?
 
-    private var sources: [OnlineSource] { model.sources.filter(VodShare.eligible) }
+    private var sources: [OnlineSource] { model.sources.filter(\.supportsCinema) }
     private var enabled: [OnlineSource] { sources.filter(collection.enabled) }
 
     var body: some View {
         ZStack {
             if let browser {
                 VodCinemaPage(browser: browser, artwork: artwork, collection: collection, output: output,
-                              sources: sources, manage: { managing = true }, share: { sharing = true },
+                              sources: sources, manage: { managing = true },
                               settings: { settings = true }, back: back)
                     .id(ObjectIdentifier(browser))
-                    .disabled(managing || sharing)
-                    .accessibilityHidden(managing || sharing)
+                    .disabled(managing)
+                    .accessibilityHidden(managing)
             }
             if managing {
                 OnlineLibraryPage(model: model, output: output, back: { managing = false })
-            } else if sharing {
-                VodSharePanel(output: output, sources: sources) { sharing = false }
             }
         }
         .background(Color.base.ignoresSafeArea()).foregroundStyle(.white)
@@ -40,7 +37,6 @@ struct VodCinema: View {
             browser?.cancel()
             browser = VodBrowser(sources: list)
         }
-        .onChange(of: model.sources) { output.share.reloadSources() }
         .onDisappear { browser?.cancel() }
     }
 }
@@ -52,7 +48,6 @@ struct VodCinemaPage: View {
     let output: OnlineOutput
     let sources: [OnlineSource]
     let manage: () -> Void
-    let share: () -> Void
     let settings: () -> Void
     let back: () -> Void
 
@@ -111,10 +106,6 @@ struct VodCinemaPage: View {
             Button { browser.change(.search) } label: {
                 InlineIcon(symbol: "magnifyingglass", color: browser.tab == .search ? .sea : .white)
             }.keyboardShortcut("f").help("搜索影片").accessibilityLabel("搜索影片")
-            Button(action: share) {
-                InlineIcon(symbol: output.share.online ? "tv.fill" : "tv",
-                           color: output.share.enabled ? .sea : .white)
-            }.help("电视选片").accessibilityLabel("电视选片")
             Menu {
                 Button("管理来源与片单…", action: manage)
                 Button("TMDB 高清图片与资料…", action: settings)

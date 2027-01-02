@@ -39,7 +39,6 @@ class MainActivity : Activity(), Player.Listener {
     private lateinit var subtitles: PlaybackSubtitles
     private lateinit var library: MediaLibraries
     private val onlineHttp = OnlineHttp()
-    private val vod = VodBridge()
     private lateinit var online: OnlineLibrary
     private enum class OnlineOrigin { TV, COMPUTER }
     private var onlineOrigin: OnlineOrigin? = null
@@ -137,7 +136,7 @@ class MainActivity : Activity(), Player.Listener {
         history = PlaybackHistory(prefs.getString("positions", null)) {
             prefs.edit().putString("positions", it).apply()
         }
-        online = OnlineLibrary(this, onlineHttp, vod, history) { entry, channel, playing ->
+        online = OnlineLibrary(this, onlineHttp, history) { entry, channel, playing ->
             playOnline(entry, channel, OnlineOrigin.TV, playing)
         }
         library = MediaLibraries(this, { kind -> online.open(kind); showControls() }, { source, id, offset -> server?.browse(source, id, offset) },
@@ -193,7 +192,7 @@ class MainActivity : Activity(), Player.Listener {
             if (server === current) overlay.endpoint = it
         }, history::resumeSeconds, { peer, id ->
             server === current && state == "STOPPED" && library.acceptSelection(peer, id)
-        }, onlineHttp::validate, vod) { source, message ->
+        }, onlineHttp::validate) { source, message ->
             if (server === current) {
                 library.receive(source, message)
                 if (player == null && message.optString("op") != "backdrop") showControls()

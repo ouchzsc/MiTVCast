@@ -8,6 +8,20 @@ struct VodCatalogTests {
         url: URL(string: "https://a.example/api.php/provide/vod/?key=a%2Bb&t=18&area=old&year=1999&ac=list&pg=1")!)
     private let b = OnlineSource(id: UUID(), name: "乙", url: URL(string: "https://b.example/api.php/provide/vod/")!)
 
+    @Test func cinemaRecognizesDirectAPIsAndKeepsExistingBookmarkDigests() {
+        #expect(a.supportsCinema && b.supportsCinema)
+        #expect(b.cinemaDigest == "f18deb14a74d38badf9a8856be28fc75f9ad19388a8909cec0c59c7f31922da4")
+        #expect(OnlineSource(id: b.id, name: "新名称", url: b.url).cinemaDigest == b.cinemaDigest)
+        for url in ["https://cinema.example/test.mp4", "https://cinema.example/list.m3u",
+                    "mitvcast-playlist://vod/test", "https://cinema.example/box.json",
+                    "https://cinema.example/api.php/provide/vod/?ac=list&%70assword=secret",
+                    "http://cinema.example/api.php/provide/vod/", "https://10.0.0.1/api.php/provide/vod/"] {
+            let other = OnlineSource(id: b.id, name: "测试", url: URL(string: url)!)
+            #expect(!other.supportsCinema)
+            #expect(other.cinemaDigest == nil)
+        }
+    }
+
     private static func params(_ url: URL) -> [String: String] {
         var result = [String: String]()
         for item in URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [] {

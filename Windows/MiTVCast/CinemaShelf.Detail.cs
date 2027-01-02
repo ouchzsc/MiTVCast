@@ -8,7 +8,7 @@ namespace MiTVCast;
 internal partial class CinemaShelf
 {
     internal Func<Uri, CancellationToken, Task<IReadOnlyList<OnlineEntry>>> ReadEpisodes { get; set; } =
-        (url, token) => OnlineFeed.LoadAsync(url, false, token, forVodShare: true);
+        OnlineFeed.CinemaEpisodesAsync;
     private const int PageSize = 40;
     private CancellationTokenSource? detailRequest;
     private CinemaTitle? detailTitle;
@@ -77,7 +77,7 @@ internal partial class CinemaShelf
                         seen.Add(i.Url.AbsoluteUri)).GroupBy(i => i.Group).ToArray();
                     return groups.Select(group => new Line
                     {
-                        Name = variant.Name + (groups.Length > 1 ? " · " + VodCatalog.Label(group.Key, "线路") : ""),
+                        Name = variant.Name + (groups.Length > 1 ? " · " + VodSite.Label(group.Key, "线路") : ""),
                         Variant = variant, Entries = group.ToArray()
                     }).ToArray();
                 }
@@ -91,7 +91,7 @@ internal partial class CinemaShelf
             foreach (var line in lines)
                 foreach (var entry in line.Entries)
                     entry.PlaybackTitle = entry.Title == resolved.Title ? resolved.Title :
-                        resolved.Title + " · " + VodCatalog.Label(entry.Title, "在线视频");
+                        resolved.Title + " · " + VodSite.Label(entry.Title, "在线视频");
             Choices.Visibility = Visibility.Visible;
             DetailStatus.Visibility = Show(found.Any(group => group.Length == 0));
             DetailInfo.Text = "部分线路暂时不可用";
@@ -162,7 +162,7 @@ internal partial class CinemaShelf
         if (!changingLine && Pages.SelectedIndex >= 0) RenderEpisodes();
     }
 
-    private void RenderEpisodes()
+    private void RenderEpisodes(OnlineEntry? focus = null)
     {
         Episodes.Children.Clear();
         if (SelectedLine is not { } line || line.Entries.Length < 2) return;
@@ -193,24 +193,28 @@ internal partial class CinemaShelf
                 BorderBrush = (Brush)FindResource(Resume(entry) > 0 ? "Sea" : "Edge"),
                 Background = (Brush)FindResource("Card"), Child = row
             });
+            if (entry == focus) play.Focus();
         }
     }
 
     internal bool CanCast(OnlineEntry entry) =>
         Detail.IsVisible && SelectedLine != null && SelectedLine.Entries.Contains(entry);
 
+    internal event Action<OnlinePlayer, Action>? PlayRequested;
+
     private void Play(OnlineEntry episode)
     {
         if (detailTitle is not { } item || SelectedLine is not { } line || !CanCast(episode)) return;
-        var player = new OnlinePlayer(episode.Url, episode.PlaybackTitle, false, Resume(episode))
+        var player = new OnlinePlayer(episode.Url, episode.PlaybackTitle, false, line.Name, Resume(episode));
+        var collection = library;
+        player.Progress += (elapsed, duration) => collection.Update(item, line.Variant, episode, elapsed, duration);
+        PlayRequested?.Invoke(player, () =>
         {
-            Owner = Window.GetWindow(this)
-        };
-        player.ShowDialog();
-        if (detailTitle != item || player.LastPosition is not { } progress) return;
-        library.Update(item, line.Variant, episode, progress.elapsed, progress.duration);
-        RenderTitle();
-        RenderEpisodes();
-        RefreshSaved();
+            if (detailTitle != item) return;
+            RenderTitle();
+            CloseDetail.Focus();
+            RenderEpisodes(episode);
+            RefreshSaved();
+        });
     }
 }

@@ -9,6 +9,25 @@ struct OnlineSource: Identifiable, Equatable, Codable {
     let url: URL
 
     var isLocal: Bool { url.scheme == "mitvcast-playlist" }
+
+    var supportsCinema: Bool {
+        let path = url.path.lowercased()
+        guard path.hasSuffix("/api.php/provide/vod") || path.hasSuffix("/api.php/provide/vod/"),
+              OnlineAddress.resolve(url.absoluteString) == url,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        let sensitive = ["username", "user", "pass", "password", "passwd", "pwd", "access_token",
+                         "api_key", "apikey", "authorization"]
+        let fields = (parts.percentEncodedQuery ?? "").split { $0 == "&" || $0 == ";" }
+        return fields.allSatisfy { field in
+            guard let key = field.prefix(while: { $0 != "=" }).removingPercentEncoding else { return false }
+            return !sensitive.contains(key.lowercased())
+        }
+    }
+
+    // Keep bookmarks attached to the same subscription when its display name changes.
+    var cinemaDigest: String? {
+        supportsCinema ? OnlineSourceStore.digest(Data(url.absoluteString.utf8)) : nil
+    }
 }
 
 /// Keep subscriptions and user-imported playlists separate from the shared
@@ -120,7 +139,7 @@ struct OnlineSourceStore {
             .appendingPathComponent("\(source.id.uuidString)-\(digest).m3u")
     }
 
-    private static func digest(_ data: Data) -> String {
+    fileprivate static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 

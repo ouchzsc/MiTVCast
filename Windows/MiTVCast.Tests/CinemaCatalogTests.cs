@@ -80,44 +80,22 @@ internal static class CinemaCatalogTests
         check(partial.Items.Count == 2 && partial.Failed == 1, "partial failures preserve available providers");
         try { await catalog.NextAsync(query, new CancellationToken(true)); check(false, "query should cancel"); }
         catch (OperationCanceledException) { }
-        var site = new VodSite(a);
-        var parser = new JavaScriptSerializer();
-        var picture = new byte[] { 255, 216, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-        int loads = 0;
-        var relay = new CinemaRelayCatalog(new[] { site }, (url, poster, token) =>
-        {
-            loads++;
-            if (poster)
-            {
-                check(url.AbsoluteUri == "https://a.example/poster.jpg", "poster is bound to a listed address");
-                return Task.FromResult(picture);
-            }
-            check(url.Host == "a.example" && Param(url, "tag") == "1", "relay uses its own local subscription");
-            return Json(new { list = new[] { new
-            {
-                vod_id = 42, vod_name = "测试", type_name = "剧情片", vod_pic = "/poster.jpg", extra = "hidden",
-                vod_play_url = "正片$https://cdn.example/v.mp4#忽略$https://cdn.example/b.mp4?password=hidden"
-            } } });
-        });
-        string detail = parser.Serialize(new { ac = "detail", ids = "42" });
-        using var hash = System.Security.Cryptography.SHA256.Create();
-        string pictureKey = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes("https://a.example/poster.jpg")))
-            .Replace("-", "").ToLowerInvariant();
-        string posterRequest = parser.Serialize(new { poster = pictureKey });
-        foreach (var denied in new[] { detail, posterRequest, parser.Serialize(new { ac = "list", url = "bad" }),
-            parser.Serialize(new { ac = "detail", pg = "0" }) })
-        {
-            try { await relay.ReadAsync(site.Source, denied, ct); check(false, "reject unoffered request"); }
-            catch (InvalidDataException) { }
-        }
-        check(loads == 0, "no downloads for arbitrary IDs, pictures or parameters");
-        var listing = Encoding.UTF8.GetString(await relay.ReadAsync(site.Source,
-            parser.Serialize(new { ac = "detail", pg = "1", t = "7" }), ct));
-        check(listing.Contains("poster.jpg") && !listing.Contains("hidden") && !listing.Contains("vod_play"),
-            "relay listings exclude playback URLs and unrelated fields");
-        var selected = Encoding.UTF8.GetString(await relay.ReadAsync(site.Source, detail, ct));
-        check(selected.Contains("v.mp4") && !selected.Contains("hidden"), "relay filters credential-bearing media");
-        check((await relay.ReadAsync(site.Source, posterRequest, ct)).SequenceEqual(picture), "retrieve granted poster");
+        var api = new Uri("https://catalog.example/api.php/provide/vod/?ac=list&pg=1");
+        var site = new VodSite(new OnlineSubscription(api.AbsoluteUri, api));
+        check(site.Source == "80865e302fe92d87b56121a3d945cb780c7bcf20cae9f98cf618cc390d711ff4" &&
+            site.Name == "影视订阅" && VodSite.Eligible(new OnlineSubscription("其他",
+                new Uri("https://other.example/api.php/provide/vod"))),
+            "saved cinema keys stay stable and a URL is never used as the display name");
+        check(new[] {
+            "https://catalog.example/test.mp4", "https://catalog.example/x.m3u",
+            "https://catalog.example/api.php/provide/vod/?x=1;%70assword=secret",
+            "https://catalog.example/api.php/provide/vod/?a=1&API_KEY=secret",
+            "http://catalog.example/api.php/provide/vod/", "https://127.0.0.1/api.php/provide/vod",
+            "https://10.0.0.1/api.php/provide/vod", "https://tv.lan/api.php/provide/vod",
+            "https://catalog.example/api.php/provide/vod/config.json"
+        }.All(url => !VodSite.Eligible(new OnlineSubscription("订阅", new Uri(url)))) &&
+            !VodSite.Eligible(new OnlineSubscription("本机片单", Guid.NewGuid(), "test")),
+            "background browsing requires a direct public HTTPS API without credentials");
         try { await CinemaCatalog.PosterAsync(new Uri("http://127.0.0.1/a.jpg"), ct); check(false, "local poster"); }
         catch (InvalidDataException) { }
     }

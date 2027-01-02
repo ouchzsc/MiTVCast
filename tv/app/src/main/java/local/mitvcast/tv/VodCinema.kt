@@ -17,23 +17,18 @@ internal class VodCinema(
     context: Context,
     http: OnlineHttp,
     addresses: List<String>,
-    bridge: VodBridge,
-    val readers: Map<String, String>,
     private val collection: VodCollection,
     private val menu: (String, List<String>, (Int) -> Unit) -> Unit,
     private val manage: () -> Unit,
-    private val switchSource: () -> Unit,
     private val manageRefresh: () -> Unit,
     private val search: ((String) -> Unit) -> Unit,
     private val play: (OnlineEntry, VodPlaying) -> Unit
 ) : View(context) {
     private val sources = addresses.associate {
-        val key = it.encodeUtf8().sha256().hex()
-        key to (VodCatalog.label(it) + if (key in readers) " · 电脑代读" else "")
+        it.encodeUtf8().sha256().hex() to VodCatalog.label(it)
     }
-    private val transport = VodTransport(http, bridge, readers::get)
-    private val catalog = VodCatalog(addresses, transport)
-    private val posters = VodPosters(transport::poster)
+    private val catalog = VodCatalog(addresses, http)
+    private val posters = VodPosters(http::poster)
     private val screen = VodScreen(collection)
     private val painter = VodCanvas(context, screen, posters, sources)
     private val main = Handler(Looper.getMainLooper())
@@ -49,7 +44,6 @@ internal class VodCinema(
     private var details: Future<*>? = null
     private var restoring = false
     private val resolved = mutableMapOf<String, VodTitle?>()
-    val canReconnect get() = screen.tab == VodScreen.HOME && screen.detail == null && (!touched || shelves.isEmpty())
 
     fun start() {
         loadingHome = sources.isNotEmpty()
@@ -101,7 +95,7 @@ internal class VodCinema(
                 mine && screen.item == null -> "暂无收藏和观看记录。在影片详情页选择「收藏」，或在这台电视上开始播放。"
                 mine -> ""
                 loadingHome && screen.item == null -> "正在读取影视栏目…"
-                screen.item == null -> "未能读取影视栏目。可重试，或选择「换源」让已连接的电脑读取。"
+                screen.item == null -> "未能读取影视栏目，请刷新首页或在「管理」中检查订阅。"
                 partialHome -> "部分来源未能加载"
                 loadingHome -> "正在加载更多栏目…"
                 else -> ""
@@ -121,7 +115,7 @@ internal class VodCinema(
         } ?: return
         restoring = true
         workers.execute {
-            val result = runCatching { catalog.resolve(item.variants, item.title) }.getOrNull()
+            val result = runCatching { catalog.resolve(item.variants) }.getOrNull()
             main.post {
                 if (closed) return@post
                 restoring = false
@@ -189,7 +183,6 @@ internal class VodCinema(
             Focus.NAV -> when (screen.nav) {
                 VodScreen.HOME, VodScreen.MINE -> change(screen.nav)
                 VodScreen.SEARCH -> askSearch()
-                VodScreen.SOURCE -> switchSource()
                 VodScreen.SETTINGS -> manage()
                 VodScreen.MORE -> {
                     val list = listOf(VodSection.DOCUMENTARY, VodSection.SPORT)
@@ -202,7 +195,6 @@ internal class VodCinema(
                 if (item == null) when {
                     screen.tab == VodScreen.MINE -> change(VodScreen.HOME)
                     screen.action == 0 -> manageRefresh()
-                    screen.action == 1 -> switchSource()
                     else -> manage()
                 } else when (screen.action) {
                     0 -> open(item, item.section == VodSection.MOVIE || collection.progress(item) != null)
@@ -318,7 +310,7 @@ internal class VodCinema(
                     }
                 }
                 screen.status = when {
-                    batch == null -> "读取失败，请重试或换源"
+                    batch == null -> "读取失败，请重试或检查订阅"
                     batch.items.isEmpty() && batch.hasMore -> "本批没有匹配的影片，可加载更多"
                     batch.items.isEmpty() -> "没有匹配的影片"
                     batch.failed > 0 -> "部分来源未能加载"
@@ -337,7 +329,7 @@ internal class VodCinema(
         details = workers.submit {
             val result = runCatching {
                 val loaded = if (item.genre.isEmpty() && item.poster == null)
-                    runCatching { item.merge(catalog.resolve(item.variants, item.title)) }.getOrDefault(item) else item
+                    runCatching { item.merge(catalog.resolve(item.variants)) }.getOrDefault(item) else item
                 val movie = catalog.alternatives(loaded)
                 movie to catalog.lines(movie)
             }.getOrNull()

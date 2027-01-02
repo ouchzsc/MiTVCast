@@ -10,8 +10,7 @@ internal class VodScreen(val collection: VodCollection) {
         const val MORE = 6
         const val MINE = 7
         const val SEARCH = 8
-        const val SOURCE = 9
-        const val SETTINGS = 10
+        const val SETTINGS = 9
         const val RAIL = 7
         const val GRID = 8
         const val PAGE = GRID * 2
@@ -42,7 +41,7 @@ internal class VodScreen(val collection: VodCollection) {
     val visible get() = items.subList(start, minOf(start + if (grid) PAGE else RAIL, items.size))
     val next get() = rows.getOrNull(row + 1)?.name
     val tabs get() = listOf("首页", "电影", "电视剧", "动漫", "综艺", "短剧",
-        if (tab == MORE) query.section?.label ?: "更多" else "更多", "我的", "搜索", "换源", "管理")
+        if (tab == MORE) query.section?.label ?: "更多" else "更多", "我的", "搜索", "管理")
 
     val actions: List<String> get() {
         if (grid) {
@@ -57,7 +56,7 @@ internal class VodScreen(val collection: VodCollection) {
                 else -> emptyList()
             }
         }
-        val title = item ?: return if (tab == MINE) listOf("浏览首页") else listOf("刷新首页", "换源", "订阅管理")
+        val title = item ?: return if (tab == MINE) listOf("浏览首页") else listOf("刷新首页", "订阅管理")
         val resume = collection.progress(title)
         return listOf(when {
             resume != null -> "继续播放"

@@ -55,7 +55,7 @@ final class VodCollection {
 
     func reconcile(_ sources: [OnlineSource]) {
         let addresses = sources.reduce(into: [UUID: String]()) { result, source in
-            result[source.id] = VodSite(name: source.name, url: source.url)?.source
+            result[source.id] = source.cinemaDigest
         }
         guard addresses != records.addresses else { return }
         let unchanged = Set(addresses.keys.filter { addresses[$0] == records.addresses[$0] })

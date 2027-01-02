@@ -39,6 +39,26 @@ internal static class OnlinePlayerTests
         Check(OnlinePlayer.EndedEarly(8, 12) && !OnlinePlayer.EndedEarly(9, 12) && !OnlinePlayer.EndedEarly(8, 0),
             "A real cutoff still fails outside the existing three-second tolerance");
 
+        var saved = new List<(int, int)>();
+        var progress = new OnlineProgress(61, (elapsed, total) => saved.Add((elapsed, total)));
+        progress.Report(0, 90, false);
+        progress.Report(64, 0, true);
+        progress.Checkpoint();
+        Check(saved.Count == 0 && progress.RetryPosition == 61, "Opening and unknown durations preserve resume");
+        progress.Report(63, 90, false);
+        Check(saved.Count == 0, "Avoid persisting every timer tick");
+        progress.Checkpoint();
+        progress.Report(68, 90, false);
+        progress.Report(24, 90, true);
+        progress.Report(25, 90, true);
+        progress.Checkpoint();
+        Check(saved.SequenceEqual(new[] { (63, 90), (68, 90), (24, 90), (25, 90) }) && progress.RetryPosition == 25,
+            "Pause, five-second checkpoints, backward seek and paused seek save exactly once");
+        progress.Complete(90);
+        progress.Checkpoint();
+        Check(saved.Count == 5 && saved.Last() == (90, 90) && progress.RetryPosition == 0,
+            "Closing after completion cannot restore an old position");
+
         if (!MediaTools.Available) return;
         using var media = new Media();
         using var timeout = new CancellationTokenSource(20000);
@@ -116,7 +136,7 @@ internal static class OnlinePlayerTests
         Check(live == 4 && !timeout.IsCancellationRequested, "Live playlist stops promptly on viewer cancellation");
     }
 
-    private sealed class Media : IDisposable
+    internal sealed class Media : IDisposable
     {
         private readonly TcpListener listener = new(IPAddress.Loopback, 0);
         private readonly Dictionary<string, byte[]> files = new();

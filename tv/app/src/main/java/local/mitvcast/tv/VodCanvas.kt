@@ -91,7 +91,7 @@ internal class VodCanvas(
 
     private fun navigation(c: Canvas) {
         c.brand(mark, text, 45)
-        val centers = floatArrayOf(286f, 361f, 447f, 533f, 608f, 683f, 769f, 855f, 996f, 1090f, 1184f)
+        val centers = floatArrayOf(286f, 361f, 447f, 533f, 608f, 683f, 769f, 855f, 1090f, 1184f)
         screen.tabs.forEachIndexed { i, name ->
             val active = i == screen.tab
             val focused = screen.focus == Focus.NAV && screen.nav == i
@@ -285,7 +285,7 @@ internal class VodCanvas(
         controls(c, detail.actions(collection.favorite(item)), if (detail.selecting) -1 else detail.action, 345f)
         val line = detail.line
         if (line == null) {
-            val message = if (detail.loading) "正在读取播放线路和分集…" else "未能读取可播放的分集，请重试或返回后换源。"
+            val message = if (detail.loading) "正在读取播放线路和分集…" else "未能读取可播放的分集，请重试或检查订阅。"
             c.label(message, 68f, 485f, 22f, 1100f, SOFT)
         } else {
             c.label("选集", 68f, 451f, 24f, 100f, bold = true)

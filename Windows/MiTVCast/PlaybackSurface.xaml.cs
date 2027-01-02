@@ -25,7 +25,7 @@ public partial class PlaybackSurface : UserControl
     private SubtitleTrack? subtitles;
     private bool subtitlesEnabled;
     private TimeSpan subtitlePosition;
-    private bool remote, paused, ended, scrubbing, updating;
+    private bool remote, online, paused, ended, scrubbing, updating;
     private int elapsed, duration;
 
     public PlaybackSurface()
@@ -46,7 +46,7 @@ public partial class PlaybackSurface : UserControl
 
     private void FocusPlayer()
     {
-        if (Window.GetWindow(this)?.IsActive == true && IsVisible && (remote || original != null) && !IsKeyboardFocusWithin) Focus();
+        if (Window.GetWindow(this)?.IsActive == true && IsVisible && (remote || online || original != null) && !IsKeyboardFocusWithin) Focus();
     }
 
     internal void ShowRemote(string title, string computer, string destination, ImageSource? image)
@@ -63,6 +63,27 @@ public partial class PlaybackSurface : UserControl
         if (!remote) return;
         EndButton.IsEnabled = canControl;
         Render(elapsed, duration, paused, canControl);
+    }
+
+    // The online decoder owns its frames and clock. Reuse the library's controls,
+    // including mouse capture, preview, keyboard seeking and cancellation.
+    internal bool IsSeeking => scrubbing;
+
+    internal void ShowOnline(string title, string source, bool live)
+    {
+        online = true;
+        Present(title, source, "这台电脑", "Screen");
+        EndButton.IsEnabled = true;
+        OnlineTools.Visibility = Status.Visibility = Visibility.Visible;
+        LiveBadge.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
+        Elapsed.Visibility = Timeline.Visibility = DurationLabel.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    internal void UpdateOnline(int seconds, int total, bool isPaused, bool ready, bool finished)
+    {
+        ended = finished;
+        LiveState.Text = isPaused && ready ? "已暂停" : "直播";
+        Render(seconds, total, isPaused, ready);
     }
 
     // The controller owns the selected file pin or trusted HTTP lease for this session.
@@ -319,7 +340,9 @@ public partial class PlaybackSurface : UserControl
 
     internal void Reset()
     {
-        remote = ended = false;
+        remote = online = ended = false;
+        LiveBadge.Visibility = Tuning.Visibility = OnlineTools.Visibility = Retry.Visibility = Visibility.Collapsed;
+        Elapsed.Visibility = Timeline.Visibility = DurationLabel.Visibility = Visibility.Visible;
         original = null;
         CloseVideo();
         RemoveTemporary();
@@ -334,7 +357,7 @@ public partial class PlaybackSurface : UserControl
     private void GoBack(object sender, RoutedEventArgs e)
     {
         // Returning to the library leaves the TV playing and the controls resumable.
-        if (remote)
+        if (remote || online)
         {
             ReleaseSeek();
             SetPosition(elapsed);
@@ -346,14 +369,14 @@ public partial class PlaybackSurface : UserControl
     private void EndPlayback(object sender, RoutedEventArgs e)
     {
         if (!EndButton.IsEnabled) return;
-        if (remote) StopRequested?.Invoke();
+        if (remote || online) StopRequested?.Invoke();
         else GoBack(sender, e);
     }
 
     private void TogglePlayback(object sender, RoutedEventArgs e)
     {
         if (!ToggleButton.IsEnabled) return;
-        if (remote) { ToggleRequested?.Invoke(); return; }
+        if (remote || online) { ToggleRequested?.Invoke(); return; }
         if (video is not { } player) return;
         try
         {
@@ -407,7 +430,7 @@ public partial class PlaybackSurface : UserControl
         if (!Timeline.IsEnabled || duration == 0) return;
         int target = Math.Max(0, Math.Min(seconds, duration - 1));
         SetPosition(target);
-        if (remote) { SeekRequested?.Invoke(target); return; }
+        if (remote || online) { SeekRequested?.Invoke(target); return; }
         if (video is not { } player) return;
         try
         {

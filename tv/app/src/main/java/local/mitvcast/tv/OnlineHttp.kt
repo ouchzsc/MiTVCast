@@ -74,21 +74,33 @@ internal class OnlineHttp(
 
     fun validate(address: String): String = requireNotNull(publicUrl(address)) { PUBLIC_ONLY }.toString()
 
-    fun fetch(address: String): String = read(address, 15) { it.string() }
+    fun fetch(address: String): String = document(address, catalog = false)
 
-    fun fetchCatalog(address: String, timeout: Long = 15): String {
+    fun fetchCatalog(address: String): String = document(address, catalog = true)
+
+    private fun document(address: String, catalog: Boolean): String {
         val url = publicUrl(address) ?: throw SourceError(PUBLIC_ONLY)
+        val primary = VodProvider.primaryFor(url)
+        if (primary != null) {
+            // Leave six seconds of the catalogue budget for the original host.
+            try {
+                return read(primary, PRIMARY_SECONDS, catalog = true) { it.string() }
+            } catch (e: IOException) {
+                if (e is SourceError || closed || Thread.currentThread().isInterrupted) throw e
+                return read(url, DOCUMENT_SECONDS - PRIMARY_SECONDS, catalog = true) { it.string() }
+            }
+        }
         val operations = url.queryParameterNames.filter { it.equals("ac", true) }.flatMap(url::queryParameterValues)
-        if (!url.isHttps || url.port != 443 || url.encodedPath != "/api.php/provide/vod/" ||
-            operations.singleOrNull() !in listOf("list", "detail")) return read(address, timeout) { it.string() }
-        return read(address, timeout, catalog = true) { it.string() }
+        val strict = catalog && url.isHttps && url.port == 443 && url.encodedPath == "/api.php/provide/vod/" &&
+            operations.singleOrNull() in listOf("list", "detail")
+        return read(url, DOCUMENT_SECONDS, strict) { it.string() }
     }
 
-    fun poster(address: String): ByteArray = read(address, 8) { it.bytes() }
+    fun poster(address: String): ByteArray = read(requireNotNull(publicUrl(address)) { PUBLIC_ONLY }, 8) { it.bytes() }
 
-    private fun <T> read(address: String, timeout: Long, catalog: Boolean = false, consume: (ResponseBody) -> T): T {
+    private fun <T> read(url: HttpUrl, timeout: Long, catalog: Boolean = false, consume: (ResponseBody) -> T): T {
         val transport = if (catalog) catalogClient else client
-        val request = Request.Builder().url(validate(address))
+        val request = Request.Builder().url(url)
         if (catalog) request.tag(CATALOG)
         val call = transport.newCall(request.build())
         call.timeout().timeout(timeout, SECONDS) // No whole-call limit on long-running media streams.
@@ -145,6 +157,8 @@ internal class OnlineHttp(
 
     companion object {
         private val CATALOG = Any()
+        private const val DOCUMENT_SECONDS = 15L
+        private const val PRIMARY_SECONDS = 9L
         private const val MAX_REDIRECTS = 8
         private const val MAX_BYTES = 2L * 1024 * 1024
         private const val PUBLIC_ONLY = "仅支持不含账号和密码的公网 HTTP 或 HTTPS 地址"

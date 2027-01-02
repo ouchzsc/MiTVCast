@@ -35,7 +35,7 @@ struct CastView: View {
     }
     private var isPresenting: Bool { dialog != nil || preferences != nil }
     private var onlineOutput: OnlineOutput {
-        OnlineOutput(cast: onlineCast, share: model.vodShare, enabled: link.enabled,
+        OnlineOutput(cast: onlineCast, enabled: link.enabled,
                      busy: model.active || model.busy || viewing.television != nil,
                      targets: OnlineTarget.list(model.televisions), searching: model.searching,
                      refresh: model.refreshDevices)

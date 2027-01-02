@@ -70,6 +70,38 @@
         <Geometry x:Key="Screen">M 4,3 H 20 Q 22,3 22,5 V 16 Q 22,18 20,18 H 4 Q 2,18 2,16 V 5 Q 2,3 4,3 Z M 12,18 V 21 M 8,21 H 16</Geometry>
         <Geometry x:Key="PauseGlyph">M 6,5 Q 6,4 7,4 H 9 Q 10,4 10,5 V 19 Q 10,20 9,20 H 7 Q 6,20 6,19 Z M 14,5 Q 14,4 15,4 H 17 Q 18,4 18,5 V 19 Q 18,20 17,20 H 15 Q 14,20 14,19 Z</Geometry>
         <Geometry x:Key="PlayGlyph">M 6,5 Q 6,2 9,4 L 20,11 Q 21.5,12 20,13 L 9,20 Q 6,22 6,19 Z</Geometry>
+        <Style x:Key="VolumeStyle" TargetType="Slider">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid Background="Transparent">
+                            <Border Height="4" Background="#4B4B4F" CornerRadius="2" Margin="5,0"/>
+                            <Track x:Name="PART_Track">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="4" Background="#F41B2A" CornerRadius="2" Margin="5,0,-6,0"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Width="11" Height="11" Focusable="False">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb"><Ellipse Fill="White"/></ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
     <Grid ClipToBounds="True">
         <Image x:Name="Cover" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
@@ -78,108 +110,134 @@
                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
         </Viewbox>
         <Grid x:Name="VideoHost" IsHitTestVisible="False"/>
-        <Rectangle IsHitTestVisible="False">
-            <Rectangle.Fill>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Offset="0" Color="#CC000000"/>
-                    <GradientStop Offset="0.28" Color="#00000000"/>
-                    <GradientStop Offset="0.46" Color="#00000000"/>
-                    <GradientStop Offset="0.94" Color="#DD000000"/>
-                </LinearGradientBrush>
-            </Rectangle.Fill>
-        </Rectangle>
-        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="470" Margin="32">
-            <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap" TextAlignment="Center" FontSize="16"/>
-            <Button x:Name="ConvertButton" Visibility="Collapsed" Style="{StaticResource OverlayButton}"
-                    Margin="0,18,0,0" HorizontalAlignment="Center" Background="#E50914" Padding="20,10"
-                    Click="ConvertVideo" Content="兼容播放" FontWeight="SemiBold"/>
-        </StackPanel>
-        <Grid Margin="32,27" VerticalAlignment="Top">
-            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <Button x:Name="ReturnButton" Style="{StaticResource OverlayButton}" HorizontalAlignment="Left"
-                    Padding="8,5" Foreground="#D2D2D7" Click="GoBack" ToolTip="返回  Esc" AutomationProperties.Name="返回">
-                <DockPanel>
-                    <Viewbox Width="18" Height="18" Margin="0,0,5,0">
-                        <Path Data="M 15,6 L 9,12 L 15,18" Width="24" Height="24" Stroke="#D2D2D7"
-                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeThickness="1.75"/>
-                    </Viewbox>
-                    <TextBlock x:Name="Origin" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                </DockPanel>
-            </Button>
-            <DockPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
-                <Viewbox Width="20" Height="20" Margin="0,0,11,0">
-                    <Path x:Name="DestinationIcon" Width="24" Height="24" Stroke="White"
-                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeThickness="1.75"/>
-                </Viewbox>
-                <TextBlock x:Name="Destination" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"
-                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-            </DockPanel>
-        </Grid>
-        <StackPanel Margin="39,0,39,34" VerticalAlignment="Bottom">
-            <Border x:Name="SubtitlePanel" Visibility="Collapsed" HorizontalAlignment="Center"
-                    IsHitTestVisible="False" Background="#B0000000" CornerRadius="5" Padding="12,5" Margin="0,0,0,12">
-                <TextBlock x:Name="SubtitleText" FontSize="22" FontWeight="Medium" TextAlignment="Center"
-                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="135"/>
-            </Border>
-            <TextBlock x:Name="MovieTitle" FontSize="28" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
-                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="0,0,0,23"/>
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition/>
-                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <Button x:Name="ToggleButton" Style="{StaticResource PlayButton}" Click="TogglePlayback">
-                    <Path x:Name="ToggleIcon" Width="24" Height="24" Fill="#121212"/>
-                </Button>
-                <TextBlock Grid.Column="1" x:Name="Elapsed" Style="{StaticResource TimeLabel}"/>
-                <Slider Grid.Column="2" x:Name="Timeline" Height="26" VerticalAlignment="Center" Cursor="Hand"
-                        Minimum="0" SmallChange="10" LargeChange="60" TickFrequency="1" IsSnapToTickEnabled="True"
-                        FocusVisualStyle="{StaticResource FocusOutline}" AutomationProperties.Name="播放进度"
-                        PreviewMouseLeftButtonDown="StartSeek" PreviewMouseLeftButtonUp="EndSeek"
-                        MouseMove="PreviewSeek" LostMouseCapture="CancelSeek" ValueChanged="PositionChanged">
-                    <Slider.Template>
-                        <ControlTemplate TargetType="Slider">
-                            <Grid Background="Transparent">
-                                <Border Background="#60FFFFFF" Margin="6,0" Height="5" CornerRadius="3"/>
-                                <Track x:Name="PART_Track" IsHitTestVisible="False">
-                                    <Track.DecreaseRepeatButton>
-                                        <RepeatButton Focusable="False">
-                                            <RepeatButton.Template>
-                                                <ControlTemplate TargetType="RepeatButton">
-                                                    <Border Height="5" Background="#FA1021" Margin="6,0,-7,0" CornerRadius="3"/>
-                                                </ControlTemplate>
-                                            </RepeatButton.Template>
-                                        </RepeatButton>
-                                    </Track.DecreaseRepeatButton>
-                                    <Track.Thumb>
-                                        <Thumb Width="13" Height="13" Focusable="False">
-                                            <Thumb.Template>
-                                                <ControlTemplate TargetType="Thumb"><Ellipse Fill="#FF192A"/></ControlTemplate>
-                                            </Thumb.Template>
-                                        </Thumb>
-                                    </Track.Thumb>
-                                </Track>
-                            </Grid>
-                            <ControlTemplate.Triggers>
-                                <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Slider.Template>
-                </Slider>
-                <TextBlock Grid.Column="3" x:Name="DurationLabel" Style="{StaticResource TimeLabel}"/>
-                <Button Grid.Column="4" x:Name="SubtitleButton" Visibility="Collapsed" Style="{StaticResource OverlayButton}"
-                        Click="ToggleSubtitles" Padding="10,0" Margin="0,0,10,0" Height="36" FontWeight="Medium"/>
-                <Button Grid.Column="5" x:Name="EndButton" Style="{StaticResource OverlayButton}" Click="EndPlayback"
-                        Padding="9,0" Height="36" AutomationProperties.Name="结束播放">
-                    <StackPanel Orientation="Horizontal">
-                        <Viewbox Width="19" Height="19" Margin="0,0,8,0">
-                            <Path Data="M 7,5 H 17 Q 19,5 19,7 V 17 Q 19,19 17,19 H 7 Q 5,19 5,17 V 7 Q 5,5 7,5 Z"
-                                  Width="24" Height="24" Fill="White"/>
+        <Grid x:Name="Controls">
+            <Rectangle IsHitTestVisible="False">
+                <Rectangle.Fill>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Offset="0" Color="#CC000000"/>
+                        <GradientStop Offset="0.28" Color="#00000000"/>
+                        <GradientStop Offset="0.46" Color="#00000000"/>
+                        <GradientStop Offset="0.94" Color="#DD000000"/>
+                    </LinearGradientBrush>
+                </Rectangle.Fill>
+            </Rectangle>
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="470" Margin="32">
+                <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap" TextAlignment="Center" FontSize="16"/>
+                <Button x:Name="Retry" Content="重试" Style="{StaticResource OverlayButton}" Visibility="Collapsed"
+                        HorizontalAlignment="Center" Margin="0,16,0,0" Padding="25,9" Background="#E50914" FontWeight="SemiBold"/>
+                <Button x:Name="ConvertButton" Visibility="Collapsed" Style="{StaticResource OverlayButton}"
+                        Margin="0,18,0,0" HorizontalAlignment="Center" Background="#E50914" Padding="20,10"
+                        Click="ConvertVideo" Content="兼容播放" FontWeight="SemiBold"/>
+            </StackPanel>
+            <Grid Margin="32,27" VerticalAlignment="Top">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Button x:Name="ReturnButton" Style="{StaticResource OverlayButton}" HorizontalAlignment="Left"
+                        Padding="8,5" Foreground="#D2D2D7" Click="GoBack" ToolTip="返回  Esc" AutomationProperties.Name="返回">
+                    <DockPanel>
+                        <Viewbox Width="18" Height="18" Margin="0,0,5,0">
+                            <Path Data="M 15,6 L 9,12 L 15,18" Width="24" Height="24" Stroke="#D2D2D7"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeThickness="1.75"/>
                         </Viewbox>
-                        <TextBlock Text="结束播放" FontWeight="Medium" VerticalAlignment="Center"/>
-                    </StackPanel>
+                        <TextBlock x:Name="Origin" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    </DockPanel>
                 </Button>
+                <StackPanel x:Name="OnlineTools" Grid.Column="1" Orientation="Horizontal" Visibility="Collapsed" VerticalAlignment="Center">
+                    <Button Style="{StaticResource OverlayButton}" x:Name="Mute" Content="静音" Padding="9,7" FontSize="13"/>
+                    <Slider x:Name="Volume" Style="{StaticResource VolumeStyle}" Width="74" Minimum="0" Maximum="100" Value="65"
+                            Margin="2,0,16,0" AutomationProperties.Name="音量"/>
+                    <Button Style="{StaticResource OverlayButton}" x:Name="Expand" ToolTip="全屏  F" Padding="8" AutomationProperties.Name="全屏">
+                        <Path Data="M 1,7 V 2 H 7 M 13,2 H 19 V 7 M 19,13 V 18 H 13 M 7,18 H 1 V 13"
+                              Stroke="White" StrokeThickness="1.6" Width="20" Height="20"/>
+                    </Button>
+                </StackPanel>
+                <DockPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Viewbox Width="20" Height="20" Margin="0,0,11,0">
+                        <Path x:Name="DestinationIcon" Width="24" Height="24" Stroke="White"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeThickness="1.75"/>
+                    </Viewbox>
+                    <TextBlock x:Name="Destination" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                </DockPanel>
             </Grid>
-        </StackPanel>
+            <StackPanel Margin="39,0,39,34" VerticalAlignment="Bottom">
+                <Border x:Name="SubtitlePanel" Visibility="Collapsed" HorizontalAlignment="Center"
+                        IsHitTestVisible="False" Background="#B0000000" CornerRadius="5" Padding="12,5" Margin="0,0,0,12">
+                    <TextBlock x:Name="SubtitleText" FontSize="22" FontWeight="Medium" TextAlignment="Center"
+                               TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="135"/>
+                </Border>
+                <DockPanel Margin="0,0,0,23">
+                    <Border x:Name="LiveBadge" Visibility="Collapsed" Background="#E50914" CornerRadius="5"
+                            Margin="0,0,12,0" Padding="9,5" VerticalAlignment="Center">
+                        <TextBlock x:Name="LiveState" FontSize="13" FontWeight="SemiBold"/>
+                    </Border>
+                    <TextBlock x:Name="MovieTitle" FontSize="28" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                </DockPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition/>
+                        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="ToggleButton" Style="{StaticResource PlayButton}" Click="TogglePlayback">
+                        <Path x:Name="ToggleIcon" Width="24" Height="24" Fill="#121212"/>
+                    </Button>
+                    <TextBlock Grid.Column="1" x:Name="Elapsed" Style="{StaticResource TimeLabel}"/>
+                    <StackPanel x:Name="Tuning" Grid.Column="2" HorizontalAlignment="Left" VerticalAlignment="Center" Orientation="Horizontal" Margin="15,0,0,0" Visibility="Collapsed">
+                        <Button Style="{StaticResource OverlayButton}" x:Name="Previous" Content="上一台" ToolTip="上一台  ←" Padding="10,6"/>
+                        <Button Style="{StaticResource OverlayButton}" x:Name="Next" Content="下一台" ToolTip="下一台  →" Padding="10,6"/>
+                    </StackPanel>
+                    <Slider Grid.Column="2" x:Name="Timeline" Height="28" VerticalAlignment="Center" Cursor="Hand"
+                            Minimum="0" SmallChange="10" LargeChange="60" TickFrequency="1" IsSnapToTickEnabled="True"
+                            FocusVisualStyle="{StaticResource FocusOutline}" AutomationProperties.Name="播放进度"
+                            PreviewMouseLeftButtonDown="StartSeek" PreviewMouseLeftButtonUp="EndSeek"
+                            MouseMove="PreviewSeek" LostMouseCapture="CancelSeek" ValueChanged="PositionChanged">
+                        <Slider.Template>
+                            <ControlTemplate TargetType="Slider">
+                                <Grid Background="Transparent">
+                                    <Border Background="#60FFFFFF" Margin="6,0" Height="5" CornerRadius="3"/>
+                                    <Track x:Name="PART_Track" IsHitTestVisible="False">
+                                        <Track.DecreaseRepeatButton>
+                                            <RepeatButton Focusable="False">
+                                                <RepeatButton.Template>
+                                                    <ControlTemplate TargetType="RepeatButton">
+                                                        <Border Height="5" Background="#FA1021" Margin="6,0,-7,0" CornerRadius="3"/>
+                                                    </ControlTemplate>
+                                                </RepeatButton.Template>
+                                            </RepeatButton>
+                                        </Track.DecreaseRepeatButton>
+                                        <Track.Thumb>
+                                            <Thumb Width="13" Height="13" Focusable="False">
+                                                <Thumb.Template>
+                                                    <ControlTemplate TargetType="Thumb"><Ellipse Fill="#FF192A"/></ControlTemplate>
+                                                </Thumb.Template>
+                                            </Thumb>
+                                        </Track.Thumb>
+                                    </Track>
+                                </Grid>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsEnabled" Value="False">
+                                        <Setter Property="Opacity" Value="0.5"/>
+                                        <Setter TargetName="PART_Track" Property="Visibility" Value="Hidden"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Slider.Template>
+                    </Slider>
+                    <TextBlock Grid.Column="3" x:Name="DurationLabel" Style="{StaticResource TimeLabel}"/>
+                    <Button Grid.Column="4" x:Name="SubtitleButton" Visibility="Collapsed" Style="{StaticResource OverlayButton}"
+                            Click="ToggleSubtitles" Padding="10,0" Margin="0,0,10,0" Height="36" FontWeight="Medium"/>
+                    <Button Grid.Column="5" x:Name="EndButton" Style="{StaticResource OverlayButton}" Click="EndPlayback"
+                            Padding="9,0" Height="36" AutomationProperties.Name="结束播放">
+                        <StackPanel Orientation="Horizontal">
+                            <Viewbox Width="19" Height="19" Margin="0,0,8,0">
+                                <Path Data="M 7,5 H 17 Q 19,5 19,7 V 17 Q 19,19 17,19 H 7 Q 5,19 5,17 V 7 Q 5,5 7,5 Z"
+                                      Width="24" Height="24" Fill="White"/>
+                            </Viewbox>
+                            <TextBlock Text="结束播放" FontWeight="Medium" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                </Grid>
+            </StackPanel>
+        </Grid>
     </Grid>
 </UserControl>

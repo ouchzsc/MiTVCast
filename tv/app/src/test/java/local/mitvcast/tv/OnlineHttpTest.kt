@@ -12,6 +12,7 @@ import java.util.ArrayDeque
 import java.util.zip.GZIPOutputStream
 import javax.net.SocketFactory
 import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -117,6 +118,47 @@ class OnlineHttpTest {
         sockets.failure = IOException()
         assertThrows(IOException::class.java) { http.fetchCatalog(site) }
         assertEquals(listOf(publicIp), sockets.attempts)
+    }
+
+    @Test fun publicVodAliasesPreserveFiltersAndSourceLabels() {
+        for ((old, primary, label) in listOf(
+            Triple("cj.lziapi.com", "lzzyapi.com", "量子影视"),
+            Triple("app.bfzyapi.com", "apibfzy.com", "暴风影视")
+        )) {
+            for (query in listOf("ac=list&pg=1", "ac=detail&ids=a-123",
+                "ac=detail&pg=2&t=8&year=2025&area=大陆&wd=电影%26A%2BB")) {
+                val url = "https://$old/api.php/provide/vod/?$query".toHttpUrl()
+                val target = url.newBuilder().host(primary).build()
+                assertEquals(target, VodProvider.primaryFor(url))
+                assertNull(VodProvider.primaryFor(target))
+                assertEquals(label, VodCatalog.label(url.toString()))
+                assertEquals(label, VodCatalog.label(target.toString()))
+            }
+        }
+    }
+
+    @Test fun signedAmbiguousAndUnrelatedUrlsNeverChangeHosts() {
+        val site = "https://cj.lziapi.com/api.php/provide/vod/?ac=list&pg=1"
+        for (other in listOf(
+            "$site&token=abc", "$site&pg=2", "$site&AC=detail", "$site#private", "$site;key=abc",
+            "$site&ids=1,2", "$site&wd=", "$site&t=1%26key%3Dabc", site.replace("list", "other"),
+            site.replace("https:", "http:"), site.replace("com/", "com:8443/"),
+            site.replace("com/", "com.other.example/"), site.replace("vod/", "vod/poster"),
+            site.replace("cj.", "user:pass@cj.")
+        )) assertNull(other, VodProvider.primaryFor(other.toHttpUrl()))
+        resolve = { listOf(localIp) }
+        assertThrows(IOException::class.java) { http.fetchCatalog("$site&token=abc") }
+        assertThrows(IOException::class.java) { http.poster(site) }
+        assertEquals(listOf("cj.lziapi.com", "cj.lziapi.com"), resolutions)
+    }
+
+    @Test fun bothVodRoutesCheckDnsBeforeConnecting() {
+        val site = "https://app.bfzyapi.com/api.php/provide/vod/?ac=list&pg=1"
+        resolve = { listOf(publicIp, localIp) }
+        assertThrows(IOException::class.java) { http.fetchCatalog(site) }
+        assertThrows(IOException::class.java) { http.fetch(site) }
+        assertEquals(listOf("apibfzy.com", "app.bfzyapi.com", "apibfzy.com", "app.bfzyapi.com"), resolutions)
+        assertTrue(sockets.attempts.isEmpty())
     }
 
     @Test fun posterUsesTheSameRedirectAndDecompressedByteLimits() {

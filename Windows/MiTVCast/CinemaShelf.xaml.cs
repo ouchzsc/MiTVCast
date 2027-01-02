@@ -8,7 +8,7 @@ namespace MiTVCast;
 
 internal partial class CinemaShelf : UserControl
 {
-    internal event Action? Return, Manage, Share;
+    internal event Action? Return, Manage;
     internal event Action<OnlineEntry>? Cast;
     internal Func<Uri, CancellationToken, Task<byte[]>>? Fetch { get; set; }
     private OnlineSubscription[] sources = Array.Empty<OnlineSubscription>();
@@ -269,7 +269,6 @@ internal partial class CinemaShelf : UserControl
     }
 
     private void FindClick(object sender, RoutedEventArgs e) => Change("搜索");
-    private void ShareClick(object sender, RoutedEventArgs e) => Share?.Invoke();
     private void ReturnClick(object sender, RoutedEventArgs e) => Back();
     private void ReloadHome(object sender, RoutedEventArgs e) { Settings.IsOpen = false; Reset(); }
     private void ManageClick(object sender, RoutedEventArgs e) { Settings.IsOpen = false; Manage?.Invoke(); }

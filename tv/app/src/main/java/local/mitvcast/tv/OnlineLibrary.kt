@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -13,7 +12,6 @@ import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
-import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -27,7 +25,6 @@ import java.util.concurrent.Future
 internal class OnlineLibrary(
     private val activity: Activity,
     private val http: OnlineHttp,
-    private val vod: VodBridge,
     history: PlaybackHistory,
     private val play: (OnlineEntry, Boolean, VodPlaying?) -> Unit
 ) {
@@ -43,7 +40,6 @@ internal class OnlineLibrary(
         prefs.edit().putString("cinema", it).apply()
     }
     private var cinema: VodCinema? = null
-    private var forceList = false
     private val workers = Executors.newFixedThreadPool(2)
     private val main = Handler(Looper.getMainLooper())
     private val catalog = OnlineCatalog(http::fetch)
@@ -60,10 +56,6 @@ internal class OnlineLibrary(
     private var kind = OnlineKind.LIVE
     private val live get() = kind == OnlineKind.LIVE
     private var sources = mutableListOf<String>()
-    private var sourceKey: String? = null
-    private val readers = VodReaders({ prefs.getString(it, null) }, vod::offers)
-    private var readingFrom: VodBridge.Offer? = null
-    private var updatePicker: (() -> Unit)? = null
     private var rows = emptyList<OnlineEntry>()
     private var visible = emptyList<OnlineEntry>()
     private var parent: Page? = null
@@ -74,8 +66,7 @@ internal class OnlineLibrary(
     private var filter = ""
     private data class Page(
         val rows: List<OnlineEntry>, val visible: List<OnlineEntry>, val index: Int, val filter: String,
-        val hidden: Set<String>, val onlyHidden: Boolean, val matches: (OnlineEntry) -> Boolean,
-        val provider: VodBridge.Offer?
+        val hidden: Set<String>, val onlyHidden: Boolean, val matches: (OnlineEntry) -> Boolean
     )
 
     private data class PickerState(val page: Page, val parent: Page?, val action: Int)
@@ -83,35 +74,14 @@ internal class OnlineLibrary(
     private var importing = false
 
     init {
-        vod.onOffer = { key ->
-            // A previously selected computer may return while the TV's request is timing out.
-            if (opened && cinema == null && !importing && key == sourceKey && parent == null) {
-                val provider = readers.trusted(key)
-                if (!forceList && provider?.cinema == true && VodCatalog.supports(sources.first()) &&
-                    dialog == null && (rows.isEmpty() || readingFrom?.cinema == false)) reload()
-                else if (rows.isEmpty() && (readingFrom == null || task == null) && provider != null) read(null)
-            }
-        }
-        vod.onChange = {
-            if (opened && !importing && !live) {
-                updatePicker?.invoke()
-                val page = cinema
-                if (page != null && page.canReconnect && dialog == null) {
-                    val sites = sources.filter { VodCatalog.supports(it) && collection.enabled(sourceID(it)) }
-                    val current = readers.cinema(sites.mapNotNull(::keyFor))
-                    if (current != page.readers || legacyReader(current)) reload()
-                } else render()
-            }
-        }
+        // Remove obsolete per-computer grants without changing the subscription list or its IDs.
+        val obsolete = prefs.all.keys.filter { it == "vodReader" || it.startsWith("vodReader:") }
+        if (obsolete.isNotEmpty()) prefs.edit().apply { obsolete.forEach { remove(it) } }.apply()
     }
 
-    private fun keyFor(address: String): String? =
-        if (!live && address.startsWith("https://")) address.encodeUtf8().sha256().hex() else null
-
-    private fun snapshot() = Page(rows, visible, selected, filter, hidden, onlyHidden, matches, readingFrom)
+    private fun snapshot() = Page(rows, visible, selected, filter, hidden, onlyHidden, matches)
 
     private fun restore(page: Page) {
-        readingFrom = page.provider
         rows = page.rows
         filter = page.filter
         hidden = page.hidden
@@ -175,52 +145,28 @@ internal class OnlineLibrary(
 
     fun destroy() {
         reset()
-        vod.onOffer = null
-        vod.onChange = null
         // Closing pooled HTTPS sockets performs network I/O on some Android TVs.
         workers.execute { http.close() }
         workers.shutdown()
     }
 
-    private fun localLabel(address: String): String {
+    private fun label(address: String): String {
         if (!live && VodCatalog.supports(address)) return VodCatalog.label(address)
         val host = address.toHttpUrlOrNull()?.host ?: local.label(address).substringBeforeLast('.')
         val index = sources.indexOf(address)
         return if (sources.size <= 1 || index < 0) host else "订阅 ${index + 1}  ·  $host"
     }
 
-    private fun label(address: String): String {
-        val fallback = localLabel(address)
-        val key = keyFor(address) ?: return fallback
-        val trusted = readers.trusted(key)
-        if (cinema != null) return if (cinema?.readers?.containsKey(key) == true && trusted != null)
-            VodReaders.label(trusted, fallback) else fallback
-        if (address != sources.firstOrNull()) return trusted?.let { VodReaders.label(it, fallback) } ?: fallback
-        val loaded = readingFrom
-        return when {
-            loaded == null -> if (readers.canSwitch(key)) "$fallback · 电视直连" else fallback
-            trusted == null -> VodReaders.label(loaded, fallback) + "（离线）"
-            else -> VodReaders.label(trusted, fallback)
-        }
-    }
-
-    private fun save(single: Boolean = false, update: SharedPreferences.Editor.() -> Unit = {}) {
-        prefs.edit().apply(update).putString(kind.name, JSONArray(sources).toString()).apply()
+    private fun save(single: Boolean = false) {
+        prefs.edit().putString(kind.name, JSONArray(sources).toString()).apply()
         // Explicit edits open the new address immediately, including local playlists.
         reload(single, landing = false)
     }
 
     private fun sourceID(address: String) = address.encodeUtf8().sha256().hex()
 
-    private fun legacyReader(available: Map<String, String>) = available.isEmpty() &&
-        sourceKey?.let { collection.enabled(it) && readers.trusted(it)?.cinema == false } == true &&
-        VodCatalog.supports(sources.first())
-
     private fun reload(single: Boolean = false, landing: Boolean = true) {
         cancel()
-        forceList = single
-        sourceKey = sources.firstOrNull()?.let(::keyFor)
-        readingFrom = null
         parent = null
         rows = emptyList()
         visible = emptyList()
@@ -230,9 +176,8 @@ internal class OnlineLibrary(
             val sites = sources.filter(VodCatalog::supports)
             collection.reconcile(sites.map(::sourceID).toSet())
             val enabled = sites.filter { collection.enabled(sourceID(it)) }
-            val selected = readers.cinema(enabled.mapNotNull(::keyFor))
-            if (!single && sites.isNotEmpty() && !legacyReader(selected) && (landing || sources.firstOrNull() in sites)) {
-                val page = VodCinema(activity, http, enabled, vod, selected, collection, ::menu, ::manage, ::switchSource,
+            if (!single && sites.isNotEmpty() && (landing || sources.firstOrNull() in sites)) {
+                val page = VodCinema(activity, http, enabled, collection, ::menu, ::manage,
                     manageRefresh = { reload() },
                     search = { accept -> text("搜索影片", "输入片名，搜索已启用的来源", false, accept) },
                     play = { entry, playing -> play(entry, false, playing) })
@@ -255,16 +200,9 @@ internal class OnlineLibrary(
         val stamp = revision
         val address = sources.first()
         val isLive = live
-        val key = sourceKey
         val previous = if (refresh && rows.isNotEmpty()) snapshot() else null
         val prior = if (refresh) visible.getOrNull(selected) else null
-        // A detail ID belongs to the computer that supplied the page, never a
-        // replacement reader or the public URL fetcher.
-        val provider = if (entry == null) key?.let(readers::trusted) else parent?.provider
-        val remote = provider != null || entry?.remoteId != null
-        readingFrom = provider
-        status = (provider?.let { "${it.computer}  " } ?: "") +
-            (if (entry == null) "正在读取订阅…" else "正在读取分集…")
+        status = if (entry == null) "正在读取订阅…" else "正在读取分集…"
         rows = emptyList()
         resetFilter()
         visible = emptyList()
@@ -273,21 +211,11 @@ internal class OnlineLibrary(
         task = workers.submit {
             val result = runCatching {
                 val list = when {
-                    remote -> {
-                        if (provider == null || key == null || entry != null && entry.remoteId == null) {
-                            throw OnlineCatalog.Invalid("电脑已断开，请返回目录后刷新。")
-                        }
-                        vod.read(key, provider.deviceId, entry?.remoteId.orEmpty()).map { row ->
-                            if (entry == null) OnlineEntry(row.title, "", row.group, detail = true,
-                                remoteId = requireNotNull(row.id))
-                            else OnlineEntry(row.title, requireNotNull(row.url), row.group)
-                        }
-                    }
                     entry != null -> catalog.episodes(entry)
                     local.exists(address) -> local.load(address)
                     else -> catalog.load(address, isLive)
                 }
-                list.filter { it.remoteId != null || runCatching { http.validate(it.url) }.isSuccess }
+                list.filter { OnlineHttp.publicUrl(it.url) != null }
             }
             main.post {
                 if (!opened || stamp != revision) return@post
@@ -296,11 +224,7 @@ internal class OnlineLibrary(
                 val message = when (val error = result.exceptionOrNull()) {
                     is OnlineCatalog.Invalid -> error.description
                     null -> if (loaded.isEmpty()) "没有可播放的公网节目，请检查订阅。" else ""
-                    else -> when {
-                        !remote -> "无法读取订阅，请检查地址或片单。"
-                        entry == null -> "电脑未能读取目录，请检查电脑端的订阅和网络后重试。"
-                        else -> "电脑未能读取分集，请返回目录刷新后重试。"
-                    }
+                    else -> "无法读取订阅，请检查地址或片单。"
                 }
                 if (loaded.isEmpty() && previous != null) {
                     restore(previous)
@@ -317,7 +241,7 @@ internal class OnlineLibrary(
                 }
                 status = message
                 val items = filtered()
-                val index = items.indexOfFirst { it.url.isNotEmpty() && it.url == prior?.url }
+                val index = items.indexOfFirst { it.url == prior?.url }
                 show(items, index.takeIf { it >= 0 } ?: previous?.index ?: 0)
                 if (refresh && loaded.isNotEmpty()) checkLinks(stamp, address)
             }
@@ -370,16 +294,15 @@ internal class OnlineLibrary(
 
     private fun render() {
         if (cinema != null) return
-        val switch = if (!live && parent == null && canSwitch()) listOf("换源") else emptyList()
         toolbar = when {
             importing -> emptyList()
-            task != null -> switch
+            task != null -> listOf("订阅管理")
             sources.isEmpty() -> listOf("添加订阅", "导入片单")
-            rows.isEmpty() -> switch + listOf("重试", "订阅管理")
+            rows.isEmpty() -> listOf("重试", "订阅管理")
             visible.isEmpty() && filter.isEmpty() && hidden.isNotEmpty() ->
-                switch + listOf("查看隐藏", "刷新", "订阅管理")
-            visible.isEmpty() -> switch + listOf("显示全部", "刷新", "订阅管理")
-            else -> switch + listOf("分组", "搜索", "刷新", "订阅管理")
+                listOf("查看隐藏", "刷新", "订阅管理")
+            visible.isEmpty() -> listOf("显示全部", "刷新", "订阅管理")
+            else -> listOf("分组", "搜索", "刷新", "订阅管理")
         }
         if (toolbar.isNotEmpty()) {
             if (visible.isEmpty()) action = maxOf(action, 0)
@@ -401,14 +324,13 @@ internal class OnlineLibrary(
     }
 
     private fun choose() {
-        if (toolbar.getOrNull(action) == "换源") return switchSource()
+        if (toolbar.getOrNull(action) == "订阅管理") return manage()
         if (task != null) return
         val entry = visible.getOrNull(selected)
         when (toolbar.getOrNull(action)) {
             "添加订阅" -> edit()
             "导入片单" -> pickFile()
             "查看隐藏" -> applyFilter("已隐藏", hiddenOnly = true)
-            "订阅管理" -> manage()
             "刷新", "重试" -> read(parent?.let { it.visible[it.index] }, refresh = true)
             "显示全部" -> applyFilter()
             "搜索" -> text("搜索当前列表", "输入片名或频道名", false) { query ->
@@ -497,14 +419,8 @@ internal class OnlineLibrary(
     }
 
     private fun present(next: AlertDialog) {
-        updatePicker = null
         dialog = next
-        next.setOnDismissListener {
-            if (dialog === next) {
-                dialog = null
-                updatePicker = null
-            }
-        }
+        next.setOnDismissListener { if (dialog === next) dialog = null }
         next.show()
     }
 
@@ -514,102 +430,19 @@ internal class OnlineLibrary(
         }.setNegativeButton("返回", null).create())
     }
 
-    private fun canSwitch() = sources.size > 1 || sourceKey?.let(readers::canSwitch) == true
-
-    private data class Option(val address: String, val label: String, val offer: VodBridge.Offer?)
-
-    private fun options() = sources.flatMapIndexed { index, address ->
-        val name = localLabel(address)
-        val choices = keyFor(address)?.let { readers.choices(it, name) } ?: listOf(VodReaders.Choice(name, null))
-        choices.map { choice ->
-            val page = cinema
-            val key = sourceID(address)
-            val current = if (page != null) VodCatalog.supports(address) && collection.enabled(key) &&
-                choice.offer?.deviceId.equals(page.readers[key], true)
-            else index == 0 && choice.offer?.deviceId.equals(readingFrom?.deviceId, true)
-            val mode = if (choice.offer?.cinema == false) " · 列表" else ""
-            Option(address, (if (current) "当前   " else "") + choice.label + mode, choice.offer)
-        }
-    }
-
-    private fun switchSource() {
-        var choices = options()
-        val builder = AlertDialog.Builder(activity, R.style.ReceiverDialog)
-        val adapter = ArrayAdapter(builder.context, android.R.layout.select_dialog_item,
-            choices.map { it.label }.toMutableList())
-        val picker = builder.setTitle("切换点播订阅").setAdapter(adapter) { _, i ->
-            choices.getOrNull(i)?.let(::chooseSource)
-        }.setNegativeButton("返回", null).create()
-        present(picker)
-        updatePicker = {
-            val next = options()
-            if (choices != next) {
-                val list = picker.listView
-                val focus = choices.getOrNull(list.selectedItemPosition)
-                choices = next
-                adapter.setNotifyOnChange(false)
-                adapter.clear()
-                adapter.addAll(choices.map { it.label })
-                adapter.notifyDataSetChanged()
-                // Reconnection order must not silently move focus to another computer.
-                if (focus != null) {
-                    val same = choices.indexOfFirst {
-                        it.address == focus.address && it.offer?.deviceId.equals(focus.offer?.deviceId, true)
-                    }
-                    if (same >= 0) list.setSelection(same) else {
-                        picker.dismiss()
-                        notice("所选电脑已断开，请重新换源。")
-                    }
-                }
-            }
-        }
-    }
-
-    private fun chooseSource(option: Option) {
-        val address = option.address
-        val offer = option.offer
-        val key = keyFor(address)
-        fun applyChoice() {
-            if (!opened || live || address !in sources) return
-            if (key != null && offer != null && offer !in vod.offers(key)) {
-                return notice("电脑已变化，请重新选择。")
-            }
-            sources.remove(address)
-            sources.add(0, address)
-            if (VodCatalog.supports(address) && !collection.enabled(sourceID(address))) {
-                collection.toggleSource(sourceID(address))
-            }
-            save(single = offer?.cinema == false) {
-                if (key != null && !offer?.deviceId.equals(readers.preferred(key), true)) {
-                    putString(VodReaders.setting(key), offer?.deviceId.orEmpty())
-                }
-            }
-        }
-        if (offer == null || key == null || readers.trusted(key) == offer) return applyChoice()
-        present(AlertDialog.Builder(activity, R.style.ReceiverDialog)
-            .setTitle("允许这台电脑读取订阅？")
-            .setMessage("${option.label}\n${offer.peer}\n\n仅允许这台电脑读取此订阅的目录、海报和分集。视频仍由电视直接播放。请只连接可信的电脑。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("允许读取") { _, _ -> applyChoice() }.create())
-    }
-
     private fun manage() {
         if (importing) return
         val actions = mutableListOf("添加订阅", "导入片单")
         if (!live) {
             if (cinema != null) actions.add(0, "刷新首页")
             else if (sources.any(VodCatalog::supports)) actions.add(0, "影视首页")
-            if (canSwitch() || cinema != null) actions.add("换源")
-            if (prefs.contains(VodReaders.LEGACY) || sources.mapNotNull(::keyFor).any { readers.preferred(it) != null }) {
-                actions.add("停用所有电脑，改为电视直连")
-            }
         }
         val items = actions + sources.mapIndexed { i, value ->
             when {
                 cinema == null -> (if (i == 0) "当前   " else "") + label(value)
-                !VodCatalog.supports(value) -> localLabel(value)
+                !VodCatalog.supports(value) -> label(value)
                 collection.enabled(sourceID(value)) -> "首页显示   " + label(value)
-                else -> "首页隐藏   " + localLabel(value)
+                else -> "首页隐藏   " + label(value)
             }
         }
         menu(kind.title + " · 订阅管理", items) { i ->
@@ -617,13 +450,6 @@ internal class OnlineLibrary(
                 "刷新首页", "影视首页" -> reload()
                 "添加订阅" -> edit()
                 "导入片单" -> pickFile()
-                "换源" -> switchSource()
-                "停用所有电脑，改为电视直连" -> {
-                    val settings = prefs.edit().remove(VodReaders.LEGACY)
-                    sources.mapNotNull(::keyFor).forEach { settings.remove(VodReaders.setting(it)) }
-                    settings.apply()
-                    reload()
-                }
                 else -> sourceMenu(sources[i - actions.size], i == actions.size)
             }
         }
@@ -655,7 +481,7 @@ internal class OnlineLibrary(
                     .setPositiveButton("移除") { _, _ ->
                         sources.remove(addr)
                         hiddenBySource.remove(addr)
-                        save { keyFor(addr)?.let { remove(VodReaders.setting(it)) } }
+                        save()
                         local.remove(addr)
                     }.create())
             }
@@ -755,9 +581,7 @@ internal class OnlineLibrary(
             }
             sources.remove(url)
             sources.add(0, url)
-            save {
-                if (old != null && old != url) keyFor(old)?.let { remove(VodReaders.setting(it)) }
-            }
+            save()
         }
     }
 

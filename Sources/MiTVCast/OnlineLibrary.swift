@@ -11,7 +11,7 @@ struct OnlineLibrary: View {
     var body: some View {
         ZStack {
             if let model {
-                if kind == .vod, model.sources.contains(where: VodShare.eligible) {
+                if kind == .vod, model.sources.contains(where: \.supportsCinema) {
                     VodCinema(model: model, output: output, back: back)
                 } else {
                     OnlineLibraryPage(model: model, output: output, back: back)
@@ -39,7 +39,6 @@ struct OnlineLibraryPage: View {
     @State private var importing = false
     @State private var replace: OnlineSource?
     @State private var choice: OnlineSelection?
-    @State private var shareOpen = false
 
     private var live: Bool { model.kind == .live }
     private var title: String { live ? "电视直播" : "在线影视" }
@@ -75,16 +74,12 @@ struct OnlineLibraryPage: View {
                 .background(Color.base.ignoresSafeArea())
                 .foregroundStyle(.white)
                 .safeAreaInset(edge: .bottom, spacing: 0) { OnlineCastBar(cast: output.cast) }
-                .disabled(model.importing || choice != nil || shareOpen)
-                .accessibilityHidden(choice != nil || shareOpen)
+                .disabled(model.importing || choice != nil)
+                .accessibilityHidden(choice != nil)
                 .overlay {
                     if let choice {
                         OnlineCastPicker(choice: choice, output: output,
                                          send: { cast(choice.item, to: $0) }, close: { self.choice = nil })
-                    } else if shareOpen {
-                        VodSharePanel(output: output, sources: model.sources.filter(VodShare.eligible)) {
-                            shareOpen = false
-                        }
                     }
                 }
                 .fileImporter(isPresented: $importing,
@@ -116,7 +111,6 @@ struct OnlineLibraryPage: View {
             }
         }
         .onAppear { model.open() }
-        .onChange(of: model.sources) { if !live { output.share.reloadSources() } }
         .onDisappear { model.cancel() }
     }
 
@@ -138,14 +132,6 @@ struct OnlineLibraryPage: View {
             .accessibilityLabel(canGoUp ? "上一级" : "返回选择设备")
             Text(title).font(.system(size: 23, weight: .bold))
             Spacer()
-            if !live && (output.share.enabled || model.sources.contains(where: VodShare.eligible)) {
-                Button { shareOpen = true } label: {
-                    Label(output.share.online ? "电视选片已连接" : output.share.enabled ? "电视选片待连接" : "电视选片",
-                          systemImage: "tv")
-                }
-                .buttonStyle(KeyButton(compact: true))
-                .help(output.share.enabled ? output.share.status : "让电视通过这台 Mac 读取点播目录")
-            }
             if !model.sources.isEmpty {
                 importButton
                 Button { editor = Editor() } label: { Label("添加来源", systemImage: "plus") }

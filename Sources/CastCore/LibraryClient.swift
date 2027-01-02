@@ -171,72 +171,6 @@ import SystemConfiguration
         }
     }
 
-    /// A VOD connection cannot be used to browse files or control playback.
-    public func runVod(tv: Renderer, sites: [VodSite], expectedID: String?,
-                       onConnected: @escaping @MainActor (String) throws -> Void,
-                       load: @escaping (URL, OnlineKind) async throws -> OnlinePage = OnlineRequest.load) async throws {
-        guard (1...64).contains(sites.count) else { throw OnlineError.sourceLimit }
-        let (session, socket) = try channel(tv)
-        defer {
-            socket.cancel(with: .goingAway, reason: nil)
-            session.invalidateAndCancel()
-        }
-        try await withTaskCancellationHandler {
-            let deadline = Self.timeout(socket)
-            defer { deadline.cancel() }
-            socket.resume()
-            let hello = try await receive(socket)
-            guard hello.op == "hello", hello.version == 1, hello.vodCatalog == 1,
-                  let id = hello.receiverID, Self.validID(id) else {
-                throw Failure("请将电视端 MiTVCast 更新到支持共享影视订阅的版本。")
-            }
-            if let expected = expectedID ?? tv.receiverID, expected.lowercased() != id.lowercased() {
-                throw Failure("电视的设备标识已变化，请重新选择共享电视。")
-            }
-            try Task.checkCancellation()
-            try onConnected(id)
-            for site in sites {
-                try Task.checkCancellation()
-                var offer: [String: Any] = ["op": "vodOffer", "deviceId": deviceID,
-                                            "source": site.source, "name": site.name]
-                if hello.cinema == 1 { offer["cinema"] = 1 }
-                try await socket.send(encode(offer))
-            }
-            deadline.cancel()
-            let pinger = Self.keepAlive(socket)
-            defer { pinger.cancel() }
-            let catalog = VodCatalog(sites: sites, load: load)
-            let relay = CinemaRelay(sites)
-            var active = [String: Task<Void, Never>]()
-            defer { active.values.forEach { $0.cancel() } }
-            while true {
-                let request = try await receive(socket)
-                guard let token = request.requestId, Self.validID(token),
-                      let source = request.source else { throw OnlineError.unsupported }
-                if request.op == "cinema", hello.cinema == 1, let query = request.query {
-                    guard active[token] == nil, active.count < 12 else { throw OnlineError.sourceLimit }
-                    active[token] = Task { @MainActor in
-                        defer { active[token] = nil }
-                        let data = (try? await relay.read(source: source, query: query)) ?? Data()
-                        do {
-                            for frame in try CinemaRelay.frames(data, requestID: token) {
-                                try Task.checkCancellation()
-                                try await socket.send(.string(frame))
-                            }
-                        } catch { socket.cancel() }
-                    }
-                    continue
-                }
-                guard request.op == "vodBrowse", let id = request.id else { throw OnlineError.unsupported }
-                let chunks = try await catalog.page(source: source, id: id, requestID: token)
-                for chunk in chunks {
-                    try Task.checkCancellation()
-                    try await socket.send(.string(String(decoding: chunk, as: UTF8.self)))
-                }
-            }
-        } onCancel: { socket.cancel() }
-    }
-
     private func announce(_ socket: URLSessionWebSocketTask, name: String,
                           onConnected: @MainActor (String) throws -> Void) async throws -> Request {
         let deadline = Self.timeout(socket)
@@ -337,9 +271,8 @@ import SystemConfiguration
 
     private struct Request: Decodable {
         let op: String
-        let version, library, libraries, torrent, thumbnail, episodes, backdrop, vodCatalog: Int?
-        let receiverID, id, requestId, source, query: String?
-        let cinema: Int?
+        let version, library, libraries, torrent, thumbnail, episodes, backdrop: Int?
+        let receiverID, id, requestId: String?
         let offset: Int?
     }
 

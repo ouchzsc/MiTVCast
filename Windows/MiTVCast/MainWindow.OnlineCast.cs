@@ -115,7 +115,7 @@ public partial class MainWindow
         var session = connecting ?? controlling;
         var remote = ActiveOnline;
         if (onlineSeek != remote || remote?.CanSeek != true) onlineSeek = null;
-        OnlineBar.Visibility = Show(session != null);
+        OnlineBar.Visibility = Show(session != null && Channels.Player == null);
         OnlineRemote.Visibility = Show(remote != null);
         OnlineProgress.Visibility = Show(remote?.CanSeek == true);
         if (session == null) return;
@@ -179,7 +179,7 @@ public partial class MainWindow
             if (controlling == current)
             {
                 DisconnectOnline();
-                if (Channels.IsVisible && !OverlayVisible) Notice("电视控制已断开", "可用电视遥控器继续操作。");
+                if (Channels.IsVisible && Channels.Player == null && !OverlayVisible) Notice("电视控制已断开", "可用电视遥控器继续操作。");
             }
         }
         finally

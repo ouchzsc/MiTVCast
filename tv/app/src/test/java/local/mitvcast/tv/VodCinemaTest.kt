@@ -17,6 +17,19 @@ class VodCinemaTest {
         variants = listOf(a, b))
     private fun titles(size: Int) = (1..size).map { film.copy(id = it.toString(), title = "电影 $it") }
 
+    @Test fun subscriptionManagementIsReachableFromTheNavAndEmptyHome() {
+        val screen = VodScreen(open())
+        repeat(screen.tabs.size) { screen.move(dx = 1) }
+        assertEquals(VodScreen.SETTINGS, screen.nav)
+        assertEquals("管理", screen.tabs[screen.nav])
+        screen.move(dx = -1)
+        assertEquals(VodScreen.SEARCH, screen.nav)
+        screen.move(dy = 1)
+        assertEquals(listOf("刷新首页", "订阅管理"), screen.actions)
+        screen.move(dx = 1)
+        assertEquals("订阅管理", screen.actions[screen.action])
+    }
+
     @Test fun remoteScrollsRailAndRetainsSelectionWhenHistoryAppears() {
         val screen = VodScreen(open())
         val movies = VodRow("近期电影", titles(18), VodSection.MOVIE)

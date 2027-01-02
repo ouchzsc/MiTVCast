@@ -36,7 +36,6 @@ internal class LanServer(
     private val resumeSeconds: (String) -> Int,
     private val acceptSelection: (String, String) -> Boolean,
     private val validateOnline: (String) -> String,
-    private val vod: VodBridge,
     private val onLibrary: (LibrarySource, JSONObject) -> Unit
 ) {
     private companion object {
@@ -141,7 +140,6 @@ internal class LanServer(
         val old = server ?: return
         server = null
         online.detach()
-        vod.detach()
         registration?.let { runCatching { nsd?.unregisterService(it) } }
         registration = null
         lifecycle.execute { old.stop(500) }
@@ -192,7 +190,6 @@ internal class LanServer(
 
     private fun libraryOffline(socket: WebSocket) {
         val source = libraries.remove(socket) ?: return
-        vod.updateLibraries(libraries.values)
         onLibrary(source, JSONObject().put("op", "offline"))
     }
 
@@ -224,9 +221,8 @@ internal class LanServer(
     private inner class PlayerSocket(val lan: Lan) : WebSocketServer(
         InetSocketAddress(lan.address, PORT), 1, listOf(Draft_6455(emptyList(), MAX_BYTES))
     ) {
-        // Main thread only. Library and VOD connections leave this set before any browsing.
+        // Main thread only. Library connections leave this set before any browsing.
         private val clients = mutableMapOf<WebSocket, Role>()
-        private val catalogs = mutableMapOf<WebSocket, VodBridge.Channel>()
         // The player that provided the live URL owns its conversion. A status
         // observer or a separate library socket cannot restart it.
         private var sender: WebSocket? = null
@@ -293,8 +289,7 @@ internal class LanServer(
             conn.send(JSONObject().put("op", "hello").put("version", 1).put("name", NAME)
                 .put("receiverID", receiverID).put("library", 1).put("libraries", 1)
                 .put("episodes", 1).put("resume", 1).put("thumbnail", 1).put("backdrop", 1)
-                .put("subtitleMkv", 1).put("liveSeek", 1).put("onlineCast", 1).put("vodCatalog", 1)
-                .put("cinema", 1).toString())
+                .put("subtitleMkv", 1).put("liveSeek", 1).put("onlineCast", 1).toString())
             main.post { if (server === this && conn.isOpen) clients[conn] = Role.NEW }
         }
 
@@ -306,61 +301,14 @@ internal class LanServer(
                 conn.close(1008, "Invalid player command")
                 return
             }
-            main.post { if (server === this) dispatch(conn, peer, command, bytes) }
+            main.post { if (server === this) dispatch(conn, peer, command) }
         }
 
-        private fun dispatch(conn: WebSocket, peer: String, command: JSONObject, bytes: Int) {
+        private fun dispatch(conn: WebSocket, peer: String, command: JSONObject) {
             val role = clients[conn]
             val source = libraries[conn]
-            val catalog = catalogs[conn]
-            if (role == null && source == null && catalog == null) return // Superseded or disconnected.
-            val op = command.getString("op")
-            if (catalog != null && op != "vodOffer" && op != "vodPage" && op != "cinemaPage") return reject(conn)
-            when (op) {
-                "vodOffer" -> {
-                    if ((role != Role.NEW && catalog == null) || !conn.isOpen) return reject(conn)
-                    clients.remove(conn)
-                    val channel = catalogs.getOrPut(conn) {
-                        object : VodBridge.Channel {
-                            override fun browse(source: String, requestId: String, id: String) {
-                                conn.send(JSONObject().put("op", "vodBrowse").put("source", source)
-                                    .put("requestId", requestId).put("id", id).toString())
-                            }
-                            override fun cinema(source: String, requestId: String, query: String) {
-                                conn.send(JSONObject().put("op", "cinema").put("source", source)
-                                    .put("requestId", requestId).put("query", query).toString())
-                            }
-                        }
-                    }
-                    val offer = VodBridge.Offer(command.getString("deviceId"), command.getString("name"), peer,
-                        cinema = command.optInt("cinema") == 1)
-                    val replaced = try {
-                        vod.announce(channel, command.getString("source"), offer)
-                    } catch (_: IllegalArgumentException) {
-                        return reject(conn)
-                    }
-                    if (replaced != null) catalogs.entries.firstOrNull { it.value === replaced }?.key?.let {
-                        catalogs.remove(it)
-                        it.close(1000, "Catalogue reconnected")
-                    }
-                }
-                "vodPage" -> {
-                    if (catalog == null) return reject(conn)
-                    val items = command.getJSONArray("rows")
-                    val rows = List(items.length()) { i ->
-                        val row = items.getJSONObject(i)
-                        VodBridge.Row(row.getString("title"), row.getString("group"),
-                            row.optString("id").ifEmpty { null }, row.optString("url").ifEmpty { null })
-                    }
-                    if (!vod.page(catalog, command.getString("requestId"), command.getInt("offset"),
-                            command.getInt("total"), rows, bytes)) return reject(conn)
-                }
-                "cinemaPage" -> {
-                    if (catalog == null || !vod.cinemaPage(catalog, command.getString("requestId"),
-                            command.getInt("offset"), command.getInt("total"), command.getString("data"))) {
-                        return reject(conn)
-                    }
-                }
+            if (role == null && source == null) return // Superseded or disconnected.
+            when (command.getString("op")) {
                 "library" -> {
                     if (role == Role.PLAYER || role == Role.ONLINE || !conn.isOpen) return reject(conn)
                     val next = LibrarySource(peer, command.getString("name"),
@@ -377,7 +325,6 @@ internal class LanServer(
                     }
                     clients.remove(conn)
                     libraries[conn] = next
-                    vod.updateLibraries(libraries.values)
                     onLibrary(next, command)
                 }
                 "thumbnail", "backdrop" -> {
@@ -447,7 +394,6 @@ internal class LanServer(
 
         private fun reject(conn: WebSocket) {
             clients.remove(conn)
-            catalogs.remove(conn)?.let(vod::detach)
             libraryOffline(conn)
             conn.close(1008, "Invalid connection role or reply")
         }
@@ -459,7 +405,6 @@ internal class LanServer(
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
             main.post {
                 clients.remove(conn)
-                catalogs.remove(conn)?.let(vod::detach)
                 cancelled.remove(conn)
                 if (sender === conn) sender = null
                 online.detach(conn)
@@ -502,14 +447,13 @@ internal class LanServer(
             when (key) {
                 "op" -> fields.put(key, text(16))
                 "url" -> fields.put(key, text(4096))
-                "mediaId", "source" -> fields.put(key, text(64).also { require(MEDIA_ID.matches(it)) })
+                "mediaId" -> fields.put(key, text(64).also { require(MEDIA_ID.matches(it)) })
                 "deviceId", "requestId" -> fields.put(key, text(36).also { require(ID.matches(it)) })
                 "device" -> fields.put(key, text(96))
                 "platform" -> fields.put(key, text(24))
                 "title" -> fields.put(key, text(512, allowEmpty = true))
-                "group" -> fields.put(key, text(320, allowEmpty = true))
                 "name", "error" -> fields.put(key, text(512))
-                "thumbnail", "backdrop", "liveSeek", "cinema" ->
+                "thumbnail", "backdrop", "liveSeek" ->
                     fields.put(key, number(1).toInt().also { require(it == 1) })
                 "data" -> fields.put(key, text(32_768, allowEmpty = true))
                 "id" -> {
@@ -527,22 +471,6 @@ internal class LanServer(
                 "episodes" -> {
                     require(item)
                     fields.put(key, number(Int.MAX_VALUE.toLong()).toInt())
-                }
-                "rows" -> {
-                    require(!item)
-                    val rows = JSONArray()
-                    beginArray()
-                    while (hasNext()) {
-                        require(rows.length() < 8)
-                        val row = readFields(item = true)
-                        row.requireFields("title", "group", if (row.has("id")) "id" else "url")
-                        val title = row.getString("title")
-                        require(title.isNotBlank() && title.length <= 320)
-                        if (row.has("url")) row.put("url", VodBridge.mediaUrl(row.getString("url"), validateOnline))
-                        rows.put(row)
-                    }
-                    endArray()
-                    fields.put(key, rows)
                 }
                 "items" -> {
                     require(!item)
@@ -578,10 +506,6 @@ internal class LanServer(
             "play", "pause", "stop" -> command.requireFields("op")
             "seek" -> command.requireFields("op", "seconds")
             "resume" -> command.requireFields("op", "mediaId")
-            "vodOffer" -> if (command.has("cinema")) command.requireFields("op", "deviceId", "source", "name", "cinema")
-                          else command.requireFields("op", "deviceId", "source", "name")
-            "vodPage" -> command.requireFields("op", "requestId", "offset", "total", "rows")
-            "cinemaPage" -> command.requireFields("op", "requestId", "offset", "total", "data")
             "loadOnline" -> {
                 command.requireFields("op", "id", "url", "title", "live", "hls")
                 require(command.getString("id").isNotEmpty())

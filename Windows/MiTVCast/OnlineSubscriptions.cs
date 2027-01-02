@@ -110,6 +110,21 @@ internal sealed class OnlineSubscriptions
             throw new IOException();
     }
 
+    // The retired TV catalogue reader kept its grants separately from the
+    // subscriptions, library and general LAN permissions.
+    internal static void RemoveOldReaderGrants(string directory)
+    {
+        var file = Path.Combine(directory, "vod-share.bin");
+        if (!File.Exists(file)) return;
+        try
+        {
+            Guard(directory);
+            Guard(file);
+            File.Delete(file);
+        }
+        catch (Exception error) when (IsStorageError(error)) { /* No reader consumes this file anymore. */ }
+    }
+
     internal List<OnlineSubscription> Read()
     {
         var result = new List<OnlineSubscription>();

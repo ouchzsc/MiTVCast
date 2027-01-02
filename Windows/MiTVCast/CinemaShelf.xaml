@@ -203,10 +203,8 @@
                 </Popup>
                 <Button x:Name="SettingsButton" DockPanel.Dock="Right" Style="{DynamicResource Symbol}" Content="&#xE713;"
                         Foreground="White" Click="SettingsClick" FontSize="17" ToolTip="来源和影视设置" AutomationProperties.Name="来源和影视设置"/>
-                <Button x:Name="ShareButton" DockPanel.Dock="Right" Style="{DynamicResource Symbol}" Content="&#xE7F4;"
-                        FontSize="17" Margin="14,0" Click="ShareClick" AutomationProperties.Name="电视选片"/>
                 <Button x:Name="SearchButton" DockPanel.Dock="Right" Style="{DynamicResource Symbol}" Content="&#xE721;" Foreground="White"
-                        Click="FindClick" FontSize="17" ToolTip="搜索影片  Ctrl+F" AutomationProperties.Name="搜索影片"/>
+                        Click="FindClick" FontSize="17" Margin="0,0,14,0" ToolTip="搜索影片  Ctrl+F" AutomationProperties.Name="搜索影片"/>
                 <Popup x:Name="Settings" PlacementTarget="{Binding ElementName=SettingsButton}" Placement="Bottom"
                        StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" PreviewKeyDown="MenuKey">
                     <Border CornerRadius="10" BorderBrush="#48484C" BorderThickness="1" Padding="6" Background="#232326" Width="234">

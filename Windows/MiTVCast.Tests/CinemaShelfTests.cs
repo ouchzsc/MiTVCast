@@ -19,12 +19,16 @@ internal static class CinemaShelfTests
             new OnlineSubscription("第二来源", new Uri("https://cinema-b.example/api.php/provide/vod/"))
         };
         new OnlineSubscriptions(directory, false).Save(sources);
+        var legacy = Path.Combine(directory, "vod-share.bin");
+        File.WriteAllBytes(legacy, new byte[] { 1, 2, 3 });
         var window = new MainWindow(_ => Task.FromResult(Array.Empty<Renderer>()), Path.Combine(directory, "share.json"), "书房电脑")
         {
             WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000,
             ShowInTaskbar = false, ShowActivated = false
         };
         var shelf = window.Channels;
+        check(!File.Exists(legacy) && new OnlineSubscriptions(directory, false).Read().Count == 2,
+            "Migration removes only the obsolete reader grants");
         var page = shelf.Cinema;
         int year = DateTime.Now.Year;
         var data = new System.Web.Script.Serialization.JavaScriptSerializer();
@@ -55,7 +59,7 @@ internal static class CinemaShelfTests
             string body = data.Serialize(new { list = new[] { new {
                 vod_id = OnlineFeed.Parameter(url, "ids"), vod_name = "海岸来信", vod_play_url = labels
             } } });
-            return Task.FromResult(OnlineFeed.Parse(url, body, false, token, true));
+            return Task.FromResult(OnlineFeed.Parse(url, body, false, token, cinemaDetail: true));
         };
         void Layout() => window.Dispatcher.Invoke(window.UpdateLayout, DispatcherPriority.Background);
         void Click(Button b) { b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Layout(); }
@@ -76,8 +80,8 @@ internal static class CinemaShelfTests
             Click(DeviceHomeTests.Descendants<Button>(window.DeviceList)
                 .Single(b => b.DataContext is HomeDevice device && device.Key == "vod"));
             await Wait(() => page.Shelves.Items.Count == 2);
-            check(page.Showcase.IsVisible && page.ShareButton.IsVisible && !shelf.Browser.IsVisible && detailReads == 0,
-                "cinema starts with separate movie and series rails, sharing, and no episode requests");
+            check(page.Showcase.IsVisible && page.SettingsButton.IsVisible && !shelf.Browser.IsVisible && detailReads == 0,
+                "cinema starts with separate movie and series rails, settings and no episode requests");
             Capture("home");
             window.Width = window.MinWidth;
             window.Height = window.MinHeight;
@@ -111,6 +115,18 @@ internal static class CinemaShelfTests
             Click(cast);
             check(window.DialogShade.IsVisible && window.DialogTitle.Text.Contains("未找到"), "TV action enters existing picker");
             Click(window.Dismiss);
+            // Close synchronously before WPF loads the player. The fixture's
+            // synthetic episode URL must never be fetched.
+            Find(page.Episodes, "播放 · 第42集").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var embedded = shelf.Player ?? throw new InvalidOperationException("Missing embedded player");
+            check(Window.GetWindow(embedded) == window && window.OwnedWindows.Count == 0 &&
+                !shelf.PageContent.IsEnabled && embedded.MovieTitle.Text.Contains("第42集") &&
+                embedded.Origin.Text.Contains("第二来源") && !shelf.CanCast(entry),
+                "Episodes use the originating window and hide the inactive catalogue");
+            Click(embedded.EndButton);
+            check(shelf.Player == null && page.Detail.IsVisible && page.Lines.SelectedIndex == 1 &&
+                page.Pages.SelectedIndex == 1 && detailReads == 2 && shelf.CanCast(entry),
+                "Stop restores the same detail, line and episode page without reloading");
             Click(DeviceHomeTests.Descendants<Button>(page.DetailFeature).First(b => b.Content is string s && s.Contains("收藏")));
             Click(page.CloseDetail);
             check(!shelf.CanCast(entry) && page.Results.IsVisible && page.Results.Items.Count == 11, "return invalidates old episodes and restores search results");

@@ -101,8 +101,7 @@ internal static class OnlineFeed
     private static bool Direct(Uri url) => Ends(url, ".mp4") || Ends(url, ".m3u8");
     private static InvalidDataException TooLarge() => new("订阅过大，请使用不超过 4 MB、1 万条内容的列表。");
 
-    internal static async Task<IReadOnlyList<OnlineEntry>> LoadAsync(Uri url, bool live, CancellationToken token,
-        bool forVodShare = false)
+    internal static async Task<IReadOnlyList<OnlineEntry>> LoadAsync(Uri url, bool live, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!url.IsAbsoluteUri || ValidUrl(url.OriginalString) == null)
@@ -111,7 +110,7 @@ internal static class OnlineFeed
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
-            return await FetchAsync(url, live, timeout.Token, forVodShare).ConfigureAwait(false);
+            return await FetchAsync(url, live, timeout.Token).ConfigureAwait(false);
         }
         catch (Exception) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
         catch (Exception) when (timeout.IsCancellationRequested) { throw new InvalidDataException("读取订阅超时，请重试。"); }
@@ -127,16 +126,10 @@ internal static class OnlineFeed
         }
     }
 
-    private static async Task<IReadOnlyList<OnlineEntry>> FetchAsync(Uri url, bool live, CancellationToken token,
-        bool forVodShare)
+    private static async Task<IReadOnlyList<OnlineEntry>> FetchAsync(Uri url, bool live, CancellationToken token)
     {
         for (int redirects = 0; ; redirects++)
         {
-            // TV-initiated requests are restricted to an authorized public API,
-            // including every redirect and the exact title selected on the TV.
-            if (forVodShare && (!VodCatalog.IsApi(url) ||
-                !await OnlineAvailability.IsPublicAsync(url, token).ConfigureAwait(false)))
-                throw new InvalidDataException("电视只能读取公开的 HTTPS 点播目录。");
             if (Ends(url, ".mp4")) return Single(url, live);
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.UserAgent.ParseAdd("MiTVCast/1.0");
@@ -147,8 +140,6 @@ internal static class OnlineFeed
                 var next = Link(url, response.Headers.Location?.OriginalString ?? "");
                 if (next == null || redirects >= 3 || url.Scheme == "https" && next.Scheme != url.Scheme)
                     throw new InvalidDataException("订阅跳转无效，请使用最终地址。");
-                if (forVodShare && Parameter(next, "ids") != Parameter(url, "ids"))
-                    throw new InvalidDataException("点播详情已变更，请重新选择。");
                 url = next;
                 continue;
             }
@@ -158,7 +149,7 @@ internal static class OnlineFeed
             if (string.Equals(headers.ContentType?.MediaType, "video/mp4", StringComparison.OrdinalIgnoreCase))
                 return Single(url, live);
             var body = new UTF8Encoding(false, true).GetString(await ReadBytesAsync(response, token).ConfigureAwait(false));
-            return Parse(url, body, live, token, forVodShare);
+            return Parse(url, body, live, token);
         }
     }
 
@@ -179,9 +170,19 @@ internal static class OnlineFeed
         return buffer.ToArray();
     }
 
-    // Browsing triggers background requests. Unlike an explicitly opened playlist,
-    // their targets (including poster redirects) must stay on public hosts.
-    internal static async Task<byte[]> CinemaBytesAsync(Uri url, bool poster, CancellationToken token)
+    internal static async Task<byte[]> CinemaBytesAsync(Uri url, bool poster, CancellationToken token) =>
+        (await FetchCinemaAsync(url, poster, token).ConfigureAwait(false)).Bytes;
+
+    internal static async Task<IReadOnlyList<OnlineEntry>> CinemaEpisodesAsync(Uri url, CancellationToken token)
+    {
+        var response = await FetchCinemaAsync(url, false, token).ConfigureAwait(false);
+        var body = new UTF8Encoding(false, true).GetString(response.Bytes);
+        return Parse(response.Url, body, false, token, cinemaDetail: true);
+    }
+
+    // Background requests must stay on public hosts. Resolve relative episode
+    // links against the final verified URL after redirects.
+    private static async Task<(Uri Url, byte[] Bytes)> FetchCinemaAsync(Uri url, bool poster, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(poster ? 8 : 15));
@@ -192,14 +193,14 @@ internal static class OnlineFeed
             {
                 ct.ThrowIfCancellationRequested();
                 if (!url.IsAbsoluteUri || ValidUrl(url.OriginalString) == null ||
-                    !(poster ? OnlineCast.DirectAddress(url) : VodCatalog.IsApi(url)) ||
+                    !(poster ? OnlineCast.DirectAddress(url) : VodSite.IsApi(url)) ||
                     !await OnlineAvailability.IsPublicAsync(url, ct).ConfigureAwait(false)) break;
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 request.Headers.UserAgent.ParseAdd("MiTVCast/1.0");
                 using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
                     .ConfigureAwait(false);
                 if (response.StatusCode == HttpStatusCode.OK)
-                    return await ReadBytesAsync(response, ct).ConfigureAwait(false);
+                    return (url, await ReadBytesAsync(response, ct).ConfigureAwait(false));
                 if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)) break;
                 var next = OnlineAvailability.Redirect(url, response.Headers.Location?.OriginalString ?? "");
                 if (next == null || !poster && Parameter(next, "ids") != Parameter(url, "ids")) break;
@@ -234,15 +235,16 @@ internal static class OnlineFeed
         new[] { new OnlineEntry(Fallback(url, live), "", url, isHls: isHls) };
 
     internal static IReadOnlyList<OnlineEntry> Parse(Uri url, string body, bool live, CancellationToken token,
-        bool forVodShare = false)
+        bool cinemaDetail = false)
     {
         body = body.TrimStart('\uFEFF').Trim();
-        if (forVodShare && (live || !body.StartsWith("{", StringComparison.Ordinal)))
-            throw new InvalidDataException("未返回点播目录。");
+        if (cinemaDetail && (live || string.IsNullOrEmpty(Parameter(url, "ids")) ||
+            !body.StartsWith("{", StringComparison.Ordinal)))
+            throw new InvalidDataException("未返回影片详情。");
         if (body.StartsWith("{", StringComparison.Ordinal) && live)
             throw new InvalidDataException("请在「在线影视」中添加点播配置。");
         var entries = body.StartsWith("{", StringComparison.Ordinal)
-            ? Catalog(url, body, token, forVodShare) : Playlist(url, body, live, token);
+            ? Catalog(url, body, token, cinemaDetail) : Playlist(url, body, live, token);
         if (entries.Count == 0)
             throw new InvalidDataException(live ? "没有找到可用频道，请检查 M3U 订阅。" :
                 "没有找到可用片源，请使用 MP4、M3U8、M3U 或能直接播放的 Type 1 接口。");
@@ -368,7 +370,7 @@ internal static class OnlineFeed
             keyword.Length > 256 || keyword.Any(char.IsControl)) return null;
         try
         {
-            string prefix = VodCatalog.IsApi(api) ? "ac=list&pg=1&" : "";
+            string prefix = VodSite.IsApi(api) ? "ac=list&pg=1&" : "";
             return WithQuery(api, prefix + "wd=" + Uri.EscapeDataString(keyword.Trim()), "wd", "pg", "ac", "ids");
         }
         catch (UriFormatException) { return null; }
@@ -395,7 +397,7 @@ internal static class OnlineFeed
         Parameter(api, "ids") != null ? null :
         WithQuery(api, "pg=" + number.ToString(CultureInfo.InvariantCulture), "pg");
 
-    private static IReadOnlyList<OnlineEntry> Catalog(Uri url, string text, CancellationToken token, bool forVodShare)
+    private static IReadOnlyList<OnlineEntry> Catalog(Uri url, string text, CancellationToken token, bool cinemaDetail)
     {
         var parser = new JavaScriptSerializer { MaxJsonLength = MaxBytes, RecursionLimit = 16 };
         if (parser.DeserializeObject(text) is not Fields data)
@@ -411,7 +413,7 @@ internal static class OnlineFeed
         }
         if (data.TryGetValue("sites", out var sites) && sites is object[] sourceList)
         {
-            if (forVodShare) throw new InvalidDataException("未返回点播目录。");
+            if (cinemaDetail) throw new InvalidDataException("未返回影片详情。");
             foreach (var site in sourceList.OfType<Fields>())
             {
                 token.ThrowIfCancellationRequested();
@@ -426,7 +428,7 @@ internal static class OnlineFeed
         if (!data.TryGetValue("list", out var list) || list is not object[] rows) return items;
         string? selected = Parameter(url, "ids");
         bool detail = selected != null;
-        bool explicitList = forVodShare || Parameter(url, "ac") == "list";
+        bool explicitList = Parameter(url, "ac") == "list";
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in rows.OfType<Fields>())
         {
@@ -434,9 +436,9 @@ internal static class OnlineFeed
             string name = Label(Field(row, "vod_name"));
             string group = Label(Field(row, "type_name"));
             string id = Field(row, "vod_id"), links = Field(row, "vod_play_url");
-            // Older local-only providers omit the ID in a singleton response.
-            // A remote catalog must positively identify the selected record.
-            if (detail && (selected == "" || id != selected && (forVodShare || id != "" || rows.Length != 1))) continue;
+            // Some legacy lists omit the ID in a singleton response. Cinema
+            // merges providers, so its episodes must match the selected ID.
+            if (detail && (selected == "" || id != selected && (cinemaDetail || id != "" || rows.Length != 1))) continue;
             if (name.Length == 0 && !detail) continue;
             if (!detail && (links.Length == 0 || explicitList || rows.Length > 1 && id.Length > 0))
             {
