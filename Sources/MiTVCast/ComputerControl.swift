@@ -59,6 +59,7 @@ final class ComputerControl {
                 self.link.start()
                 if self.link.enabled {
                     self.owner?.sharing.resume()
+                    self.owner?.updateVodShare()
                     return
                 }
                 try? await Task.sleep(for: .seconds(1))
@@ -81,6 +82,7 @@ final class ComputerControl {
             owner?.library.disconnect()
             link.stop()
         }
+        owner?.updateVodShare()
     }
 
     func refreshLogin() {

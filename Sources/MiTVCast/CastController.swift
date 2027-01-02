@@ -38,12 +38,14 @@ final class CastController {
     var estimatedTime = false
     let canEncode = AACStream.executable != nil
     let sharing: FolderShare
+    let vodShare: VodShare
     let computers: ComputerControl
     let library: DesktopLibrary
     @ObservationIgnored private(set) var librarySession: UUID?
 
     init(defaults: UserDefaults = .standard) {
         sharing = FolderShare(defaults: defaults)
+        vodShare = VodShare(defaults: defaults)
         computers = ComputerControl(defaults: defaults)
         library = DesktopLibrary(defaults: defaults, link: computers.link, television: sharing)
         library.owner = self
@@ -84,6 +86,7 @@ final class CastController {
     }
 
     func discoverContinuously() async {
+        updateVodShare()
         if !computers.link.enabled { sharing.pause() }
         sharing.restore()
         browser.start { [weak self] results in
@@ -122,7 +125,16 @@ final class CastController {
         }
     }
 
+    func updateVodShare() {
+        var targets = receivers
+        if let manualReceiver, !targets.contains(where: { $0.id == manualReceiver.id }) {
+            targets.append(manualReceiver)
+        }
+        vodShare.update(OnlineTarget.list(Television.group(targets)), lanEnabled: computers.link.enabled)
+    }
+
     private func updateDevices() {
+        updateVodShare()
         guard !active else { return }
         var devices = receivers + dlna
         if let manualReceiver, !receivers.contains(where: { $0.id == manualReceiver.id }),

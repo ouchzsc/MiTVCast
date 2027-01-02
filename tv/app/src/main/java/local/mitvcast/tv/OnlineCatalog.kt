@@ -10,6 +10,7 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.InterruptedIOException
 import java.io.StringReader
 import java.util.concurrent.CancellationException
 
@@ -18,7 +19,8 @@ internal data class OnlineEntry(
     val url: String,
     val group: String = "",
     val detail: Boolean = false,
-    val hls: Boolean = false
+    val hls: Boolean = false,
+    val macId: String? = null
 )
 
 /**
@@ -38,13 +40,14 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
         return listOf(entry.copy(url = url.toString()))
     }
 
-    private class Invalid(message: String) : IllegalArgumentException(message)
+    class Invalid(val description: String) : IllegalArgumentException(description)
 
     private inner class Request {
         private val entries = linkedMapOf<String, OnlineEntry>()
         private val visited = mutableSetOf<HttpUrl>()
         private var remaining = MAX_TOTAL
         private var sites = 0
+        private var siteFailure: Invalid? = null
 
         fun local(text: String): List<OnlineEntry> {
             require(text.length <= MAX_TOTAL)
@@ -63,7 +66,9 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
             } else {
                 document(base, live, "", root = detail == null, detail = detail)
             }
-            if (entries.isEmpty()) throw Invalid(if (detail == null) "没有可直接播放的内容" else "没有可播放的分集")
+            if (entries.isEmpty()) {
+                throw siteFailure ?: Invalid(if (detail == null) "没有可直接播放的内容" else "没有可播放的分集")
+            }
             return entries.values.toList()
         }
 
@@ -87,19 +92,31 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
                 throw CancellationException("加载已取消")
+            } catch (e: OnlineHttp.SourceError) {
+                throw Invalid(e.description)
+            } catch (_: InterruptedIOException) {
+                throw Invalid("电视连接片源超时。请检查网络后重试，或用电脑选片投屏。")
             } catch (_: Exception) {
-                throw Invalid("暂时无法读取订阅")
+                throw Invalid("电视无法连接片源。请检查网络后重试，或用电脑选片投屏。")
             }
             remaining -= raw.length
             if (raw.length > MAX_DOCUMENT || remaining < 0) throw Invalid("订阅内容过大")
             val text = raw.trimStart { it.isWhitespace() || it == '\uFEFF' }
             if (!text.startsWith('{') && !text.startsWith('[')) {
                 playlist(text, base, group)
+                if (entries.isEmpty() && text.isNotBlank() && !text.startsWith("#EXTM3U", true)) {
+                    throw Invalid("订阅格式不正确")
+                }
                 return
             }
             val obj = try {
                 BoundedJson(text).read()
             } catch (_: Exception) {
+                throw Invalid("订阅格式不正确")
+            }
+            val siteKey = if (live) "lives" else "sites"
+            if (obj.isJsonObject && obj.asJsonObject["list"]?.isJsonArray != true &&
+                (!root || obj.asJsonObject[siteKey]?.isJsonArray != true)) {
                 throw Invalid("订阅格式不正确")
             }
             val rows = if (obj.isJsonArray) obj.asJsonArray else obj.array("list")
@@ -122,7 +139,7 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
             if (!root) return
             // Nested configurations, spider/jar/ext and parser directives are never followed.
             val ownList = base.api()
-            for (site in obj.array(if (live) "lives" else "sites")) {
+            for (site in obj.array(siteKey)) {
                 if (sites >= MAX_SITES || entries.size >= MAX_ENTRIES || remaining <= 0) return
                 if (!site.isJsonObject) continue
                 val type = site.field("type")
@@ -135,8 +152,9 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
                 if (target.media()) add(target, label, "")
                 else try {
                     document(target, live, label)
-                } catch (_: Invalid) {
-                    // A single offline or malformed source must not hide other usable sites.
+                } catch (e: Invalid) {
+                    // Report an offline site only if no other site supplies a usable result.
+                    if (siteFailure == null) siteFailure = e
                 }
             }
         }
@@ -290,7 +308,13 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
         }
 
         fun HttpUrl.api(id: String? = null): HttpUrl {
-            val builder = newBuilder().removeAllQueryParameters("ac").removeAllQueryParameters("ids")
+            val builder = newBuilder()
+            for (name in queryParameterNames) {
+                when (name.lowercase()) {
+                    "ac", "ids" -> builder.removeAllQueryParameters(name)
+                    "pg", "wd" -> if (id != null) builder.removeAllQueryParameters(name)
+                }
+            }
             builder.addQueryParameter("ac", if (id == null) "list" else "detail")
             if (id != null) builder.addQueryParameter("ids", id)
             return builder.build()

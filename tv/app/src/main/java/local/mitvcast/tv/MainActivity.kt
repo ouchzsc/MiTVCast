@@ -39,6 +39,7 @@ class MainActivity : Activity(), Player.Listener {
     private lateinit var subtitles: PlaybackSubtitles
     private lateinit var library: MediaLibraries
     private val onlineHttp = OnlineHttp()
+    private val vod = VodBridge()
     private lateinit var online: OnlineLibrary
     private enum class OnlineOrigin { TV, COMPUTER }
     private var onlineOrigin: OnlineOrigin? = null
@@ -135,7 +136,7 @@ class MainActivity : Activity(), Player.Listener {
         history = PlaybackHistory(prefs.getString("positions", null)) {
             prefs.edit().putString("positions", it).apply()
         }
-        online = OnlineLibrary(this, onlineHttp) { entry, channel ->
+        online = OnlineLibrary(this, onlineHttp, vod) { entry, channel ->
             playOnline(entry, channel, OnlineOrigin.TV)
         }
         library = MediaLibraries(this, { kind -> online.open(kind); showControls() }, { source, id, offset -> server?.browse(source, id, offset) },
@@ -191,7 +192,7 @@ class MainActivity : Activity(), Player.Listener {
             if (server === current) overlay.endpoint = it
         }, history::resumeSeconds, { peer, id ->
             server === current && state == "STOPPED" && library.acceptSelection(peer, id)
-        }, onlineHttp::validate) { source, message ->
+        }, onlineHttp::validate, vod) { source, message ->
             if (server === current) {
                 library.receive(source, message)
                 if (player == null && message.optString("op") != "backdrop") showControls()
@@ -538,7 +539,9 @@ class MainActivity : Activity(), Player.Listener {
         val report = JSONObject().put("op", "state")
         if (onlineOrigin != null) {
             if (onlineOrigin == OnlineOrigin.COMPUTER) {
-                server?.publishOnline(state, elapsed, duration, error)
+                // Older senders use a nonzero duration as permission to seek.
+                val seekDuration = if (!live && exo?.isCurrentMediaItemSeekable == true) duration else 0
+                server?.publishOnline(state, elapsed, seekDuration, error)
             }
             // Other sockets (including old clients) only ever see an idle receiver.
             if (state == "STOPPED") {

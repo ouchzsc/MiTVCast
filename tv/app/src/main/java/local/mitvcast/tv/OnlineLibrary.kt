@@ -16,6 +16,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONArray
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -24,6 +25,7 @@ import java.util.concurrent.Future
 internal class OnlineLibrary(
     private val activity: Activity,
     private val http: OnlineHttp,
+    private val vod: VodBridge,
     private val play: (OnlineEntry, Boolean) -> Unit
 ) {
     val view = OnlinePanel(activity).apply { visibility = View.GONE }
@@ -46,6 +48,9 @@ internal class OnlineLibrary(
     private var kind = OnlineKind.LIVE
     private val live get() = kind == OnlineKind.LIVE
     private var sources = mutableListOf<String>()
+    private var sourceKey: String? = null
+    private var reader = prefs.getString("vodReader", null)
+    private var readingFromMac = false
     private var rows = emptyList<OnlineEntry>()
     private var visible = emptyList<OnlineEntry>()
     private var parent: Page? = null
@@ -62,6 +67,21 @@ internal class OnlineLibrary(
     private data class PickerState(val page: Page, val parent: Page?, val action: Int)
     private var beforePicker: PickerState? = null
     private var importing = false
+
+    init {
+        vod.onOffer = { key ->
+            // A returning Mac may connect while a direct request is timing out.
+            if (opened && !importing && key == sourceKey && parent == null && rows.isEmpty()) {
+                if (trustedOffer(key) != null && (!readingFromMac || task == null)) read(null) else render()
+            }
+        }
+    }
+
+    private fun keyFor(address: String): String? =
+        if (!live && address.startsWith("https://")) address.encodeUtf8().sha256().hex() else null
+
+    private fun offer(key: String?) = key?.let { vod.offer(it, reader) }
+    private fun trustedOffer(key: String?) = offer(key)?.takeIf { it.deviceId == reader }
 
     private fun snapshot() = Page(rows, visible, selected, filter, hidden, onlyHidden, matches)
 
@@ -115,11 +135,14 @@ internal class OnlineLibrary(
 
     fun destroy() {
         reset()
-        workers.shutdownNow()
-        http.close()
+        vod.onOffer = null
+        // Closing pooled HTTPS sockets performs network I/O on some Android TVs.
+        workers.execute { http.close() }
+        workers.shutdown()
     }
 
     private fun label(address: String): String {
+        trustedOffer(keyFor(address))?.let { return it.name + " · Mac" }
         val host = address.toHttpUrlOrNull()?.host ?: local.label(address).substringBeforeLast('.')
         val index = sources.indexOf(address)
         return if (sources.size <= 1 || index < 0) host else "订阅 ${index + 1}  ·  $host"
@@ -132,6 +155,8 @@ internal class OnlineLibrary(
 
     private fun reload() {
         cancel()
+        sourceKey = sources.firstOrNull()?.let(::keyFor)
+        readingFromMac = false
         parent = null
         rows = emptyList()
         hidden = emptySet()
@@ -148,9 +173,14 @@ internal class OnlineLibrary(
         val stamp = revision
         val address = sources.first()
         val isLive = live
+        val key = sourceKey
+        val mac = trustedOffer(key)
+        // A Mac's opaque episode ID is never a URL and must not reach the public fetcher.
+        val useMac = if (entry == null) mac != null else entry.macId != null
+        readingFromMac = useMac
         val previous = if (refresh && rows.isNotEmpty()) snapshot() else null
-        val selectedUrl = if (refresh) visible.getOrNull(selected)?.url else null
-        status = if (entry == null) "正在读取订阅…" else "正在读取分集…"
+        val prior = if (refresh) visible.getOrNull(selected) else null
+        status = (if (useMac) "Mac " else "") + (if (entry == null) "正在读取订阅…" else "正在读取分集…")
         rows = emptyList()
         resetFilter()
         visible = emptyList()
@@ -159,19 +189,36 @@ internal class OnlineLibrary(
         task = workers.submit {
             val result = runCatching {
                 val list = when {
+                    useMac -> {
+                        if (mac == null || key == null) throw OnlineCatalog.Invalid("Mac 已断开，请返回目录后刷新。")
+                        vod.read(key, mac.deviceId, entry?.macId.orEmpty()).map { row ->
+                            if (entry == null) OnlineEntry(row.title, "", row.group, detail = true,
+                                macId = requireNotNull(row.id))
+                            else OnlineEntry(row.title, requireNotNull(row.url), row.group)
+                        }
+                    }
                     entry != null -> catalog.episodes(entry)
                     local.exists(address) -> local.load(address)
                     else -> catalog.load(address, isLive)
                 }
-                list.filter { runCatching { http.validate(it.url) }.isSuccess }
+                list.filter { it.macId != null || runCatching { http.validate(it.url) }.isSuccess }
             }
             main.post {
                 if (!opened || stamp != revision) return@post
                 task = null
                 val loaded = result.getOrNull().orEmpty()
+                val message = when (val error = result.exceptionOrNull()) {
+                    is OnlineCatalog.Invalid -> error.description
+                    null -> if (loaded.isEmpty()) "没有可播放的公网节目，请检查订阅。" else ""
+                    else -> when {
+                        !useMac -> "无法读取订阅，请检查地址或片单。"
+                        entry == null -> "Mac 未能读取目录，请检查电脑端的订阅和网络后重试。"
+                        else -> "Mac 未能读取分集，请返回目录刷新后重试。"
+                    }
+                }
                 if (loaded.isEmpty() && previous != null) {
                     restore(previous)
-                    notice("刷新失败，暂时显示上次的列表")
+                    notice("$message\n暂时显示上次的列表。")
                     return@post
                 }
                 rows = loaded
@@ -182,9 +229,10 @@ internal class OnlineLibrary(
                     matches = previous.matches
                     onlyHidden = previous.onlyHidden
                 }
-                status = if (rows.isNotEmpty()) "" else "没有可播放的公网节目，请检查订阅。"
+                status = message
                 val items = filtered()
-                show(items, items.indexOfFirst { it.url == selectedUrl }.takeIf { it >= 0 } ?: previous?.index ?: 0)
+                val index = items.indexOfFirst { it.url.isNotEmpty() && it.url == prior?.url }
+                show(items, index.takeIf { it >= 0 } ?: previous?.index ?: 0)
                 if (refresh && loaded.isNotEmpty()) checkLinks(stamp, address)
             }
         }
@@ -199,7 +247,7 @@ internal class OnlineLibrary(
             main.post {
                 if (!opened || revision != stamp || scan !== batch) return@post
                 if (update.finished) scan = null
-                val old = visible.getOrNull(selected)?.url
+                val old = visible.getOrNull(selected)
                 hidden = if (update.finished) update.unavailable else prior + update.unavailable
                 if (update.finished && parent == null) hiddenBySource[address] = hidden
                 if (onlyHidden && hidden.isEmpty()) resetFilter()
@@ -212,7 +260,7 @@ internal class OnlineLibrary(
                     else -> "已检测 $done 项"
                 }
                 visible = filtered()
-                selected = visible.indexOfFirst { it.url == old }.takeIf { it >= 0 }
+                selected = visible.indexOf(old).takeIf { it >= 0 }
                     ?: selected.coerceIn(0, maxOf(visible.lastIndex, 0))
                 render()
             }
@@ -235,14 +283,18 @@ internal class OnlineLibrary(
     }
 
     private fun render() {
+        val switch = if (!live && sources.size > 1 && parent == null) listOf("换源") else emptyList()
+        val canPair = offer(sourceKey)?.let { it.deviceId != reader } == true && parent == null
+        val pair = if (canPair) listOf("用 Mac 读取") else emptyList()
         toolbar = when {
-            task != null -> emptyList()
+            importing -> emptyList()
+            task != null -> pair + switch
             sources.isEmpty() -> listOf("添加订阅", "导入片单")
-            rows.isEmpty() -> listOf("重试", "订阅管理")
+            rows.isEmpty() -> pair + listOf("重试") + switch + "订阅管理"
             visible.isEmpty() && filter.isEmpty() && hidden.isNotEmpty() ->
                 listOf("查看隐藏", "刷新", "订阅管理")
             visible.isEmpty() -> listOf("显示全部", "刷新", "订阅管理")
-            else -> listOf("分组", "搜索", "刷新", "订阅管理")
+            else -> switch + listOf("分组", "搜索", "刷新", "订阅管理")
         }
         if (toolbar.isNotEmpty()) {
             if (visible.isEmpty()) action = maxOf(action, 0)
@@ -264,6 +316,12 @@ internal class OnlineLibrary(
     }
 
     private fun choose() {
+        when (toolbar.getOrNull(action)) {
+            "用 Mac 读取" -> return pairMac()
+            "换源" -> return menu("切换点播订阅", sources.map(::label)) { index ->
+                if (index != 0) { sources.add(0, sources.removeAt(index)); save() }
+            }
+        }
         if (task != null) return
         val entry = visible.getOrNull(selected)
         when (toolbar.getOrNull(action)) {
@@ -365,16 +423,45 @@ internal class OnlineLibrary(
         }.setNegativeButton("返回", null).create())
     }
 
+    private fun pairMac() {
+        val key = sourceKey ?: return
+        val mac = offer(key) ?: return notice("Mac 已断开")
+        present(AlertDialog.Builder(activity, R.style.ReceiverDialog)
+            .setTitle("用这台 Mac 读取目录？")
+            .setMessage("允许 ${mac.peer} 为两端地址相同的点播订阅读取影片和分集。电视直接播放视频。请只连接可信的电脑。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("使用 Mac") { _, _ ->
+                if (key != sourceKey || offer(key) != mac) {
+                    notice("电脑已变化，请重新选择")
+                } else {
+                    reader = mac.deviceId
+                    prefs.edit().putString("vodReader", reader).apply()
+                    reload()
+                }
+            }.create())
+    }
+
     private fun manage() {
         if (importing) return
-        val items = listOf("添加订阅", "导入片单") + sources.mapIndexed { i, value ->
+        val actions = mutableListOf("添加订阅", "导入片单")
+        if (!live) {
+            if (offer(sourceKey)?.let { it.deviceId != reader } == true) actions.add("用 Mac 读取")
+            if (reader != null) actions.add("停用 Mac，改为电视直连")
+        }
+        val items = actions + sources.mapIndexed { i, value ->
             (if (i == 0) "当前   " else "") + label(value)
         }
         menu(kind.title + " · 订阅管理", items) { i ->
-            when (i) {
-                0 -> edit()
-                1 -> pickFile()
-                else -> sourceMenu(sources[i - 2], i == 2)
+            when (actions.getOrNull(i)) {
+                "添加订阅" -> edit()
+                "导入片单" -> pickFile()
+                "用 Mac 读取" -> pairMac()
+                "停用 Mac，改为电视直连" -> {
+                    reader = null
+                    prefs.edit().remove("vodReader").apply()
+                    reload()
+                }
+                else -> sourceMenu(sources[i - actions.size], i == actions.size)
             }
         }
     }

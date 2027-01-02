@@ -7,6 +7,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.CancellationException
 
 class OnlineCatalogTest {
@@ -103,6 +104,31 @@ class OnlineCatalogTest {
         }.load(root, false)
         assertEquals(listOf("春天", "海岸 · 上集", "海岸 · 下集"), rows.map { it.title })
         assertEquals("https://cdn.example/a.mp4?signature=x\$y", rows.first().url)
+    }
+
+    @Test fun detailDropsListAndSearchParametersWhilePreservingOpaqueValues() {
+        val endpoint = "https://example.org/api?key=%2B%26&ac=list&pg=2&WD=film&pg=4&ids=old&sort=1"
+        val entry = OnlineCatalog { """{"list":[{"vod_name":"海岸","vod_id":17}]}""" }.load(endpoint, false).single()
+        assertEquals("https://example.org/api?key=%2B%26&sort=1&ac=detail&ids=17", entry.url)
+    }
+
+    @Test fun emptyMalformedAndOfflineCataloguesHaveDifferentSafeMessages() {
+        fun failure(fetch: (String) -> String): String {
+            val problem = assertThrows(OnlineCatalog.Invalid::class.java) { OnlineCatalog(fetch).load(root, false) }
+            assertEquals(null, problem.cause)
+            assertFalse(problem.description.contains("secret"))
+            return problem.description
+        }
+        assertEquals("没有可直接播放的内容", failure { """{"list":[]}""" })
+        assertEquals("订阅格式不正确", failure { "{secret" })
+        assertEquals("订阅格式不正确", failure { """{"list":"secret"}""" })
+        assertEquals("订阅格式不正确", failure { "<html>secret</html>" })
+        val offline = failure { throw IOException(it) }
+        assertTrue(offline.contains("无法连接") && offline.contains("电脑选片投屏"))
+        val timeout = failure {
+            if (it == root) """{"sites":[{"type":1,"api":"api"}]}""" else throw SocketTimeoutException(root)
+        }
+        assertTrue(timeout.contains("超时") && timeout.contains("电脑选片投屏"))
     }
 
     @Test fun liveConfigDoesNotVisitVodSitesOrTreatNestedConfigsAsRoots() {

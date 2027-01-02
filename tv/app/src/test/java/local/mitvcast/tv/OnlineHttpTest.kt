@@ -7,6 +7,7 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.SocketAddress
+import java.net.SocketTimeoutException
 import java.util.ArrayDeque
 import java.util.zip.GZIPOutputStream
 import javax.net.SocketFactory
@@ -156,6 +157,18 @@ class OnlineHttpTest {
         assertNull(error.cause)
     }
 
+    @Test fun catalogReceivesSanitizedStatusAndTimeoutThroughHttpClient() {
+        val catalog = OnlineCatalog(http::fetch)
+        sockets.reply("Content-Length: 0", status = "403 secret")
+        val denied = assertThrows(OnlineCatalog.Invalid::class.java) { catalog.load(address, false) }
+        assertEquals("在线源返回 HTTP 403", denied.description)
+        sockets.failure = SocketTimeoutException(address)
+        val timeout = assertThrows(OnlineCatalog.Invalid::class.java) { catalog.load(address, false) }
+        assertTrue(timeout.description.contains("超时"))
+        assertFalse(timeout.description.contains("secret"))
+        assertNull(timeout.cause)
+    }
+
     @Test fun stopsRedirectLoopsAndRefusesNewRequestsAfterClose() {
         repeat(10) { sockets.redirect("/loop") }
         assertThrows(IOException::class.java) { http.fetch(address) }
@@ -168,6 +181,7 @@ class OnlineHttpTest {
 
     /** Exercise OkHttp's real routing and response processing with no network or local server. */
     private class MemorySockets : SocketFactory() {
+        var failure: IOException? = null
         val routes = mutableListOf<InetAddress>()
         val requests = mutableListOf<ByteArrayOutputStream>()
         private val replies = ArrayDeque<ByteArray>()
@@ -181,6 +195,7 @@ class OnlineHttpTest {
         override fun createSocket() = object : Socket() {
             private val output = ByteArrayOutputStream()
             override fun connect(endpoint: SocketAddress, timeout: Int) {
+                failure?.let { throw it }
                 routes.add((endpoint as InetSocketAddress).address)
                 requests.add(output)
             }

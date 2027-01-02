@@ -13,6 +13,21 @@ import SystemConfiguration
         self.deviceName = deviceName
     }
 
+    private func channel(_ tv: Renderer) throws -> (URLSession, URLSessionWebSocketTask) {
+        try Task.checkCancellation()
+        guard tv.isReceiver, tv.controlURL.scheme == "ws", tv.controlURL.host == tv.ip,
+              tv.controlURL.path == "/player" else { throw Failure("请选择 MiTVCast TV 接收端。") }
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = ["HTTPEnable": false, "HTTPSEnable": false, "SOCKSEnable": false,
+                                            "ProxyAutoConfigEnable": false, "ProxyAutoDiscoveryEnable": false]
+        config.urlCredentialStorage = nil
+        config.httpShouldSetCookies = false
+        let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        let socket = session.webSocketTask(with: tv.controlURL)
+        socket.maximumMessageSize = Self.limit
+        return (session, socket)
+    }
+
     // Remains independent of the folder bookmark, TV address, and hardware.
     private var deviceID: String {
         let key = "MiTVCast.libraryDeviceID"
@@ -47,17 +62,7 @@ import SystemConfiguration
                     torrent: @escaping @MainActor (String) async throws -> Data = { _ in throw LibraryError.invalid },
                     thumbnail: @escaping @MainActor (String, LibraryThumbnailProfile) async -> Data?,
                     select: @escaping @MainActor (String, String?) async throws -> Void) async throws {
-        try Task.checkCancellation()
-        guard tv.isReceiver, tv.controlURL.scheme == "ws", tv.controlURL.host == tv.ip,
-              tv.controlURL.path == "/player" else { throw Failure("请选择 MiTVCast TV 接收端。") }
-        let config = URLSessionConfiguration.ephemeral
-        config.connectionProxyDictionary = ["HTTPEnable": false, "HTTPSEnable": false, "SOCKSEnable": false,
-                                            "ProxyAutoConfigEnable": false, "ProxyAutoDiscoveryEnable": false]
-        config.urlCredentialStorage = nil
-        config.httpShouldSetCookies = false
-        let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-        let socket = session.webSocketTask(with: tv.controlURL)
-        socket.maximumMessageSize = Self.limit
+        let (session, socket) = try channel(tv)
         defer {
             socket.cancel(with: .goingAway, reason: nil)
             session.invalidateAndCancel()
@@ -166,6 +171,52 @@ import SystemConfiguration
         }
     }
 
+    /// A VOD connection cannot be used to browse files or control playback.
+    public func runVod(tv: Renderer, sites: [VodSite], expectedID: String?,
+                       onConnected: @escaping @MainActor (String) throws -> Void,
+                       load: @escaping (URL, OnlineKind) async throws -> OnlinePage = OnlineRequest.load) async throws {
+        guard (1...64).contains(sites.count) else { throw OnlineError.sourceLimit }
+        let (session, socket) = try channel(tv)
+        defer {
+            socket.cancel(with: .goingAway, reason: nil)
+            session.invalidateAndCancel()
+        }
+        try await withTaskCancellationHandler {
+            let deadline = Self.timeout(socket)
+            defer { deadline.cancel() }
+            socket.resume()
+            let hello = try await receive(socket)
+            guard hello.op == "hello", hello.version == 1, hello.vodCatalog == 1,
+                  let id = hello.receiverID, Self.validID(id) else {
+                throw Failure("请将电视端 MiTVCast 更新到支持共享影视订阅的版本。")
+            }
+            if let expected = expectedID ?? tv.receiverID, expected.lowercased() != id.lowercased() {
+                throw Failure("电视的设备标识已变化，请重新选择共享电视。")
+            }
+            try Task.checkCancellation()
+            try onConnected(id)
+            for site in sites {
+                try Task.checkCancellation()
+                try await socket.send(encode(["op": "vodOffer", "deviceId": deviceID,
+                                              "source": site.source, "name": site.name]))
+            }
+            deadline.cancel()
+            let pinger = Self.keepAlive(socket)
+            defer { pinger.cancel() }
+            let catalog = VodCatalog(sites: sites, load: load)
+            while true {
+                let request = try await receive(socket)
+                guard request.op == "vodBrowse", let token = request.requestId, Self.validID(token),
+                      let source = request.source, let id = request.id else { throw OnlineError.unsupported }
+                let chunks = try await catalog.page(source: source, id: id, requestID: token)
+                for chunk in chunks {
+                    try Task.checkCancellation()
+                    try await socket.send(.string(String(decoding: chunk, as: UTF8.self)))
+                }
+            }
+        } onCancel: { socket.cancel() }
+    }
+
     private func announce(_ socket: URLSessionWebSocketTask, name: String,
                           onConnected: @MainActor (String) throws -> Void) async throws -> Request {
         let deadline = Self.timeout(socket)
@@ -266,8 +317,8 @@ import SystemConfiguration
 
     private struct Request: Decodable {
         let op: String
-        let version, library, libraries, torrent, thumbnail, episodes, backdrop: Int?
-        let receiverID, id, requestId: String?
+        let version, library, libraries, torrent, thumbnail, episodes, backdrop, vodCatalog: Int?
+        let receiverID, id, requestId, source: String?
         let offset: Int?
     }
 

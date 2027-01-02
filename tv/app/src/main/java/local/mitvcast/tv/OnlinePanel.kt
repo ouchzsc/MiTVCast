@@ -52,7 +52,7 @@ internal class OnlinePanel(context: Context) : View(context) {
         heading = label(title).ifBlank { if (live) "电视直播" else "在线影视" }
         sourceName = label(source)
         message = label(status)
-        actions = toolbar.take(4).map { label(it) }
+        actions = toolbar.take(5).map { label(it) }
         focusedAction = action.takeIf { it in actions.indices } ?: -1
         count = rows.size
         val index = selected.coerceIn(0, maxOf(0, count - 1))

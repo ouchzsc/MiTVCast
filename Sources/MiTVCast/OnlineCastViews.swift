@@ -3,6 +3,7 @@ import SwiftUI
 
 struct OnlineOutput {
     let cast: OnlineCasting
+    let share: VodShare
     let enabled: Bool
     let busy: Bool
     let targets: [OnlineTarget]
@@ -66,45 +67,72 @@ struct OnlineCastBar: View {
 
     var body: some View {
         if let playback = cast.pending ?? cast.active {
-            HStack(spacing: 14) {
-                Image(systemName: "airplayvideo").font(.system(size: 22)).foregroundStyle(Color.sea)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: playback.title).font(.system(size: 15, weight: .semibold))
-                    Text(verbatim: "\(playback.status) · \(playback.target.name)")
-                        .font(.caption).foregroundStyle(Color.soft)
-                }
-                .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 8)
-                if cast.pending != nil {
-                    Button("取消等待", action: cast.cancelPending)
-                } else {
-                    if playback.canSeek {
-                        HStack(spacing: 4) {
-                            Button { Task { await cast.control(.backward, id: playback.id) } } label: {
-                                InlineIcon(symbol: "gobackward.15", color: .white)
-                            }.help("后退 15 秒").accessibilityLabel("后退 15 秒")
-                            Text(CastController.clock(playback.elapsed)).font(.caption).monospacedDigit()
-                            Button { Task { await cast.control(.forward, id: playback.id) } } label: {
-                                InlineIcon(symbol: "goforward.15", color: .white)
-                            }.help("快进 15 秒").accessibilityLabel("快进 15 秒")
+            VStack(spacing: 6) {
+                HStack(spacing: 14) {
+                    Image(systemName: "airplayvideo").font(.system(size: 22)).foregroundStyle(Color.sea)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: playback.title).font(.system(size: 15, weight: .semibold))
+                        Text(verbatim: "\(playback.status) · \(playback.target.name)")
+                            .font(.caption).foregroundStyle(Color.soft)
+                    }
+                    .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    if cast.pending != nil {
+                        Button("取消等待", action: cast.cancelPending)
+                    } else {
+                        if playback.canToggle {
+                            let paused = playback.state == "PAUSED_PLAYBACK"
+                            Button { Task { await cast.control(.toggle, id: playback.id) } } label: {
+                                Label(paused ? "继续" : "暂停", systemImage: paused ? "play.fill" : "pause.fill")
+                            }.disabled(cast.sending)
                         }
-                        .buttonStyle(.plain).fixedSize().disabled(cast.sending)
-                    }
-                    if playback.canToggle {
-                        let paused = playback.state == "PAUSED_PLAYBACK"
-                        Button { Task { await cast.control(.toggle, id: playback.id) } } label: {
-                            Label(paused ? "继续" : "暂停", systemImage: paused ? "play.fill" : "pause.fill")
+                        Button { Task { await cast.control(.stop, id: playback.id) } } label: {
+                            Label("停止", systemImage: "stop.fill")
                         }.disabled(cast.sending)
+                        Button("断开控制", action: cast.disconnect).help("电视将继续播放")
                     }
-                    Button { Task { await cast.control(.stop, id: playback.id) } } label: {
-                        Label("停止", systemImage: "stop.fill")
-                    }.disabled(cast.sending)
-                    Button("断开控制", action: cast.disconnect).help("电视将继续播放")
+                }
+                .buttonStyle(KeyButton(compact: true))
+                if playback.hasTimeline {
+                    OnlineCastProgress(cast: cast, playback: playback)
+                        .id(playback.id).disabled(cast.sending || !playback.canSeek)
                 }
             }
-            .buttonStyle(KeyButton(compact: true))
-            .padding(.horizontal, 32).frame(height: 66)
+            .padding(.horizontal, 32).padding(.vertical, 12)
             .background(Color.card)
         }
+    }
+}
+
+private struct OnlineCastProgress: View {
+    let cast: OnlineCasting
+    let playback: OnlineCasting.Playback
+    @State private var preview: Double?
+
+    private var position: Double { min(preview ?? Double(playback.elapsed), Double(playback.duration)) }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button { Task { await cast.control(.backward, id: playback.id) } } label: {
+                InlineIcon(symbol: "gobackward.15", color: .white)
+            }.help("后退 15 秒").accessibilityLabel("后退 15 秒")
+            Text(CastController.clock(Int(position)))
+                .frame(minWidth: playback.duration >= 3600 ? 50 : 34, alignment: .trailing)
+            Slider(value: Binding(get: { position }, set: { preview = $0 }),
+                   in: 0...Double(playback.duration), step: 1) { editing in
+                guard !editing, let seconds = preview else { return }
+                preview = nil
+                Task { await cast.control(.seek(Int(seconds)), id: playback.id) }
+            }
+            .controlSize(.small).tint(Color.sea)
+            .accessibilityLabel("电视播放进度")
+            .accessibilityValue("\(CastController.clock(Int(position))) / \(CastController.clock(playback.duration))")
+            Text(CastController.clock(playback.duration))
+            Button { Task { await cast.control(.forward, id: playback.id) } } label: {
+                InlineIcon(symbol: "goforward.15", color: .white)
+            }.help("快进 15 秒").accessibilityLabel("快进 15 秒")
+        }
+        .buttonStyle(.plain).font(.caption).monospacedDigit().foregroundStyle(Color.soft)
+        .onChange(of: playback.canSeek) { if !playback.canSeek { preview = nil } }
     }
 }

@@ -106,12 +106,46 @@ import Testing
         #expect(cast.problem != nil && cast.pending == nil && cast.active?.target == tv)
         cast.start(next, to: tv, available: [tv])
         #expect(cast.pending?.title == next.title && cast.active?.title == choice.title)
+        await cast.control(.seek(41), id: id)
         try await wait { cast.pending == nil }
         #expect(cast.problem != nil && cast.active?.title == choice.title)
         #expect(failed.actions == [next.title, "disconnect"])
         await cast.control(.toggle, id: id)
         cast.disconnect()
         #expect(cast.active == nil && original.actions == [choice.title, "pause", "disconnect"])
+    }
+
+    @Test func absoluteSeekUsesCurrentSeekableSessionAndWaitsForReportedPosition() async throws {
+        let tv = target(), channel = FakeOnlineTransport()
+        channel.state = "PLAYING"
+        channel.duration = 0
+        let cast = OnlineCasting { _ in channel }
+        defer { cast.disconnect() }
+        cast.start(choice, to: tv, available: [tv])
+        try await wait { cast.active != nil }
+        let id = try #require(cast.active?.id)
+        #expect(cast.active?.hasTimeline == false)
+        await cast.control(.seek(23), id: id)
+        channel.duration = 120
+        channel.state = "TRANSITIONING"
+        try await wait { cast.active?.duration == 120 }
+        #expect(cast.active?.hasTimeline == true && cast.active?.canSeek == false)
+        await cast.control(.seek(23), id: id)
+        channel.state = "PAUSED_PLAYBACK"
+        try await wait { cast.active?.canSeek == true }
+        await cast.control(.seek(23), id: UUID())
+        #expect(channel.actions == [choice.title])
+        await cast.control(.seek(53), id: id)
+        #expect(cast.active?.elapsed == 0)
+        channel.elapsed = 53
+        channel.state = "PLAYING"
+        try await wait { cast.active?.elapsed == 53 }
+        await cast.control(.seek(-1), id: id)
+        await cast.control(.seek(120), id: id)
+        channel.duration = 700_000
+        try await wait { cast.active?.duration == 700_000 }
+        await cast.control(.seek(650_000), id: id)
+        #expect(channel.actions == [choice.title, "seek:53", "seek:0", "seek:119", "seek:604800"])
     }
 
     @Test func liveNeverOffersSeekingEvenWithADuration() async throws {
@@ -122,9 +156,10 @@ import Testing
         cast.start(OnlineSelection(item: episode, kind: .live, series: nil), to: tv, available: [tv])
         try await wait { cast.active != nil }
         let active = try #require(cast.active)
-        #expect(!active.canSeek)
+        #expect(!active.hasTimeline && !active.canSeek)
         await cast.control(.backward, id: active.id)
         await cast.control(.forward, id: active.id)
+        await cast.control(.seek(20), id: active.id)
         #expect(channel.actions == [episode.title])
     }
 
@@ -149,6 +184,8 @@ import Testing
 @MainActor private final class FakeOnlineTransport: OnlineTransport {
     var actions: [String] = []
     var state: String?
+    var elapsed = 0
+    var duration = 60
     var reject = false
     var onLoad: (() -> Void)?
 
@@ -160,7 +197,7 @@ import Testing
         if reject { throw OnlineError.network }
     }
 
-    func onlineSnapshot() throws -> ReceiverClient.OnlineSnapshot? { state.map { ($0, 0, 60) } }
+    func onlineSnapshot() throws -> ReceiverClient.OnlineSnapshot? { state.map { ($0, elapsed, duration) } }
     func play() async throws { actions.append("play") }
     func pause() async throws { actions.append("pause") }
     func seek(to seconds: Int) async throws { actions.append("seek:\(seconds)") }

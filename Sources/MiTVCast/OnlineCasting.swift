@@ -55,7 +55,8 @@ final class OnlineCasting {
         var elapsed = 0
         var duration = 0
         var canToggle: Bool { state == "PLAYING" || state == "PAUSED_PLAYBACK" }
-        var canSeek: Bool { canToggle && !live && duration > 0 }
+        var hasTimeline: Bool { !live && duration > 0 }
+        var canSeek: Bool { canToggle && hasTimeline }
         var status: String {
             switch state {
             case "PLAYING": return "正在播放"
@@ -125,12 +126,17 @@ final class OnlineCasting {
         }
     }
 
-    enum Action { case toggle, backward, forward, stop }
+    enum Action { case toggle, backward, forward, seek(Int), stop }
 
     func control(_ action: Action, id: UUID) async {
         guard let player, let active, active.id == id, pending == nil, !sending else { return }
         sending = true
         defer { if self.player === player { sending = false } }
+        func seek(to seconds: Int) async throws {
+            guard active.canSeek else { return }
+            // The TV accepts seek commands up to seven days.
+            try await player.seek(to: max(0, min(active.duration - 1, seconds, 604_800)))
+        }
         do {
             // The receiver heartbeat confirms control changes, not the send.
             switch action {
@@ -138,10 +144,9 @@ final class OnlineCasting {
             case .toggle:
                 if active.state == "PAUSED_PLAYBACK" { try await player.play() }
                 else if active.state == "PLAYING" { try await player.pause() }
-            case .backward, .forward:
-                guard active.canSeek else { return }
-                let seconds = active.elapsed + (action == .forward ? 15 : -15)
-                try await player.seek(to: max(0, min(active.duration - 1, seconds)))
+            case .backward: try await seek(to: active.elapsed - 15)
+            case .forward: try await seek(to: active.elapsed + 15)
+            case .seek(let seconds): try await seek(to: seconds)
             }
         } catch {
             finish(player, error: error)

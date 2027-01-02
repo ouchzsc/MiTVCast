@@ -1,12 +1,15 @@
 package local.mitvcast.tv
 
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.Proxy
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.TimeoutException
 import javax.net.SocketFactory
 import okhttp3.Dns
 import okhttp3.HttpUrl
@@ -35,6 +38,7 @@ internal class OnlineHttp(
                     lookup.get(5, SECONDS)
                 } catch (e: Exception) {
                     lookup.cancel(true)
+                    if (e is TimeoutException) throw SocketTimeoutException("在线地址解析超时")
                     if (e is InterruptedException) Thread.currentThread().interrupt()
                     throw UnknownHostException("无法解析在线地址")
                 }
@@ -51,6 +55,8 @@ internal class OnlineHttp(
         .addInterceptor { chain ->
             try {
                 follow(chain)
+            } catch (_: InterruptedIOException) {
+                throw SocketTimeoutException("连接在线资源超时")
             } catch (_: Exception) {
                 // Upstream transport errors may include signed URLs or subscription tokens.
                 throw IOException("无法连接在线资源，请检查地址或网络")
@@ -83,6 +89,8 @@ internal class OnlineHttp(
             }
         } catch (e: SourceError) {
             throw e
+        } catch (_: InterruptedIOException) {
+            throw SocketTimeoutException("读取在线源超时")
         } catch (_: Exception) {
             throw IOException("无法读取在线源，请检查地址或网络")
         }
@@ -116,7 +124,8 @@ internal class OnlineHttp(
         client.dispatcher.executorService.shutdown()
     }
 
-    private class SourceError(message: String) : IOException(message)
+    // Only locally generated descriptions may be shown, never a server's reason phrase or URL.
+    class SourceError(val description: String) : IOException(description)
 
     private companion object {
         const val MAX_REDIRECTS = 8
