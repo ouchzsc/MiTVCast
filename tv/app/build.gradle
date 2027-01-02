@@ -2,14 +2,28 @@ plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
 }
+// Opt in only on TVs with an outdated system browser. Ship one CPU architecture per APK.
+def tvGecko = providers.gradleProperty('tvGecko').orNull
+if (tvGecko != null && !(tvGecko in ['armeabi-v7a', 'arm64-v8a'])) {
+    throw new GradleException('tvGecko requires armeabi-v7a or arm64-v8a')
+}
+
 android {
     namespace 'local.mitvcast.tv'
-    compileSdk 36
+    if (tvGecko) {
+        compileSdk { version = release(37) { minorApiLevel = 2 } }
+        packaging.jniLibs.useLegacyPackaging = true
+        sourceSets.main.java.srcDir('src/gecko/java')
+        sourceSets.main.assets.srcDir('src/gecko/assets')
+    } else {
+        compileSdk 36
+        sourceSets.main.java.srcDir('src/webview/java')
+    }
     sourceSets.main.res.srcDir(layout.buildDirectory.dir('generated/deviceArt'))
     sourceSets.main.assets.srcDir(rootProject.file('../Resources/Live'))
     defaultConfig {
         applicationId 'local.mitvcast.tv'
-        minSdk 23
+        minSdk tvGecko ? 26 : 23
         targetSdk 35
         versionCode 28
         versionName '1.27'
@@ -35,7 +49,24 @@ def startup = tasks.register('startupSound', Sync) {
 android.sourceSets.main.res.srcDir(layout.buildDirectory.dir('generated/deviceArtAudio'))
 tasks.named('preBuild').configure { dependsOn deviceArt, startup }
 
+if (tvGecko) {
+    def player = tasks.register('livePlayerScript', Sync) {
+        from(rootProject.file('../Resources/Live/player.js'))
+        into(layout.buildDirectory.dir('generated/liveExtension/cctv'))
+    }
+    android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/liveExtension'))
+    tasks.named('preBuild').configure { dependsOn player }
+}
+
 dependencies {
+    if (tvGecko) {
+        // Keep the receiver's existing Media3 stack. The live view doesn't need Play Services.
+        implementation("org.mozilla.geckoview:geckoview-${tvGecko}:162.0.20261218144139") {
+            transitive = false
+        }
+        implementation 'androidx.lifecycle:lifecycle-process:2.8.7'
+        implementation 'org.yaml:snakeyaml:2.2'
+    }
     testImplementation 'junit:junit:4.13.2'
     implementation 'com.google.code.gson:gson:2.11.0'
     implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'

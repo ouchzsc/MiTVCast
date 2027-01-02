@@ -1,0 +1,11 @@
+{
+  "manifest_version": 2,
+  "name": "MiTVCast TV",
+  "version": "1.0",
+  "browser_specific_settings": {"gecko": {"id": "tv@mitvcast.local"}},
+  "content_scripts": [{
+    "matches": ["https://tv.cctv.com/live/*"],
+    "js": ["player.js"],
+    "run_at": "document_end"
+  }]
+}
