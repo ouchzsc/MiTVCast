@@ -18,6 +18,11 @@ internal class VodReaders(
 
     fun canSwitch(key: String) = preferred(key) != null || offers(key).isNotEmpty()
 
+    /** Snapshot on the main thread. Workers may use only authorized, matching, capable computers. */
+    fun cinema(keys: Collection<String>): Map<String, String> = keys.mapNotNull { key ->
+        trusted(key)?.takeIf { it.cinema }?.let { key to it.deviceId }
+    }.toMap()
+
     // Keep the choice tied to the actual announcement, never to a mutable list position.
     fun choices(key: String, fallback: String): List<Choice> {
         val online = offers(key).sortedWith(compareBy({ it.computer }, { it.peer }, { it.deviceId }))

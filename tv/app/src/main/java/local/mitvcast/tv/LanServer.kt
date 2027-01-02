@@ -293,7 +293,8 @@ internal class LanServer(
             conn.send(JSONObject().put("op", "hello").put("version", 1).put("name", NAME)
                 .put("receiverID", receiverID).put("library", 1).put("libraries", 1)
                 .put("episodes", 1).put("resume", 1).put("thumbnail", 1).put("backdrop", 1)
-                .put("subtitleMkv", 1).put("liveSeek", 1).put("onlineCast", 1).put("vodCatalog", 1).toString())
+                .put("subtitleMkv", 1).put("liveSeek", 1).put("onlineCast", 1).put("vodCatalog", 1)
+                .put("cinema", 1).toString())
             main.post { if (server === this && conn.isOpen) clients[conn] = Role.NEW }
         }
 
@@ -314,18 +315,25 @@ internal class LanServer(
             val catalog = catalogs[conn]
             if (role == null && source == null && catalog == null) return // Superseded or disconnected.
             val op = command.getString("op")
-            if (catalog != null && op != "vodOffer" && op != "vodPage") return reject(conn)
+            if (catalog != null && op != "vodOffer" && op != "vodPage" && op != "cinemaPage") return reject(conn)
             when (op) {
                 "vodOffer" -> {
                     if ((role != Role.NEW && catalog == null) || !conn.isOpen) return reject(conn)
                     clients.remove(conn)
                     val channel = catalogs.getOrPut(conn) {
-                        VodBridge.Channel { hash, requestId, id ->
-                            conn.send(JSONObject().put("op", "vodBrowse").put("source", hash)
-                                .put("requestId", requestId).put("id", id).toString())
+                        object : VodBridge.Channel {
+                            override fun browse(source: String, requestId: String, id: String) {
+                                conn.send(JSONObject().put("op", "vodBrowse").put("source", source)
+                                    .put("requestId", requestId).put("id", id).toString())
+                            }
+                            override fun cinema(source: String, requestId: String, query: String) {
+                                conn.send(JSONObject().put("op", "cinema").put("source", source)
+                                    .put("requestId", requestId).put("query", query).toString())
+                            }
                         }
                     }
-                    val offer = VodBridge.Offer(command.getString("deviceId"), command.getString("name"), peer)
+                    val offer = VodBridge.Offer(command.getString("deviceId"), command.getString("name"), peer,
+                        cinema = command.optInt("cinema") == 1)
                     val replaced = try {
                         vod.announce(channel, command.getString("source"), offer)
                     } catch (_: IllegalArgumentException) {
@@ -346,6 +354,12 @@ internal class LanServer(
                     }
                     if (!vod.page(catalog, command.getString("requestId"), command.getInt("offset"),
                             command.getInt("total"), rows, bytes)) return reject(conn)
+                }
+                "cinemaPage" -> {
+                    if (catalog == null || !vod.cinemaPage(catalog, command.getString("requestId"),
+                            command.getInt("offset"), command.getInt("total"), command.getString("data"))) {
+                        return reject(conn)
+                    }
                 }
                 "library" -> {
                     if (role == Role.PLAYER || role == Role.ONLINE || !conn.isOpen) return reject(conn)
@@ -495,7 +509,8 @@ internal class LanServer(
                 "title" -> fields.put(key, text(512, allowEmpty = true))
                 "group" -> fields.put(key, text(320, allowEmpty = true))
                 "name", "error" -> fields.put(key, text(512))
-                "thumbnail", "backdrop", "liveSeek" -> fields.put(key, number(1).toInt().also { require(it == 1) })
+                "thumbnail", "backdrop", "liveSeek", "cinema" ->
+                    fields.put(key, number(1).toInt().also { require(it == 1) })
                 "data" -> fields.put(key, text(32_768, allowEmpty = true))
                 "id" -> {
                     val id = text(36, allowEmpty = !item)
@@ -563,8 +578,10 @@ internal class LanServer(
             "play", "pause", "stop" -> command.requireFields("op")
             "seek" -> command.requireFields("op", "seconds")
             "resume" -> command.requireFields("op", "mediaId")
-            "vodOffer" -> command.requireFields("op", "deviceId", "source", "name")
+            "vodOffer" -> if (command.has("cinema")) command.requireFields("op", "deviceId", "source", "name", "cinema")
+                          else command.requireFields("op", "deviceId", "source", "name")
             "vodPage" -> command.requireFields("op", "requestId", "offset", "total", "rows")
+            "cinemaPage" -> command.requireFields("op", "requestId", "offset", "total", "data")
             "loadOnline" -> {
                 command.requireFields("op", "id", "url", "title", "live", "hls")
                 require(command.getString("id").isNotEmpty())

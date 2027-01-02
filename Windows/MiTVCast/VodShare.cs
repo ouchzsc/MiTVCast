@@ -25,6 +25,7 @@ internal sealed class VodShare : IDisposable
     private readonly Action refresh;
     private readonly OnlineSubscriptions subscriptions;
     private readonly Func<Uri, CancellationToken, Task<IReadOnlyList<OnlineEntry>>>? load;
+    private readonly Func<string, string, CancellationToken, Task<byte[]>>? relay;
     private CancellationTokenSource? session;
     private string? receiverID;
     private string address = "";
@@ -40,11 +41,13 @@ internal sealed class VodShare : IDisposable
     internal event Action? Changed;
 
     internal VodShare(string folder, Action refresh,
-        Func<Uri, CancellationToken, Task<IReadOnlyList<OnlineEntry>>>? load = null)
+        Func<Uri, CancellationToken, Task<IReadOnlyList<OnlineEntry>>>? load = null,
+        Func<string, string, CancellationToken, Task<byte[]>>? relay = null)
     {
         this.folder = folder;
         this.refresh = refresh;
         this.load = load;
+        this.relay = relay;
         settings = Path.Combine(folder, "vod-share.bin");
         subscriptions = new OnlineSubscriptions(folder, false);
         try { Restore(); }
@@ -154,8 +157,9 @@ internal sealed class VodShare : IDisposable
             {
                 var tv = Target();
                 using var socket = new ReceiverSocket(false, catalog: true);
+                using var connection = CancellationTokenSource.CreateLinkedTokenSource(token);
                 // ReceiverSocket checks the pinned ID before any offer is sent.
-                await socket.ConnectAsync(tv, token);
+                await socket.ConnectAsync(tv, connection.Token);
                 token.ThrowIfCancellationRequested();
                 if (!socket.SupportsVodCatalog || socket.ReceiverID == null)
                     throw new InvalidDataException();
@@ -174,11 +178,15 @@ internal sealed class VodShare : IDisposable
                 foreach (var site in sites)
                 {
                     token.ThrowIfCancellationRequested();
-                    await socket.SendAsync(new { op = "vodOffer", deviceId, source = site.Source, name = site.Name }, token);
+                    object offer = socket.SupportsCinema
+                        ? new { op = "vodOffer", deviceId, source = site.Source, name = site.Name, cinema = 1 }
+                        : new { op = "vodOffer", deviceId, source = site.Source, name = site.Name };
+                    await socket.SendAsync(offer, token);
                 }
                 token.ThrowIfCancellationRequested();
                 SetStatus($"已向 {tv.IP} 共享 {sites.Length} 个影视订阅", true);
-                await ServeAsync(socket, new VodCatalog(sites, load), token);
+                var read = socket.SupportsCinema ? relay ?? new CinemaRelayCatalog(sites).ReadAsync : null;
+                await CinemaRelay.ServeAsync(socket, new VodCatalog(sites, load), read, connection);
             }
             catch (Exception ex)
             {
@@ -188,24 +196,6 @@ internal sealed class VodShare : IDisposable
             }
             try { await Task.Delay(3000, token); }
             catch (OperationCanceledException) { return; }
-        }
-    }
-
-    private static async Task ServeAsync(ReceiverSocket socket, VodCatalog catalog, CancellationToken token)
-    {
-        while (!token.IsCancellationRequested)
-        {
-            var message = await socket.ReadAsync(token).ConfigureAwait(false);
-            if (message.Operation is "state" or "heartbeat") continue;
-            if (message.Operation != "vodBrowse" || message.Text("requestId") is not string request ||
-                !TVMessage.IsID(request) || message.Text("source") is not string source ||
-                message.Text("id") is not string id) throw new IOException();
-            var chunks = await catalog.PageAsync(source, id, request, token).ConfigureAwait(false);
-            foreach (var chunk in chunks)
-            {
-                token.ThrowIfCancellationRequested();
-                await socket.SendEncodedAsync(chunk, token).ConfigureAwait(false);
-            }
         }
     }
 

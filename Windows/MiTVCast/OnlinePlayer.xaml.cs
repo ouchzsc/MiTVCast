@@ -24,12 +24,15 @@ internal partial class OnlinePlayer : Window
     private int restoreVolume = 65;
     private bool updating, dragging, ended;
     private int duration, elapsed;
+    private readonly int initialPosition;
+    internal (int elapsed, int duration)? LastPosition { get; private set; }
     private WindowState savedState;
 
-    internal OnlinePlayer(Uri url, string title, bool live)
+    internal OnlinePlayer(Uri url, string title, bool live, int resume = 0)
     {
         source = url;
         this.live = live;
+        initialPosition = live ? 0 : Math.Max(0, resume);
         InitializeComponent();
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
@@ -64,7 +67,7 @@ internal partial class OnlinePlayer : Window
     private void Open(object sender, RoutedEventArgs e)
     {
         Loaded -= Open;
-        Start();
+        Start(initialPosition);
     }
 
     private void Start(int offset = 0)
@@ -84,7 +87,7 @@ internal partial class OnlinePlayer : Window
                 Failed("此版本只能直接播放 MP4。播放直播流需要包含 FFmpeg 的完整版。");
                 return;
             }
-            Direct();
+            Direct(offset);
             return;
         }
         _ = StreamAsync(offset);
@@ -124,6 +127,7 @@ internal partial class OnlinePlayer : Window
     {
         if (live) { Failed("直播已中断，可以重试连接。"); return; }
         if (EndedEarly(elapsed, duration)) { Failed(); return; }
+        if (duration > 0) LastPosition = (duration, duration);
         Stop();
         ended = true;
         Status.Text = "播放结束";
@@ -132,7 +136,7 @@ internal partial class OnlinePlayer : Window
     }
 
     // Bundles without FFmpeg can still play system-supported MP4 URLs.
-    private void Direct()
+    private void Direct(int offset)
     {
         try
         {
@@ -147,6 +151,12 @@ internal partial class OnlinePlayer : Window
             {
                 if (native != element) return;
                 if (!element.HasVideo) { Failed(); return; }
+                if (offset > 0 && element.NaturalDuration.HasTimeSpan &&
+                    offset < element.NaturalDuration.TimeSpan.TotalSeconds)
+                {
+                    try { element.Position = TimeSpan.FromSeconds(offset); }
+                    catch (Exception) { Failed(); return; }
+                }
                 Ready();
             };
             element.MediaFailed += (_, _) => { if (native == element) Failed(); };
@@ -305,6 +315,9 @@ internal partial class OnlinePlayer : Window
     {
         duration = Math.Max(0, length);
         elapsed = Math.Max(0, position);
+        // Opening, seeking or a network error must not overwrite a known position.
+        if (!live && Play.IsEnabled && duration > 0 && elapsed > 0)
+            LastPosition = (elapsed, duration);
         if (dragging) return;
         updating = true;
         Length.Text = duration > 0 ? Clock(duration) : "";

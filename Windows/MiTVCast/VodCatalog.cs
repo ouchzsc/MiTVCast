@@ -45,7 +45,7 @@ internal sealed class VodCatalog
             uri.AbsolutePath.EndsWith(path + "/", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool SafeAddress(Uri uri)
+    internal static bool SafeAddress(Uri uri)
     {
         if (!uri.IsAbsoluteUri || uri.Scheme != "https" || OnlineFeed.ValidUrl(uri.OriginalString) == null ||
             OnlineFeed.LocalHost(uri) || !OnlineCast.DirectAddress(uri) || uri.Host.EndsWith(".", StringComparison.Ordinal))

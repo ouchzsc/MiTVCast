@@ -55,6 +55,9 @@ final class OnlineLibraryModel {
 
     func open() {
         if selected == nil, let first = sources.first { select(first) }
+        else if selected != nil, !loading, failure == nil, screen.page.items.isEmpty, screen.page.sites.isEmpty {
+            loadCurrent()
+        }
     }
 
     func save(id: UUID? = nil, name: String, address: String) throws {

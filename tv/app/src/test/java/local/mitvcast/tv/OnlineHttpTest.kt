@@ -96,6 +96,38 @@ class OnlineHttpTest {
         assertEquals(3, resolutions.size)
     }
 
+    @Test fun teredoCompanionIsNeverUsedAndOnlyDirectHttpsCatalogueCanPinThePublicV4() {
+        val teredo = InetAddress.getByName("2001::1234")
+        val site = "https://source.example/api.php/provide/vod/?ac=detail&pg=1"
+        resolve = { listOf(teredo, publicIp) }
+        assertThrows(IOException::class.java) { http.fetch(site) }
+        assertThrows(IOException::class.java) { http.poster(site) }
+        for (bad in listOf(site.replace("https:", "http:"), site.replace("example/", "example:8443/"),
+            site.replace("vod/", "vod/other"), site.replace("detail", "other"), "$site&AC=list")) {
+            assertThrows(IOException::class.java) { http.fetchCatalog(bad) }
+        }
+        for (answers in listOf(listOf(teredo), listOf(teredo, localIp, publicIp),
+            listOf(teredo, InetAddress.getByName("2606:4700::1111")))) {
+            resolve = { answers }
+            assertThrows(IOException::class.java) { http.fetchCatalog(site) }
+        }
+        assertTrue(sockets.routes.isEmpty())
+        resolve = { listOf(teredo, publicIp) }
+        // Stop at connect: this checks the actual socket address without opening a TLS session.
+        sockets.failure = IOException()
+        assertThrows(IOException::class.java) { http.fetchCatalog(site) }
+        assertEquals(listOf(publicIp), sockets.attempts)
+    }
+
+    @Test fun posterUsesTheSameRedirectAndDecompressedByteLimits() {
+        sockets.redirect("http://10.0.0.1/unsafe.jpg")
+        assertThrows(IOException::class.java) { http.poster(address) }
+        sockets.reply("Content-Length: 2097153")
+        assertThrows(IOException::class.java) { http.poster(address) }
+        sockets.ok(byteArrayOf(1, 2, 3))
+        assertTrue(byteArrayOf(1, 2, 3).contentEquals(http.poster(address)))
+    }
+
     @Test fun blocksRedirectsToPrivateLiteralsNamesCredentialsAndOtherSchemes() {
         resolve = { if (it == "other.example.com") listOf(localIp) else listOf(publicIp) }
         for (url in listOf(
@@ -183,6 +215,7 @@ class OnlineHttpTest {
     private class MemorySockets : SocketFactory() {
         var failure: IOException? = null
         val routes = mutableListOf<InetAddress>()
+        val attempts = mutableListOf<InetAddress>()
         val requests = mutableListOf<ByteArrayOutputStream>()
         private val replies = ArrayDeque<ByteArray>()
 
@@ -195,8 +228,9 @@ class OnlineHttpTest {
         override fun createSocket() = object : Socket() {
             private val output = ByteArrayOutputStream()
             override fun connect(endpoint: SocketAddress, timeout: Int) {
+                attempts.add((endpoint as InetSocketAddress).address)
                 failure?.let { throw it }
-                routes.add((endpoint as InetSocketAddress).address)
+                routes.add(endpoint.address)
                 requests.add(output)
             }
             override fun getInputStream() = replies.removeFirst().inputStream()

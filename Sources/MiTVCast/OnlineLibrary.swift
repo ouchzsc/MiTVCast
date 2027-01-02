@@ -10,7 +10,13 @@ struct OnlineLibrary: View {
 
     var body: some View {
         ZStack {
-            if let model { OnlineLibraryPage(model: model, output: output, back: back) } else { ProgressView() }
+            if let model {
+                if kind == .vod, model.sources.contains(where: VodShare.eligible) {
+                    VodCinema(model: model, output: output, back: back)
+                } else {
+                    OnlineLibraryPage(model: model, output: output, back: back)
+                }
+            } else { ProgressView() }
         }
         .onAppear {
             if model == nil { model = OnlineLibraryModel(kind: kind) }

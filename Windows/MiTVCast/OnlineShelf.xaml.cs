@@ -31,7 +31,36 @@ public partial class OnlineShelf : UserControl
     private int currentPage;
     public bool IsLive => live;
 
-    public OnlineShelf() => InitializeComponent();
+    public OnlineShelf()
+    {
+        InitializeComponent();
+        Cinema.Return += () => home?.Invoke();
+        Cinema.Manage += () =>
+        {
+            Cinema.Close();
+            SourceBrowser.Visibility = Visibility.Visible;
+            Bind(0);
+        };
+        Cinema.Share += () => OpenShare(Cinema, new RoutedEventArgs());
+        Cinema.Cast += item => CastRequested?.Invoke(item, false);
+    }
+
+    private bool HasCinema => !live && sources.Any(VodShare.Eligible);
+
+    private void ShowCinema()
+    {
+        history.Clear();
+        CancelRequest();
+        page = site = null;
+        updating = true;
+        Sources.ItemsSource = Groups.ItemsSource = Entries.ItemsSource = null;
+        updating = false;
+        items = Array.Empty<OnlineEntry>();
+        SourceBrowser.Visibility = Editor.Visibility = Visibility.Collapsed;
+        PageContent.IsEnabled = true;
+        Cinema.Open(folder, sources.Where(VodShare.Eligible).ToArray());
+        UpdateShare();
+    }
 
     internal void Configure(string directory, Action returnHome)
     {
@@ -61,11 +90,14 @@ public partial class OnlineShelf : UserControl
             return;
         }
         EmptyTools.Visibility = Visibility.Visible;
-        Bind(0);
+        if (HasCinema) ShowCinema();
+        else Bind(0);
     }
 
     internal void Leave()
     {
+        Cinema.Close();
+        SourceBrowser.Visibility = Visibility.Visible;
         CancelRequest();
         history.Clear();
         storage = null;
@@ -111,7 +143,7 @@ public partial class OnlineShelf : UserControl
 
     private void SetBackLabel()
     {
-        var label = history.Count == 0 ? "返回选择设备" : "上一级";
+        var label = history.Count != 0 ? "上一级" : HasCinema ? "返回影视首页" : "返回选择设备";
         AutomationProperties.SetName(ReturnButton, label);
         ReturnButton.ToolTip = label + "  Esc";
     }
@@ -398,8 +430,8 @@ public partial class OnlineShelf : UserControl
         if (sender is Button { DataContext: OnlineEntry entry }) RequestCast(entry);
     }
 
-    internal bool CanCast(OnlineEntry entry) => IsVisible && page != null && pending == null &&
-        !entry.IsFolder && !entry.IsSite && Entries.Items.Contains(entry);
+    internal bool CanCast(OnlineEntry entry) => IsVisible && !entry.IsFolder && !entry.IsSite &&
+        (Cinema.IsVisible ? Cinema.CanCast(entry) : page != null && pending == null && Entries.Items.Contains(entry));
 
     private void RequestCast(OnlineEntry entry)
     {
@@ -453,9 +485,15 @@ public partial class OnlineShelf : UserControl
     {
         if (ManageMenu.IsOpen) { ManageMenu.IsOpen = false; Manage.Focus(); return; }
         if (Groups.IsDropDownOpen) { Groups.IsDropDownOpen = false; return; }
-        if (SharePanel.IsVisible) { CloseShare(); ShareButton.Focus(); return; }
+        if (SharePanel.IsVisible) { CloseShare(); (Cinema.IsVisible ? Cinema.ShareButton : ShareButton).Focus(); return; }
         if (Editor.IsVisible) { Display(); (sources.Count > 0 ? Manage : Start).Focus(); return; }
-        if (history.Count == 0) { home?.Invoke(); return; }
+        if (Cinema.IsVisible) { Cinema.Back(); return; }
+        if (history.Count == 0)
+        {
+            if (HasCinema) ShowCinema();
+            else home?.Invoke();
+            return;
+        }
         var last = history.Pop();
         site = last.site;
         Load(last.link, last.name, last.filter, last.group, last.index);
@@ -464,6 +502,7 @@ public partial class OnlineShelf : UserControl
     private void ReloadClick(object sender, RoutedEventArgs e) => Refresh();
     internal void Refresh()
     {
+        if (PageContent.IsEnabled && Cinema.IsVisible) { Cinema.Refresh(); return; }
         if (!PageContent.IsEnabled || pending != null) return;
         if (page != null) Load(page, Title.Text, Search.Text, ActiveGroup ?? retryGroup, Entries.SelectedIndex, checkLinks: true);
         else Open(live);
@@ -618,8 +657,13 @@ public partial class OnlineShelf : UserControl
             Error.Text = ex is InvalidDataException ? ex.Message : "无法保存订阅，请检查本机文件权限。";
             return;
         }
+        bool hadCinema = HasCinema;
         sources = list;
+        // Forget removed sources even when the last compatible subscription
+        // was deleted and the cinema home will no longer be opened.
+        if (hadCinema) _ = new CinemaCollection(folder, sources.Where(VodShare.Eligible));
         if (!live) Share?.ReloadSources();
-        Bind(index);
+        if (!hadCinema && HasCinema) ShowCinema();
+        else Bind(index);
     }
 }

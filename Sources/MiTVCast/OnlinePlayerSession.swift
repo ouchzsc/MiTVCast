@@ -29,6 +29,15 @@ final class OnlinePlayerSession {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var lastProgress = ContinuousClock.now
     @ObservationIgnored private var live = false
+    @ObservationIgnored private var progress: ((Double, Double) -> Void)?
+    @ObservationIgnored private(set) var retrySeconds = 0.0
+
+    // AVPlayer can briefly report zero or the requested (not yet decoded)
+    // time during a seek. Neither is a reliable resume position.
+    private enum Position {
+        case resume(Double), seeking(UUID), confirmed, interrupted
+    }
+    @ObservationIgnored private var position: Position = .confirmed
 
     init(makeRelay: @escaping Factory = { try OnlineRelay($0) }) {
         self.makeRelay = makeRelay
@@ -43,9 +52,17 @@ final class OnlinePlayerSession {
         return true
     }
 
-    func start(url: URL, live: Bool) {
+    func start(url: URL, live: Bool, startSeconds: Double = 0,
+               progress: ((Double, Double) -> Void)? = nil) {
         stop()
         self.live = live
+        if !live {
+            self.progress = progress
+            if startSeconds.isFinite, startSeconds > 0 {
+                retrySeconds = startSeconds
+                position = .resume(startSeconds)
+            }
+        }
         loading = true
         paused = false
         lastProgress = .now
@@ -100,9 +117,13 @@ final class OnlinePlayerSession {
                 Task { @MainActor in
                     guard let self, let item, self.player.currentItem === item else { return }
                     if name == AVPlayerItem.didPlayToEndTimeNotification && !self.live {
+                        let complete = self.progress
                         self.shutdown()
                         self.finished = true
-                        if self.duration > 0 { self.elapsed = self.duration }
+                        if self.duration > 0 {
+                            self.elapsed = self.duration
+                            complete?(self.duration, self.duration)
+                        }
                     } else {
                         self.fail()
                     }
@@ -111,6 +132,7 @@ final class OnlinePlayerSession {
             observers.append(token)
         }
         player.replaceCurrentItem(with: item)
+        if case .resume = position { return }
         if !paused { player.play() }
     }
 
@@ -119,12 +141,25 @@ final class OnlinePlayerSession {
         if let item = player.currentItem, item.status == .readyToPlay {
             let length = item.duration.seconds
             if !live, length.isFinite, length > 0, length <= Double(Int32.max) { duration = length }
-            let time = item.currentTime().seconds
-            if time.isFinite, time >= 0, time != elapsed {
-                elapsed = time
-                lastProgress = .now
+            if case let .resume(start) = position {
+                if duration > 0 {
+                    if start < duration - 0.15 { seek(start) }
+                    else { position = .confirmed }
+                }
+                // Some playlists only publish a duration after playback begins.
+                if !paused, player.timeControlStatus == .paused { player.play() }
             }
-            loading = !paused && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            if case .seeking = position {
+                loading = !paused
+            } else {
+                let time = item.currentTime().seconds
+                if time.isFinite, time >= 0, time != elapsed {
+                    elapsed = time
+                    lastProgress = .now
+                }
+                checkpoint(at: time)
+                loading = !paused && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            }
         }
         // A paused stream may legitimately make no progress. Opening and
         // buffering, including a stalled relay, must always be recoverable.
@@ -136,6 +171,7 @@ final class OnlinePlayerSession {
         paused.toggle()
         if paused {
             player.pause()
+            checkpoint(force: true)
         } else {
             lastProgress = .now
             if player.currentItem != nil { player.play() }
@@ -147,15 +183,36 @@ final class OnlinePlayerSession {
         let target = max(0, min(seconds, duration - 0.15))
         elapsed = target
         lastProgress = .now
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        let token = UUID()
+        position = .seeking(token)
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor in
+                guard let self, case .seeking(token) = self.position else { return }
+                self.position = finished ? .confirmed : .interrupted
+            }
+        }
+    }
+
+    private func checkpoint(at time: Double? = nil, force: Bool = false) {
+        guard let progress, case .confirmed = position, duration > 0,
+              let item = player.currentItem, item.status == .readyToPlay else { return }
+        let current = time ?? item.currentTime().seconds
+        guard current.isFinite, current > 0, current < duration, current != retrySeconds,
+              force || abs(current - retrySeconds) >= 5 else { return }
+        retrySeconds = current
+        progress(current, duration)
     }
 
     private func fail() {
+        checkpoint(force: true)
         shutdown()
         failure = live ? "直播连接中断，请检查网络或稍后重试。" : "无法播放这部视频，请检查网络或更换片源。"
     }
 
     private func shutdown() {
+        position = .confirmed
+        progress = nil
         opening?.cancel()
         opening = nil
         clock?.cancel()
@@ -172,7 +229,9 @@ final class OnlinePlayerSession {
     }
 
     func stop() {
+        checkpoint(force: true)
         shutdown()
+        retrySeconds = 0
         failure = nil
         finished = false
         elapsed = 0

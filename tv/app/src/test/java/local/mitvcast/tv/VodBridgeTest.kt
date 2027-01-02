@@ -25,6 +25,9 @@ class VodBridgeTest {
         override fun browse(source: String, requestId: String, id: String) {
             sent.add(Browse(source, requestId, id))
         }
+        override fun cinema(source: String, requestId: String, query: String) {
+            sent.add(Browse(source, requestId, query))
+        }
         fun next() = requireNotNull(sent.poll(2, SECONDS))
         fun idle() = sent.isEmpty()
     }
@@ -37,6 +40,54 @@ class VodBridgeTest {
 
     private fun read(id: String = "") =
         workers.submit<List<VodBridge.Row>> { bridge.read(source, mac.deviceId, id) }
+
+    private fun cinema() = workers.submit<ByteArray> { bridge.cinema(source, mac.deviceId, "{}") }
+
+    @Test fun cinemaNegotiatesCapabilitiesAndInterleavesIndependentTransfers() {
+        val offered = mutableListOf<String>()
+        bridge.onOffer = { offered.add(it) }
+        bridge.announce(socket, source, mac)
+        failed(cinema())
+        bridge.announce(socket, source, mac.copy(cinema = true))
+        assertEquals(listOf(source, source), offered)
+        assertThrows(IOException::class.java) { bridge.cinema(second, mac.deviceId, "{}") }
+        assertThrows(IOException::class.java) { bridge.cinema(source, mac.deviceId, "影".repeat(700)) }
+        val a = cinema()
+        val first = socket.next()
+        val b = cinema()
+        val second = socket.next()
+        assertNotEquals(first.requestId, second.requestId)
+        assertTrue(bridge.cinemaPage(Socket(), first.requestId, 0, 4, "YmFk"))
+        assertTrue(bridge.cinemaPage(socket, first.requestId.uppercase(), 0, 8, "YWJj"))
+        assertTrue(bridge.cinemaPage(socket, second.requestId, 0, 4, "YQ=="))
+        assertFalse(a.isDone)
+        assertArrayEquals("a".toByteArray(), b.get(2, SECONDS))
+        assertTrue(bridge.cinemaPage(socket, first.requestId, 4, 8, "ZA=="))
+        assertArrayEquals("abcd".toByteArray(), a.get(2, SECONDS))
+        assertTrue(bridge.cinemaPage(socket, first.requestId, 4, 8, "ZA=="))
+    }
+
+    @Test fun cinemaBoundsBytesOffsetsAndActiveTransfersAndCancelsOnDetach() {
+        bridge.announce(socket, source, mac.copy(cinema = true))
+        for ((offset, total, data) in listOf(
+            Triple(1, 4, "abc"), Triple(0, 4, ""), Triple(0, 2_796_208, "a"),
+            Triple(0, 65_536, "a".repeat(32_769)), Triple(0, 4, "a".repeat(8))
+        )) {
+            val request = cinema()
+            assertFalse(bridge.cinemaPage(socket, socket.next().requestId, offset, total, data))
+            failed(request)
+        }
+        for (data in listOf("", "!!!!", "YQ =")) {
+            val request = cinema()
+            assertTrue(bridge.cinemaPage(socket, socket.next().requestId, 0, data.length, data))
+            failed(request)
+        }
+        val pending = List(7) { cinema().also { socket.next() } }
+        failed(cinema())
+        assertTrue(socket.idle())
+        bridge.detach(socket)
+        pending.forEach(::failed)
+    }
 
     private fun failed(future: Future<*>) {
         val error = assertThrows(ExecutionException::class.java) { future.get(2, SECONDS) }.cause

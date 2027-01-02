@@ -27,6 +27,7 @@ internal class PlaybackHistory(snapshot: String?, private val persist: (String) 
     }
 
     fun position(key: String) = marks[key] ?: 0L
+    fun forget(key: String) = save(key, 0)
 
     fun resumeSeconds(mediaId: String): Int =
         (position(fileKey(mediaId)) / 1000).takeIf { it in 0..604800 }?.toInt() ?: 0

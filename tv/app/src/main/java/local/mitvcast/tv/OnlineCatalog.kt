@@ -14,6 +14,15 @@ import java.io.InterruptedIOException
 import java.io.StringReader
 import java.util.concurrent.CancellationException
 
+private val controls = Regex("""[\p{Cc}\p{Cf}]""")
+private val addressInLabel = Regex("""(?i)://|//|www\.|[a-z0-9.-]+\.[a-z]{2,}[/#?]|[?&][\w.-]+=""")
+
+/** Never copy signed URLs into the canvas, accessibility tree or saved labels. */
+internal fun onlineLabel(value: String, limit: Int = 180): String {
+    val text = value.take(limit).replace(controls, " ").trim()
+    return if (addressInLabel.containsMatchIn(text)) "" else text
+}
+
 internal data class OnlineEntry(
     val title: String,
     val url: String,
@@ -39,6 +48,22 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
         val url = resolve(null, entry.url) ?: throw Invalid("播放地址无效")
         return listOf(entry.copy(url = url.toString()))
     }
+
+    /** Rich MacCMS pages use the same document limits as the original list reader. */
+    fun vodObject(url: HttpUrl): JsonObject {
+        require(url.toString().length <= MAX_URL)
+        val raw = fetch(url.toString())
+        require(raw.length <= MAX_DOCUMENT)
+        return BoundedJson(raw.trimStart { it.isWhitespace() || it == '\uFEFF' }).read().asJsonObject
+    }
+
+    fun poster(base: HttpUrl, raw: String): String? {
+        val address = resolve(base, raw)?.takeUnless { it.media() }?.toString() ?: return null
+        return OnlineHttp.publicUrl(address)?.toString()
+    }
+
+    fun vodEpisodes(url: HttpUrl, row: JsonObject): List<OnlineEntry> =
+        Request().selected(url, row).filter { OnlineHttp.publicUrl(it.url) != null }
 
     class Invalid(val description: String) : IllegalArgumentException(description)
 
@@ -159,15 +184,23 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
             }
         }
 
+        fun selected(url: HttpUrl, row: JsonObject): List<OnlineEntry> {
+            val from = row.field("vod_play_from")
+            val line = onlineLabel(from.substringBefore("$$$"), 100).ifEmpty { "线路 1" }
+            val title = onlineLabel(row.field("vod_name")).ifEmpty { "正片" }
+            links(url, title, line, row.field("vod_play_url"), from, detail = true)
+            return entries.values.toList()
+        }
+
         private fun links(
             base: HttpUrl, name: String, category: String, play: String, from: String, detail: Boolean
         ) {
             val sources = from.take(2048).splitToSequence("$$$").take(16).toList()
             val multiple = "$$$" in play
             for ((i, line) in play.splitToSequence("$$$").take(16).withIndex()) {
-                val group = if (multiple) display(sources.getOrNull(i).orEmpty()).ifEmpty { "线路 ${i + 1}" } else category
+                val group = if (multiple) onlineLabel(sources.getOrNull(i).orEmpty(), 100).ifEmpty { "线路 ${i + 1}" } else category
                 val serial = '#' in line
-                for (part in line.splitToSequence('#').take(MAX_ENTRIES * 2)) {
+                for ((number, part) in line.splitToSequence('#').take(MAX_ENTRIES * 2).withIndex()) {
                     if (entries.size >= MAX_ENTRIES) return
                     if (part.length > MAX_URL + 160) continue
                     val value = part.trim()
@@ -175,8 +208,9 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
                         !value.substring(0, it).contains("://") && '?' !in value.substring(0, it) } ?: -1
                     val url = resolve(base, value.substring(split + 1)) ?: continue
                     if (!url.media()) continue
-                    val label = if (split > 0) display(value.substring(0, split)) else ""
+                    val label = if (split > 0) onlineLabel(value.substring(0, split), 100) else ""
                     val title = when {
+                        label.isEmpty() && detail && serial -> "第 ${number + 1} 集"
                         label.isEmpty() -> name
                         detail || name.isEmpty() -> label
                         serial -> "$name · $label"
@@ -291,9 +325,8 @@ internal class OnlineCatalog(private val fetch: (String) -> String) {
         val authority = Regex("""^https?://[^/?#@]+(?:[/?#]|$)""", RegexOption.IGNORE_CASE)
         val blocked = setOf("js", "mjs", "jar", "class", "apk", "dex", "so", "py", "html", "htm")
         val attribute = Regex("""(?i)(?:^|\s)(group-title|tvg-name)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
-        val unsafeText = Regex("[\\p{Cc}\\p{Cf}]")
 
-        fun display(text: String) = text.take(100).replace(unsafeText, " ").trim()
+        fun display(text: String) = text.take(100).replace(controls, " ").trim()
         fun HttpUrl.media() = pathSegments.last().substringAfterLast('.', "").lowercase() in media
 
         fun resolve(base: HttpUrl?, input: String): HttpUrl? {

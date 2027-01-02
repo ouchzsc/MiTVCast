@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
-    <Version>1.9.20</Version>
+    <Version>1.9.21</Version>
     <ApplicationIcon>MiTVCast.ico</ApplicationIcon>
     <Description>MiTVCast 局域网视频投屏</Description>
   </PropertyGroup>

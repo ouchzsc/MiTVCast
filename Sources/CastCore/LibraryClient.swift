@@ -197,17 +197,37 @@ import SystemConfiguration
             try onConnected(id)
             for site in sites {
                 try Task.checkCancellation()
-                try await socket.send(encode(["op": "vodOffer", "deviceId": deviceID,
-                                              "source": site.source, "name": site.name]))
+                var offer: [String: Any] = ["op": "vodOffer", "deviceId": deviceID,
+                                            "source": site.source, "name": site.name]
+                if hello.cinema == 1 { offer["cinema"] = 1 }
+                try await socket.send(encode(offer))
             }
             deadline.cancel()
             let pinger = Self.keepAlive(socket)
             defer { pinger.cancel() }
             let catalog = VodCatalog(sites: sites, load: load)
+            let relay = CinemaRelay(sites)
+            var active = [String: Task<Void, Never>]()
+            defer { active.values.forEach { $0.cancel() } }
             while true {
                 let request = try await receive(socket)
-                guard request.op == "vodBrowse", let token = request.requestId, Self.validID(token),
-                      let source = request.source, let id = request.id else { throw OnlineError.unsupported }
+                guard let token = request.requestId, Self.validID(token),
+                      let source = request.source else { throw OnlineError.unsupported }
+                if request.op == "cinema", hello.cinema == 1, let query = request.query {
+                    guard active[token] == nil, active.count < 12 else { throw OnlineError.sourceLimit }
+                    active[token] = Task { @MainActor in
+                        defer { active[token] = nil }
+                        let data = (try? await relay.read(source: source, query: query)) ?? Data()
+                        do {
+                            for frame in try CinemaRelay.frames(data, requestID: token) {
+                                try Task.checkCancellation()
+                                try await socket.send(.string(frame))
+                            }
+                        } catch { socket.cancel() }
+                    }
+                    continue
+                }
+                guard request.op == "vodBrowse", let id = request.id else { throw OnlineError.unsupported }
                 let chunks = try await catalog.page(source: source, id: id, requestID: token)
                 for chunk in chunks {
                     try Task.checkCancellation()
@@ -318,7 +338,8 @@ import SystemConfiguration
     private struct Request: Decodable {
         let op: String
         let version, library, libraries, torrent, thumbnail, episodes, backdrop, vodCatalog: Int?
-        let receiverID, id, requestId, source: String?
+        let receiverID, id, requestId, source, query: String?
+        let cinema: Int?
         let offset: Int?
     }
 

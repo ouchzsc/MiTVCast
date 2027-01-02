@@ -12,6 +12,24 @@ class VodReadersTest {
     private val online = mutableMapOf(a to listOf(windows, mac), b to listOf(mac, windows))
     private val readers = VodReaders(prefs::get) { online[it].orEmpty() }
 
+    @Test fun cinemaTakesOnlyAnAuthorizedCapableReaderForEachExactSource() {
+        val newer = mac.copy(cinema = true)
+        online[a] = listOf(newer, windows)
+        online[b] = listOf(mac)
+        assertTrue(readers.cinema(listOf(a, b)).isEmpty())
+        prefs[VodReaders.LEGACY] = mac.deviceId.uppercase()
+        val snapshot = readers.cinema(listOf(a, b))
+        assertEquals(mapOf(a to mac.deviceId), snapshot)
+        prefs[VodReaders.setting(a)] = ""
+        assertTrue(readers.cinema(listOf(a, b)).isEmpty())
+        assertEquals(mapOf(a to mac.deviceId), snapshot)
+        online[b] = listOf(windows.copy(cinema = true))
+        assertTrue(readers.cinema(listOf(a, b)).isEmpty())
+        prefs[VodReaders.setting(b)] = windows.deviceId
+        assertEquals(mapOf(b to windows.deviceId), readers.cinema(listOf(a, b)))
+        assertTrue(readers.cinema(listOf(a)).isEmpty())
+    }
+
     @Test fun oneSiteOffersAllComputersAndTelevisionWithoutImplicitTrust() {
         assertTrue(readers.canSwitch(a))
         assertNull(readers.trusted(a))

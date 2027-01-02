@@ -17,7 +17,7 @@ public struct VodSite: Equatable, Sendable {
         self.name = Self.label(name, fallback: "影视订阅", limit: 160)
     }
 
-    fileprivate static func safeQuery(_ url: URL) -> Bool {
+    static func safeQuery(_ url: URL) -> Bool {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         let sensitive = ["username", "user", "pass", "password", "passwd", "pwd", "access_token",
                          "api_key", "apikey", "authorization"]
@@ -28,7 +28,7 @@ public struct VodSite: Equatable, Sendable {
         }
     }
 
-    fileprivate static func label(_ text: String, fallback: String, limit: Int = 320) -> String {
+    static func label(_ text: String, fallback: String, limit: Int = 320) -> String {
         let clean = OnlineItem.displayLabel(text, fallback: fallback)
         var units = clean.utf16.prefix(limit)
         if let last = units.last, UTF16.isLeadSurrogate(last) { units = units.dropLast() }

@@ -8,6 +8,8 @@ struct OnlinePlayer: View {
     let live: Bool
     let back: () -> Void
     var switchChannel: ((Int) -> Void)? = nil
+    var startSeconds: Double = 0
+    var progress: ((Double, Double) -> Void)? = nil
 
     @State private var playback = OnlinePlayerSession()
     @State private var hidden = false
@@ -45,7 +47,7 @@ struct OnlinePlayer: View {
                 VStack(spacing: 14) {
                     Image(systemName: "exclamationmark.triangle").font(.title)
                     Text(verbatim: message).multilineTextAlignment(.center)
-                    Button("重试", action: start)
+                    Button("重试", action: retry)
                         .buttonStyle(KeyButton(primary: true, compact: true))
                         .keyboardShortcut(.defaultAction)
                 }
@@ -60,7 +62,7 @@ struct OnlinePlayer: View {
         .onContinuousHover { phase in if case .active = phase { reveal() } }
         .onChange(of: playback.paused) { reveal() }
         .onChange(of: playback.loading) { reveal() }
-        .onChange(of: Selection(url: url, live: live), initial: true) { start() }
+        .onChange(of: Selection(url: url, live: live), initial: true) { start(at: startSeconds) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in stop() }
         .onDisappear(perform: stop)
     }
@@ -114,14 +116,19 @@ struct OnlinePlayer: View {
                                    startPoint: .top, endPoint: .bottom).allowsHitTesting(false))
     }
 
-    private func start() {
-        playback.start(url: url, live: live)
+    private func start(at seconds: Double) {
+        playback.start(url: url, live: live, startSeconds: seconds, progress: progress)
         reveal()
+    }
+
+    private func retry() {
+        start(at: playback.retrySeconds)
     }
 
     private func toggle() {
         // Resume live at the current edge, even after the old playlist expires.
-        if playback.failure != nil || playback.finished || (live && playback.paused) { start() }
+        if playback.failure != nil { retry() }
+        else if playback.finished || (live && playback.paused) { start(at: 0) }
         else { playback.toggle(); reveal() }
     }
 

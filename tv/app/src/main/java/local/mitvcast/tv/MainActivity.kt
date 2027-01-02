@@ -51,6 +51,7 @@ class MainActivity : Activity(), Player.Listener {
     private var skipKey: Int? = null
     private lateinit var history: PlaybackHistory
     private var progress: PlaybackHistory.Session? = null
+    private var playingVod: VodPlaying? = null
     private val handler = Handler(Looper.getMainLooper())
     private var server: LanServer? = null
     private var player: ExoPlayer? = null
@@ -136,8 +137,8 @@ class MainActivity : Activity(), Player.Listener {
         history = PlaybackHistory(prefs.getString("positions", null)) {
             prefs.edit().putString("positions", it).apply()
         }
-        online = OnlineLibrary(this, onlineHttp, vod) { entry, channel ->
-            playOnline(entry, channel, OnlineOrigin.TV)
+        online = OnlineLibrary(this, onlineHttp, vod, history) { entry, channel, playing ->
+            playOnline(entry, channel, OnlineOrigin.TV, playing)
         }
         library = MediaLibraries(this, { kind -> online.open(kind); showControls() }, { source, id, offset -> server?.browse(source, id, offset) },
             { source, id, requestId -> server?.select(source, id, requestId) },
@@ -301,7 +302,7 @@ class MainActivity : Activity(), Player.Listener {
         startPlayer(source, stayPaused)
     }
 
-    private fun playOnline(entry: OnlineEntry, channel: Boolean, origin: OnlineOrigin) {
+    private fun playOnline(entry: OnlineEntry, channel: Boolean, origin: OnlineOrigin, playing: VodPlaying? = null) {
         val address = runCatching { onlineHttp.validate(entry.url) }.getOrNull() ?: return
         releasePlayer()
         onlineOrigin = origin
@@ -314,7 +315,10 @@ class MainActivity : Activity(), Player.Listener {
         title = entry.title.takeUnless { it.isBlank() || "://" in it || '?' in it } ?: "在线播放"
         live = channel
         error = ""
-        if (!channel) {
+        playingVod = playing
+        if (playing != null) {
+            progress = history.Session(playing.key, false, 0)
+        } else if (!channel) {
             val key = MessageDigest.getInstance("SHA-256").digest(address.toByteArray())
                 .joinToString("") { "%02x".format(it) }
             progress = history.Session("online:$key", false, 0)
@@ -430,6 +434,8 @@ class MainActivity : Activity(), Player.Listener {
         followUp = null
         player?.let { if (!completed) recordPosition(it) }
         progress?.finish(completed)
+        playingVod?.let { online.finishVod(it, duration * 1000L, completed) }
+        playingVod = null
         progress = null
         overlay.resumedAt = null
         player?.let {

@@ -10,9 +10,10 @@ namespace MiTVCast;
 // the ListBox's native selection, automation, focus and ScrollIntoView.
 public sealed class OnlineGrid : VirtualizingPanel, IScrollInfo
 {
-    private const double HeightWithGap = 88;
-    private const double Gap = 12;
-    private const double MinimumWidth = 205;
+    public bool Posters { get; set; }
+    private double HeightWithGap => Posters ? Math.Round((stride - Gap) * 1.45) + 49 + Gap : 88;
+    private double Gap => Posters ? 16 : 12;
+    private double MinimumWidth => Posters ? 128 : 205;
     private int columns = 1;
     private double stride;
 
@@ -24,16 +25,17 @@ public sealed class OnlineGrid : VirtualizingPanel, IScrollInfo
         int count = owner.Items.Count;
         var width = double.IsInfinity(available.Width) ? MinimumWidth : available.Width;
         var previousColumns = columns;
+        var previousHeight = HeightWithGap;
         columns = Math.Max(1, (int)((width + Gap) / (MinimumWidth + Gap)));
         stride = (width + Gap) / columns;
         var total = ((count + columns - 1) / columns) * HeightWithGap;
         var height = Math.Min(available.Height, total);
         if (ExtentHeight != total || ViewportWidth != width || ViewportHeight != height)
         {
-            if (columns != previousColumns)
+            if (columns != previousColumns || HeightWithGap != previousHeight)
             {
                 // Keep the first visible item in view when resizing the window.
-                var anchor = (int)(VerticalOffset / HeightWithGap) * previousColumns;
+                var anchor = (int)(VerticalOffset / previousHeight) * previousColumns;
                 VerticalOffset = (anchor / columns) * HeightWithGap;
             }
             ExtentHeight = total;
@@ -127,8 +129,8 @@ public sealed class OnlineGrid : VirtualizingPanel, IScrollInfo
         }
         if (FindGrid(list) is not { } panel) return false;
         int current = list.ItemContainerGenerator.ContainerFromIndex(Math.Max(0, list.SelectedIndex)) == null
-            ? (int)(panel.VerticalOffset / HeightWithGap) * panel.columns : Math.Max(0, list.SelectedIndex);
-        int page = Math.Max(1, (int)(panel.ViewportHeight / HeightWithGap)) * panel.columns;
+            ? (int)(panel.VerticalOffset / panel.HeightWithGap) * panel.columns : Math.Max(0, list.SelectedIndex);
+        int page = Math.Max(1, (int)(panel.ViewportHeight / panel.HeightWithGap)) * panel.columns;
         int target = key switch
         {
             Key.Up => current - panel.columns, Key.Down => current + panel.columns,

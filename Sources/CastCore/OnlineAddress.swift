@@ -43,9 +43,39 @@ public enum OnlineAddress {
     /// Check every DNS answer before starting the TLS request. No resolver
     /// work on the main actor, and untrusted names never bypass TLS by IP.
     public static func checkHost(_ url: URL) async throws {
+        _ = try await checkedHost(url, allowCatalogPin: false)
+    }
+
+    /// A Teredo answer must never reach the transport. Only the catalog
+    /// client can pin a separate public IPv4 answer from this same lookup.
+    struct Answers {
+        private var ipv4: UInt32?
+        private var teredo = false
+
+        mutating func add(_ ip: in_addr) throws {
+            guard isPublic(ip) else { throw OnlineError.invalidURL }
+            if ipv4 == nil { ipv4 = ip.s_addr }
+        }
+
+        mutating func add(_ ip: in6_addr) throws {
+            try withUnsafeBytes(of: ip) { bytes in
+                if bytes.starts(with: [0x20, 0x01, 0, 0]) { teredo = true; return }
+                guard bytes[0] & 0xe0 == 0x20, !bytes.starts(with: [0x20, 0x01, 0x0d, 0xb8]),
+                      !bytes.starts(with: [0x20, 0x02]) else { throw OnlineError.invalidURL }
+            }
+        }
+
+        func pin(allowed: Bool) throws -> UInt32? {
+            guard teredo else { return nil }
+            guard allowed, let ipv4 else { throw OnlineError.invalidURL }
+            return ipv4
+        }
+    }
+
+    static func checkedHost(_ url: URL, allowCatalogPin: Bool) async throws -> UInt32? {
         guard let host = resolve(url.absoluteString)?.host else { throw OnlineError.invalidURL }
         try Task.checkCancellation()
-        try await Task.detached(priority: .utility) {
+        let pin = try await Task.detached(priority: .utility) {
             var hints = addrinfo()
             hints.ai_family = AF_UNSPEC
             hints.ai_socktype = SOCK_STREAM
@@ -53,26 +83,24 @@ public enum OnlineAddress {
             guard getaddrinfo(host, nil, &hints, &result) == 0, let result else { throw OnlineError.network }
             defer { freeaddrinfo(result) }
             var current: UnsafeMutablePointer<addrinfo>? = result
+            var answers = Answers()
             while let row = current?.pointee {
                 guard let pointer = row.ai_addr else { throw OnlineError.network }
                 switch row.ai_family {
                 case AF_INET:
                     let ip = pointer.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-                    guard isPublic(ip) else { throw OnlineError.invalidURL }
+                    try answers.add(ip)
                 case AF_INET6:
-                    var ip = pointer.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
-                    // Global unicast only. Exclude documentation, Teredo and 6to4.
-                    let valid = withUnsafeBytes(of: &ip) { bytes in
-                        bytes[0] & 0xe0 == 0x20 && !bytes.starts(with: [0x20, 0x01, 0x0d, 0xb8]) &&
-                            !bytes.starts(with: [0x20, 0x01, 0, 0]) && !bytes.starts(with: [0x20, 0x02])
-                    }
-                    guard valid else { throw OnlineError.invalidURL }
+                    let ip = pointer.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
+                    try answers.add(ip)
                 default: throw OnlineError.invalidURL
                 }
                 current = row.ai_next
             }
+            return try answers.pin(allowed: allowCatalogPin)
         }.value
         try Task.checkCancellation()
+        return pin
     }
 
     private static func isPublic(_ address: in_addr) -> Bool {

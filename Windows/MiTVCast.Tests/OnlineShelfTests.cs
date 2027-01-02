@@ -300,7 +300,11 @@ internal static class OnlineShelfTests
                 OnlineSubscription.Import("纪录片精选", large, false),
                 new OnlineSubscription("云端剧场", new Uri("https://example.invalid/api.php/provide/vod/"))
             });
+            shelf.Cinema.Fetch = (_, _) => Task.FromResult(Encoding.UTF8.GetBytes("{}"));
             Open("vod");
+            check(shelf.Cinema.IsVisible, "a compatible subscription opens the film home alongside imported lists");
+            Click(shelf.Cinema.SettingsButton);
+            Click(shelf.Cinema.ManageButton);
             await WaitFor(() => shelf.Reload.IsEnabled && shelf.Entries.Items.Count == 10000);
             var grid = DeviceHomeTests.Descendants<OnlineGrid>(shelf.Entries).Single();
             check(grid.Children.Count > 0 && grid.Children.Count < 100 && shelf.ShareButton.IsVisible,

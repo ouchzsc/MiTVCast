@@ -157,21 +157,60 @@ internal static class OnlineFeed
             var headers = response.Content.Headers;
             if (string.Equals(headers.ContentType?.MediaType, "video/mp4", StringComparison.OrdinalIgnoreCase))
                 return Single(url, live);
-            if (headers.ContentLength > MaxBytes) throw TooLarge();
-            using var abort = token.Register(response.Dispose);
-            using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
-            using var buffer = new MemoryStream();
-            var block = new byte[16384];
-            int count;
-            while ((count = await stream.ReadAsync(block, 0, block.Length, token).ConfigureAwait(false)) > 0)
-            {
-                if (buffer.Length + count > MaxBytes) throw TooLarge();
-                buffer.Write(block, 0, count);
-            }
-            token.ThrowIfCancellationRequested();
-            var body = new UTF8Encoding(false, true).GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+            var body = new UTF8Encoding(false, true).GetString(await ReadBytesAsync(response, token).ConfigureAwait(false));
             return Parse(url, body, live, token, forVodShare);
         }
+    }
+
+    private static async Task<byte[]> ReadBytesAsync(HttpResponseMessage response, CancellationToken token)
+    {
+        if (response.Content.Headers.ContentLength > MaxBytes) throw TooLarge();
+        using var abort = token.Register(response.Dispose);
+        using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        var block = new byte[16384];
+        int count;
+        while ((count = await stream.ReadAsync(block, 0, block.Length, token).ConfigureAwait(false)) > 0)
+        {
+            if (buffer.Length + count > MaxBytes) throw TooLarge();
+            buffer.Write(block, 0, count);
+        }
+        token.ThrowIfCancellationRequested();
+        return buffer.ToArray();
+    }
+
+    // Browsing triggers background requests. Unlike an explicitly opened playlist,
+    // their targets (including poster redirects) must stay on public hosts.
+    internal static async Task<byte[]> CinemaBytesAsync(Uri url, bool poster, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(poster ? 8 : 15));
+        var ct = timeout.Token;
+        try
+        {
+            for (int redirects = 0; redirects <= 3; redirects++)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!url.IsAbsoluteUri || ValidUrl(url.OriginalString) == null ||
+                    !(poster ? OnlineCast.DirectAddress(url) : VodCatalog.IsApi(url)) ||
+                    !await OnlineAvailability.IsPublicAsync(url, ct).ConfigureAwait(false)) break;
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.UserAgent.ParseAdd("MiTVCast/1.0");
+                using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
+                    .ConfigureAwait(false);
+                if (response.StatusCode == HttpStatusCode.OK)
+                    return await ReadBytesAsync(response, ct).ConfigureAwait(false);
+                if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)) break;
+                var next = OnlineAvailability.Redirect(url, response.Headers.Location?.OriginalString ?? "");
+                if (next == null || !poster && Parameter(next, "ids") != Parameter(url, "ids")) break;
+                url = next;
+            }
+        }
+        catch (Exception) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or
+            WebException or System.Net.Sockets.SocketException or InvalidOperationException or ArgumentException or
+            FormatException or NotSupportedException or System.Security.SecurityException or TimeoutException) { }
+        throw new InvalidDataException(poster ? "海报暂不可用。" : "无法连接影视目录，请稍后重试。");
     }
 
     private static string Label(string text)
@@ -316,7 +355,7 @@ internal static class OnlineFeed
         };
     }
 
-    private static Uri? WithQuery(Uri url, string query, params string[] replaced)
+    internal static Uri? WithQuery(Uri url, string query, params string[] replaced)
     {
         var keep = url.Query.TrimStart('?').Split('&').Where(p => p.Length > 0 &&
             !replaced.Contains(Uri.UnescapeDataString(p.Split('=')[0]), StringComparer.OrdinalIgnoreCase));

@@ -57,6 +57,7 @@ internal sealed class ReceiverSocket : IDisposable
     public bool SupportsLiveSeek { get; private set; }
     public bool SupportsOnlineCast { get; private set; }
     internal bool SupportsVodCatalog { get; private set; }
+    internal bool SupportsCinema { get; private set; }
 
     public ReceiverSocket(bool library, bool catalog = false)
     {
@@ -101,6 +102,7 @@ internal sealed class ReceiverSocket : IDisposable
             SupportsLiveSeek = !library && hello.Number("liveSeek") == 1;
             SupportsOnlineCast = !library && hello.Number("onlineCast") == 1 && ReceiverID != null;
             SupportsVodCatalog = !library && hello.Number("vodCatalog") == 1 && ReceiverID != null;
+            SupportsCinema = SupportsVodCatalog && hello.Number("cinema") == 1;
             if (library && !SupportsLibrary)
                 throw new IOException("电视端不支持目录共享，请更新 MiTVCast TV。");
             if (tv.ReceiverID != null && !string.Equals(tv.ReceiverID, ReceiverID, StringComparison.OrdinalIgnoreCase))

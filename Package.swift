@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [.executable(name: "MiTVCast", targets: ["MiTVCast"])],
     targets: [
-        .target(name: "CastCore"),
+        .target(name: "PinnedCatalog", linkerSettings: [.linkedLibrary("curl", .when(platforms: [.macOS]))]),
+        .target(name: "CastCore", dependencies: [.target(name: "PinnedCatalog", condition: .when(platforms: [.macOS]))]),
         // Older Mac updaters extract only the original signed bundle files.
         // Keep the artwork and startup effect in the executable using a separate target
         // so that rebuilding a SwiftUI view doesn't recompile the image data.

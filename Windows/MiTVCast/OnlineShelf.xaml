@@ -229,7 +229,9 @@
         </Style>
     </UserControl.Resources>
     <Grid>
-        <Grid x:Name="PageContent" Margin="32,0,32,22">
+        <Grid x:Name="PageContent">
+        <local:CinemaShelf x:Name="Cinema" Visibility="Collapsed"/>
+        <Grid x:Name="SourceBrowser" Margin="32,0,32,22">
             <Grid.RowDefinitions><RowDefinition Height="82"/><RowDefinition/></Grid.RowDefinitions>
             <DockPanel VerticalAlignment="Center">
                 <Button x:Name="ReturnButton" Style="{StaticResource Symbol}" Click="ReturnClick"
@@ -459,6 +461,7 @@
             </Grid>
         </Grid>
 
+        </Grid>
         <Grid x:Name="Editor" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
             <Rectangle Fill="#99000000" MouseLeftButtonDown="DismissOverlay"/>
             <Border Style="{StaticResource Panel}" Width="475" Padding="28">

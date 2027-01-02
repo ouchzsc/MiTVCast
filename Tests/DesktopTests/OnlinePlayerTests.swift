@@ -87,6 +87,55 @@ import Testing
         #expect(!session.loading && session.failure?.contains("example") == false)
     }
 
+    @Test func failedOpenPreservesTheResumePointWithoutReportingZero() {
+        let session = OnlinePlayerSession { _ in throw URLError(.cannotConnectToHost) }
+        var reports = 0
+        session.start(url: address, live: false, startSeconds: 123) { _, _ in reports += 1 }
+        #expect(session.failure != nil && session.retrySeconds == 123)
+        session.stop()
+        #expect(reports == 0)
+        #expect(session.retrySeconds == 0)
+    }
+
+    @Test(.enabled(if: LibraryPlayerTests.ffmpeg != nil))
+    func resumesOnceAndSavesOnlyConfirmedProgress() async throws {
+        let tool = try #require(LibraryPlayerTests.ffmpeg)
+        let origin = try RelayTestOrigin(files: Self.fixture(using: tool))
+        defer { origin.stop() }
+        let base = try await origin.start()
+        let session = OnlinePlayerSession { try origin.relay($0) }
+        defer { session.stop() }
+        session.player.isMuted = true
+        let layer = AVPlayerLayer(player: session.player)
+        layer.bounds = CGRect(x: 0, y: 0, width: 160, height: 90)
+        defer { layer.player = nil }
+
+        for name in ["video.mp4", "movie.m3u8"] {
+            var reports = [(Double, Double)]()
+            session.start(url: base.appending(path: name), live: false, startSeconds: 8) {
+                reports.append(($0, $1))
+            }
+            try await waitFor { session.failure != nil || (session.player.currentItem?.currentTime().seconds ?? 0) > 8.2 }
+            try #require(session.failure == nil)
+            session.toggle()
+            #expect(reports.first.map { $0.0 >= 8 && $0.0 < $0.1 } == true)
+            // Scrubbing back must not reapply the opening bookmark. A pending
+            // seek at shutdown must not replace the last confirmed position.
+            session.seek(1)
+            try await waitFor { reports.last.map { abs($0.0 - 1) < 0.5 } == true }
+            session.seek(13)
+            session.stop()
+            #expect(reports.last.map { abs($0.0 - 1) < 0.5 } == true)
+        }
+
+        // Exiting before the first five-second interval still saves playback.
+        var lastPosition = 0.0
+        session.start(url: base.appending(path: "video.mp4"), live: false) { current, _ in lastPosition = current }
+        try await waitFor { session.elapsed > 0.1 }
+        session.stop()
+        #expect(lastPosition > 0)
+    }
+
     @Test(.enabled(if: LibraryPlayerTests.ffmpeg != nil))
     func mutedMovieAndLivePlaylistUseOnlyLocalRelay() async throws {
         let tool = try #require(LibraryPlayerTests.ffmpeg)
@@ -105,7 +154,8 @@ import Testing
 
         for name in ["video.mp4", "movie.m3u8", "live.m3u8"] {
             let live = name == "live.m3u8"
-            session.start(url: base.appending(path: name), live: live)
+            var reports = [(Double, Double)]()
+            session.start(url: base.appending(path: name), live: live) { reports.append(($0, $1)) }
             try await waitFor { session.failure != nil || (!session.loading && session.elapsed > 0.1) }
             try #require(session.failure == nil)
             try await waitFor { layer.isReadyForDisplay }
@@ -138,6 +188,12 @@ import Testing
             #expect(session.paused && session.finished == !live)
             #expect((session.failure != nil) == live)
             session.stop()
+            if live {
+                #expect(reports.isEmpty)
+            } else {
+                #expect(reports.last.map { $0.0 == $0.1 && $0.1 > 0 } == true)
+                #expect(reports.filter { $0.0 == $0.1 }.count == 1)
+            }
             #expect(session.player.currentItem == nil && session.elapsed == 0 && session.duration == 0)
         }
     }

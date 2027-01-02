@@ -63,12 +63,13 @@ public partial class OnlineShelf
     {
         if (share == null || live || storage == null)
         {
-            ShareButton.Visibility = Visibility.Collapsed;
+            Cinema.ShareButton.Visibility = ShareButton.Visibility = Visibility.Collapsed;
             return;
         }
-        ShareButton.Visibility = VisibleIf(share.Enabled || sources.Any(VodShare.Eligible));
+        Cinema.ShareButton.Visibility = ShareButton.Visibility = VisibleIf(share.Enabled || sources.Any(VodShare.Eligible));
         ShareLabel.Text = share.Online ? "电视选片已连接" : share.Enabled ? "电视选片待连接" : "电视选片";
-        ShareButton.ToolTip = share.Enabled ? share.Status : "让电视通过这台电脑读取点播目录";
+        Cinema.ShareButton.Foreground = share.Enabled ? (Brush)FindResource("Sea") : Brushes.White;
+        Cinema.ShareButton.ToolTip = ShareButton.ToolTip = share.Enabled ? share.Status : "电视选片 · 让电视通过这台电脑读取点播目录";
         if (SharePanel.Visibility != Visibility.Visible) return;
         ShareStatus.Visibility = VisibleIf(share.Status.Length > 0);
         ShareStatus.Text = share.Status;
@@ -78,7 +79,7 @@ public partial class OnlineShelf
         ShareHint.Text = share.Enabled
             ? "在电视的「在线影视」中打开相同订阅，选择用电脑读取（电视 1.22 显示为「用 Mac 读取」）。请保持这台电脑开机并运行 MiTVCast。\n\n如需更换电视或订阅，请先停用。已在播放的视频不受影响。"
             : !share.LanEnabled ? "请在本机设置中开启局域网互联。"
-            : "这台电脑为电视读取以下订阅的目录和分集。电视须已保存相同地址，视频仍由电视直接播放。";
+            : "这台电脑为电视读取以下订阅的目录、海报和分集。电视须已保存相同地址，视频仍由电视直接播放。";
         ShareRefresh.Content = share.Searching ? "正在搜索…" : "重新搜索";
         ShareRefresh.IsEnabled = !share.Searching;
         ShareTargets.Children.Clear();

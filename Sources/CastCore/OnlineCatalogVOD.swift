@@ -11,8 +11,10 @@ extension OnlineCatalog {
               var parts = URLComponents(url: api, resolvingAgainstBaseURL: false) else {
             throw OnlineError.invalidURL
         }
+        var replaced = ["ac", "pg", "wd", "ids"]
+        if detailID != nil { replaced += ["t", "year", "area"] }
         var items = (parts.percentEncodedQueryItems ?? []).filter {
-            !["ac", "pg", "wd", "ids"].contains(($0.name.removingPercentEncoding ?? $0.name).lowercased())
+            !replaced.contains(($0.name.removingPercentEncoding ?? $0.name).lowercased())
         }
         var operation = URLComponents()
         if let detailID {
@@ -38,11 +40,15 @@ extension OnlineCatalog {
         return checked
     }
 
-    static func vod(_ text: Substring, source: URL) throws -> OnlinePage {
+    /// Richer catalog clients can consume metadata without decoding playback
+    /// URLs or relaxing the size and nesting limits of the basic parser.
+    public static func vodObject(_ data: Data) throws -> [String: Any] {
+        guard data.count <= 4 * 1024 * 1024 else { throw OnlineError.tooLarge }
+        guard !data.contains(0), String(data: data, encoding: .utf8) != nil else { throw OnlineError.unsupported }
         // Limit structural expansion before Foundation allocates nested objects.
         var quoted = false, escaped = false
         var depth = 0, separators = 0
-        for byte in text.utf8 {
+        for byte in data {
             if escaped { escaped = false; continue }
             if quoted && byte == 92 { escaped = true; continue }
             if byte == 34 { quoted.toggle(); continue }
@@ -55,9 +61,14 @@ extension OnlineCatalog {
             }
             guard depth <= 32, separators <= 200_000 else { throw OnlineError.tooLarge }
         }
-        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? Record else {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? Record else {
             throw OnlineError.unsupported
         }
+        return json
+    }
+
+    static func vod(_ text: Substring, source: URL) throws -> OnlinePage {
+        let json = try vodObject(Data(text.utf8))
         if let sites = json["sites"] as? [Any] { return try providers(sites) }
         guard let list = json["list"] as? [Any] else { throw OnlineError.unsupported }
         guard list.count <= maxItems else { throw OnlineError.tooLarge }
@@ -82,7 +93,7 @@ extension OnlineCatalog {
         var seen = Set<String>()
         var items = [OnlineItem]()
         for case let row as Record in list {
-            guard let id = scalar(row["vod_id"]), validID(id), let raw = row["vod_name"] as? String else { continue }
+            guard let id = vodID(row["vod_id"]), let raw = row["vod_name"] as? String else { continue }
             let name = label(raw)
             guard !name.isEmpty, seen.insert(id).inserted else { continue }
             let group = label(row["type_name"] as? String ?? "")
@@ -98,6 +109,11 @@ extension OnlineCatalog {
         guard let number = value as? NSNumber, CFGetTypeID(number) == CFNumberGetTypeID(),
               let integer = Int(number.stringValue) else { return nil }
         return String(integer)
+    }
+
+    public static func vodID(_ value: Any?) -> String? {
+        guard let id = scalar(value), validID(id) else { return nil }
+        return id
     }
 
     private static func validID(_ id: String) -> Bool {

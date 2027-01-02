@@ -18,37 +18,43 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 
 /** Separate from LAN playback. Catalogue requests and every Media3 request use the same policy. */
 internal class OnlineHttp(
-    dns: Dns = Dns.SYSTEM,
+    private val dns: Dns = Dns.SYSTEM,
     sockets: SocketFactory = SocketFactory.getDefault()
 ) {
     private val resolver = Executors.newFixedThreadPool(2)
     @Volatile private var closed = false
 
+    private inner class Routes(val catalog: Boolean) : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            // A call timeout alone cannot interrupt a stalled system resolver.
+            val lookup = resolver.submit<List<InetAddress>> { dns.lookup(hostname) }
+            val addresses = try {
+                lookup.get(5, SECONDS)
+            } catch (e: Exception) {
+                lookup.cancel(true)
+                if (e is TimeoutException) throw SocketTimeoutException("在线地址解析超时")
+                if (e is InterruptedException) Thread.currentThread().interrupt()
+                throw UnknownHostException("无法解析在线地址")
+            }
+            // Some resolvers accompany a valid IPv4 route with a Teredo answer.
+            // For a direct HTTPS catalogue only, pin the checked IPv4 addresses
+            // from this very lookup. Never pass a transition address to OkHttp.
+            val candidates = if (catalog) addresses.filterNot { it.isTeredo() } else addresses
+            if (candidates.any { !isPublic(it, connecting = true) }) throw UnknownHostException(PUBLIC_ONLY)
+            val routes = if (candidates.size == addresses.size) candidates else candidates.filter { it.address.size == 4 }
+            if (routes.isEmpty()) throw UnknownHostException(PUBLIC_ONLY)
+            return routes
+        }
+    }
+
     val client: OkHttpClient = OkHttpClient.Builder()
         .proxy(Proxy.NO_PROXY)
         .socketFactory(sockets)
-        .dns(object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                // A call timeout alone cannot interrupt a stalled system resolver.
-                val lookup = resolver.submit<List<InetAddress>> { dns.lookup(hostname) }
-                val addresses = try {
-                    lookup.get(5, SECONDS)
-                } catch (e: Exception) {
-                    lookup.cancel(true)
-                    if (e is TimeoutException) throw SocketTimeoutException("在线地址解析超时")
-                    if (e is InterruptedException) Thread.currentThread().interrupt()
-                    throw UnknownHostException("无法解析在线地址")
-                }
-                // Check the actual routes OkHttp will connect to, without a second DNS lookup.
-                if (addresses.isEmpty() || addresses.any { !isPublic(it, connecting = true) }) {
-                    throw UnknownHostException(PUBLIC_ONLY)
-                }
-                return addresses
-            }
-        })
+        .dns(Routes(catalog = false))
         .connectTimeout(8, SECONDS)
         .readTimeout(12, SECONDS)
         .followRedirects(false)
@@ -64,19 +70,28 @@ internal class OnlineHttp(
         }
         .build()
 
-    fun validate(address: String): String {
-        val text = address.trim()
-        val url = text.toHttpUrlOrNull()
-        require(url != null && AUTHORITY.containsMatchIn(text) &&
-            text.none { it == '\\' || it.isISOControl() } && allowed(url, connecting = false)) {
-            PUBLIC_ONLY
-        }
-        return url.toString()
+    private val catalogClient by lazy { client.newBuilder().dns(Routes(catalog = true)).build() }
+
+    fun validate(address: String): String = requireNotNull(publicUrl(address)) { PUBLIC_ONLY }.toString()
+
+    fun fetch(address: String): String = read(address, 15) { it.string() }
+
+    fun fetchCatalog(address: String, timeout: Long = 15): String {
+        val url = publicUrl(address) ?: throw SourceError(PUBLIC_ONLY)
+        val operations = url.queryParameterNames.filter { it.equals("ac", true) }.flatMap(url::queryParameterValues)
+        if (!url.isHttps || url.port != 443 || url.encodedPath != "/api.php/provide/vod/" ||
+            operations.singleOrNull() !in listOf("list", "detail")) return read(address, timeout) { it.string() }
+        return read(address, timeout, catalog = true) { it.string() }
     }
 
-    fun fetch(address: String): String {
-        val call = client.newCall(Request.Builder().url(validate(address)).build())
-        call.timeout().timeout(15, SECONDS) // No whole-call limit on long-running media streams.
+    fun poster(address: String): ByteArray = read(address, 8) { it.bytes() }
+
+    private fun <T> read(address: String, timeout: Long, catalog: Boolean = false, consume: (ResponseBody) -> T): T {
+        val transport = if (catalog) catalogClient else client
+        val request = Request.Builder().url(validate(address))
+        if (catalog) request.tag(CATALOG)
+        val call = transport.newCall(request.build())
+        call.timeout().timeout(timeout, SECONDS) // No whole-call limit on long-running media streams.
         try {
             return call.execute().use { response ->
                 if (!response.isSuccessful) throw SourceError("在线源返回 HTTP ${response.code}")
@@ -85,7 +100,7 @@ internal class OnlineHttp(
                 if (body.contentLength() > MAX_BYTES || body.source().request(MAX_BYTES + 1)) {
                     throw SourceError("在线源内容超过 2 MiB")
                 }
-                body.string()
+                consume(body)
             }
         } catch (e: SourceError) {
             throw e
@@ -111,6 +126,7 @@ internal class OnlineHttp(
             val response = chain.proceed(request.url(url).build())
             if (!response.isRedirect) return response
             val location = response.use { it.header("Location") }
+            if (input.tag() === CATALOG) throw IOException()
             url = location?.let(url::resolve) ?: throw IOException()
         }
         throw IOException()
@@ -127,18 +143,32 @@ internal class OnlineHttp(
     // Only locally generated descriptions may be shown, never a server's reason phrase or URL.
     class SourceError(val description: String) : IOException(description)
 
-    private companion object {
-        const val MAX_REDIRECTS = 8
-        const val MAX_BYTES = 2L * 1024 * 1024
-        const val PUBLIC_ONLY = "仅支持不含账号和密码的公网 HTTP 或 HTTPS 地址"
-        val AUTHORITY = Regex("""^https?://[^/?#@]+(?:[/?#]|$)""", RegexOption.IGNORE_CASE)
-        val RANGE = Regex("""bytes=\d+-\d*""")
-        val LABEL = Regex("""[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?""")
-        val PRIVATE_SUFFIXES = listOf(
+    companion object {
+        private val CATALOG = Any()
+        private const val MAX_REDIRECTS = 8
+        private const val MAX_BYTES = 2L * 1024 * 1024
+        private const val PUBLIC_ONLY = "仅支持不含账号和密码的公网 HTTP 或 HTTPS 地址"
+        private val AUTHORITY = Regex("""^https?://[^/?#@]+(?:[/?#]|$)""", RegexOption.IGNORE_CASE)
+        private val RANGE = Regex("""bytes=\d+-\d*""")
+        private val LABEL = Regex("""[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?""")
+        private val PRIVATE_SUFFIXES = listOf(
             ".localhost", ".local", ".localdomain", ".lan", ".home", ".internal", ".arpa", ".onion"
         )
 
-        fun allowed(url: HttpUrl, connecting: Boolean): Boolean {
+        private fun InetAddress.isTeredo(): Boolean {
+            val b = address
+            return b.size == 16 && b[0].toInt() == 0x20 && b[1].toInt() == 1 &&
+                b[2].toInt() == 0 && b[3].toInt() == 0
+        }
+
+        /** Syntax and literal-IP check only. DNS and redirects are checked on every connection. */
+        fun publicUrl(address: String): HttpUrl? {
+            val text = address.trim()
+            if (!AUTHORITY.containsMatchIn(text) || text.any { it == '\\' || it.isISOControl() }) return null
+            return text.toHttpUrlOrNull()?.takeIf { allowed(it, connecting = false) }
+        }
+
+        private fun allowed(url: HttpUrl, connecting: Boolean): Boolean {
             if (url.username.isNotEmpty() || url.password.isNotEmpty()) return false
             val host = url.host
             // HttpUrl already parsed and canonicalized IPv6, so this cannot trigger DNS.
@@ -159,7 +189,7 @@ internal class OnlineHttp(
                 name.split('.').all(LABEL::matches) && PRIVATE_SUFFIXES.none(name::endsWith)
         }
 
-        fun isPublic(address: InetAddress, connecting: Boolean): Boolean {
+        private fun isPublic(address: InetAddress, connecting: Boolean): Boolean {
             val bytes = address.address
             val a = bytes[0].toInt() and 255
             val b = bytes[1].toInt() and 255

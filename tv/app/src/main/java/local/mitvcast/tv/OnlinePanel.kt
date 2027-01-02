@@ -16,12 +16,7 @@ import android.view.View
 internal class OnlinePanel(context: Context) : View(context) {
     private companion object {
         const val PAGE = 6
-        val controls = Regex("[\\p{Cc}\\p{Cf}]")
-        val address = Regex("""(?i)://|//|www\.|[a-z0-9.-]+\.[a-z]{2,}[/#?]|[?&][\w.-]+=""")
-        fun label(value: String): String {
-            val text = value.take(180).replace(controls, " ").trim()
-            return if (address.containsMatchIn(text)) "" else text
-        }
+        fun label(value: String) = onlineLabel(value)
     }
 
     private val pen = TextPaint(Paint.ANTI_ALIAS_FLAG)

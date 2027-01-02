@@ -6,16 +6,19 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okio.ByteString.Companion.decodeBase64
 
 /** The TV only asks for a catalogue after choosing a computer for a matching local source. */
 internal class VodBridge {
     data class Offer(
-        val deviceId: String, val name: String, val peer: String, val computer: String = "电脑 · $peer"
+        val deviceId: String, val name: String, val peer: String, val computer: String = "电脑 · $peer",
+        val cinema: Boolean = false
     )
     data class Row(val title: String, val group: String, val id: String?, val url: String?)
 
     fun interface Channel {
         fun browse(source: String, requestId: String, id: String)
+        fun cinema(source: String, requestId: String, query: String) { throw IOException() }
     }
 
     private class Provider(val deviceId: String) {
@@ -32,9 +35,19 @@ internal class VodBridge {
         var success = false
     }
 
+    private class Transfer(val channel: Channel) {
+        val token = UUID.randomUUID().toString()
+        val done = CountDownLatch(1)
+        val parts = mutableListOf<String>()
+        var received = 0
+        var total = -1
+        var success = false
+    }
+
     private val providers = linkedMapOf<Channel, Provider>()
     private var computers = emptyMap<Pair<String, String>, String>()
     private var pending: Request? = null
+    private val transfers = mutableMapOf<String, Transfer>()
     var onOffer: ((source: String) -> Unit)? = null
     var onChange: (() -> Unit)? = null
 
@@ -80,7 +93,7 @@ internal class VodBridge {
             old = provider.offers.put(source, offer)
             providers[channel] = provider
         }
-        if (old == null) onOffer?.invoke(source)
+        if (old == null || !old.cinema && offer.cinema) onOffer?.invoke(source)
         if (old != offer) onChange?.invoke()
         return previous
     }
@@ -91,6 +104,7 @@ internal class VodBridge {
                 if (providers.isEmpty()) return
                 providers.clear()
                 finish(false)
+                transfers.values.toList().forEach { complete(it, false) }
             } else if (!remove(channel)) return
         }
         onChange?.invoke()
@@ -99,7 +113,58 @@ internal class VodBridge {
     private fun remove(channel: Channel): Boolean {
         if (providers.remove(channel) == null) return false
         if (pending?.channel === channel) finish(false)
+        transfers.values.filter { it.channel === channel }.forEach { complete(it, false) }
         return true
+    }
+
+    /** Independent request IDs let posters and catalogue pages arrive in any order.
+     * Decode on the waiting worker, outside the socket and main threads. */
+    fun cinema(source: String, deviceId: String, query: String): ByteArray {
+        if (Thread.currentThread().isInterrupted || query.toByteArray().size !in 1..2048) failed()
+        val transfer = synchronized(this) {
+            val channel = providers.entries.firstOrNull { (_, provider) ->
+                provider.deviceId.equals(deviceId, true) && provider.offers[source]?.cinema == true
+            }?.key ?: failed()
+            if (transfers.size >= 7) failed()
+            Transfer(channel).also { transfers[it.token] = it }
+        }
+        try {
+            transfer.channel.cinema(source, transfer.token, query)
+            if (!transfer.done.await(18, TimeUnit.SECONDS) || !transfer.success) failed()
+            val encoded = transfer.parts.joinToString("")
+            val bytes = encoded.decodeBase64() ?: failed()
+            if (bytes.size !in 1..MAX_DATA || bytes.base64() != encoded) failed()
+            return bytes.toByteArray()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            failed()
+        } catch (_: Exception) {
+            failed()
+        } finally {
+            synchronized(this) { transfers.remove(transfer.token) }
+        }
+    }
+
+    @Synchronized fun cinemaPage(channel: Channel, requestId: String, offset: Int, total: Int, data: String): Boolean {
+        val transfer = transfers[requestId.lowercase()] ?: return true
+        if (channel !== transfer.channel) return true
+        if (offset != transfer.received || total !in 0..MAX_ENCODED || total % 4 != 0 ||
+            transfer.total >= 0 && transfer.total != total || data.length > 32_768 ||
+            data.isEmpty() && total > 0 || offset + data.length > total || transfer.parts.size >= 1024) {
+            complete(transfer, false)
+            return false
+        }
+        transfer.total = total
+        transfer.parts.add(data)
+        transfer.received += data.length
+        if (transfer.received == total) complete(transfer, total > 0)
+        return true
+    }
+
+    private fun complete(transfer: Transfer, success: Boolean) {
+        transfers.remove(transfer.token)
+        transfer.success = success
+        transfer.done.countDown()
     }
 
     // Only this worker waits. Sending enqueues a frame and releases the lock before
@@ -159,6 +224,8 @@ internal class VodBridge {
     private fun failed(): Nothing = throw IOException("无法从电脑读取订阅，请重试。")
 
     companion object {
+        const val MAX_DATA = 2 * 1024 * 1024
+        private const val MAX_ENCODED = ((MAX_DATA + 2) / 3) * 4
         private val ID = Regex("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
         private val CREDENTIALS = setOf(
             "username", "user", "password", "passwd", "pass", "pwd", "access_token", "api_key", "apikey", "authorization"
