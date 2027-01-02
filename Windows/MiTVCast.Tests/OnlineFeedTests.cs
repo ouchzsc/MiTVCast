@@ -135,11 +135,33 @@ internal static class OnlineFeedTests
                 "search results retain the keyword on page turns but not on detail requests");
             var episodes = await OnlineFeed.LoadAsync(catalog[0].Url, false, default);
             var next = await OnlineFeed.LoadAsync(catalog[1].Url, false, default);
-            check(episodes.Count == 3 && episodes[1].Title == "影集 · 第2集" && episodes[2].Group == "乙" &&
+            check(episodes.Count == 3 && episodes[1].Title == "第2集" && episodes[2].Group == "乙" &&
                 !episodes.Any(e => e.IsFolder) && next.Single().Url == new Uri(root, "film.mp4"),
                 "Type 1 direct movies and grouped episodes resolve without running providers");
-            check(episodes[0].Title == "影集 · 第1集" && episodes[0].IsHls && !episodes[1].IsHls &&
+            check(episodes[0].Title == "第1集" && episodes[0].IsHls && !episodes[1].IsHls &&
                 !episodes[2].IsHls && !site.IsHls, "Type 1 TV cast retains each episode's title and selected source format");
+            check(catalog[0].Page == 1 && !catalog[0].IsPage && catalog[1].IsPage &&
+                next[0].Page == 2 && next[0].PageCount == 2 && !next[0].IsPage &&
+                OnlineFeed.SitePage(next[0].Url, 0) == null && OnlineFeed.SitePage(catalog[0].Url, 2) == null &&
+                OnlineFeed.SitePage(new Uri(root, "api?cat=1&%70g=2&wd=hi"), 1)?.Query == "?cat=1&wd=hi&pg=1",
+                "page controls retain filters, bound page numbers and work on the final page");
+            var directApi = new Uri("https://example.org/api.php/provide/vod/?ac=list");
+            var page = OnlineFeed.Parse(directApi,
+                "{\"pagecount\":5,\"list\":[{\"vod_id\":17,\"vod_name\":\"海风\",\"vod_play_url\":\"film.mp4\"}]}",
+                false, default);
+            check(page[0].IsFolder && page[0].Page == 1 && page[0].PageCount == 5 && page[1].IsPage,
+                "explicit catalog requests never expand episode links in search results");
+            var selected = OnlineFeed.Parse(page[0].Url,
+                "{\"list\":[{\"vod_id\":5,\"vod_play_url\":\"other.mp4\"},{\"vod_id\":17,\"vod_play_url\":\"a.mp4#b.mp4\"}]}",
+                false, default, forVodShare: true);
+            check(selected.Count == 2 && selected.All(i => i.IsEpisode) && selected[1].Title == "第 2 集" &&
+                selected[0].Url.AbsolutePath.EndsWith("/a.mp4") && !movies[0].IsEpisode,
+                "shared episode details only expand the selected record, even without a display title");
+            bool mismatched = false;
+            try { OnlineFeed.Parse(page[0].Url, "{\"list\":[{\"vod_id\":5,\"vod_play_url\":\"other.mp4\"}]}",
+                    false, default, forVodShare: true); }
+            catch (InvalidDataException) { mismatched = true; }
+            check(mismatched, "shared details reject unrelated titles");
             foreach (string path in new[] { "invalid", "empty", "bad-json", "bad-url", "loop", "large", "items", "error?key=private" })
             {
                 bool rejected = false;

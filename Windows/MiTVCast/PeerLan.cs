@@ -1,6 +1,8 @@
+using System.ComponentModel;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 
 namespace MiTVCast;
 
@@ -16,10 +18,33 @@ internal interface IPeerLink
 internal sealed class PeerLan : IPeerLink
 {
     private const int Port = 18768;
+    private const uint HandleFlagInherit = 1;
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+
     private UdpClient? udp;
     private (IPAddress local, IPAddress mask)[] networks = Array.Empty<(IPAddress, IPAddress)>();
     public event Action<byte[], IPAddress>? Received;
     public bool Ready => udp != null;
+
+    internal static UdpClient OpenDiscoverySocket(IPEndPoint local)
+    {
+        var socket = new UdpClient(AddressFamily.InterNetwork);
+        try
+        {
+            // On .NET Framework the upgrade helper (or FFmpeg) can inherit the socket
+            // and keep the old port reserved even after the original process exits.
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT &&
+                !SetHandleInformation(socket.Client.Handle, HandleFlagInherit, 0))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            socket.ExclusiveAddressUse = true;
+            socket.EnableBroadcast = true;
+            socket.Client.Bind(local);
+            return socket;
+        }
+        catch { socket.Dispose(); throw; }
+    }
 
     public void Discover(byte[] find)
     {
@@ -28,14 +53,7 @@ internal sealed class PeerLan : IPeerLink
         if (networks.Length == 0) throw new IOException("请连接家庭无线或有线网络。");
         if (udp == null)
         {
-            var socket = new UdpClient(AddressFamily.InterNetwork);
-            try
-            {
-                socket.ExclusiveAddressUse = true;
-                socket.EnableBroadcast = true;
-                socket.Client.Bind(new IPEndPoint(IPAddress.Any, Port));
-            }
-            catch { socket.Dispose(); throw; }
+            var socket = OpenDiscoverySocket(new IPEndPoint(IPAddress.Any, Port));
             udp = socket;
             _ = ReceiveAsync(socket);
         }

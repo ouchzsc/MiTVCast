@@ -16,15 +16,23 @@ internal sealed class OnlineEntry
     public bool IsFolder { get; }
     public bool IsSite { get; }
     public bool IsHls { get; }
+    internal bool IsEpisode { get; }
+    internal string PlaybackTitle { get; set; }
+    internal bool IsPage { get; }
+    internal int Page { get; set; }
+    internal int PageCount { get; set; }
 
     internal OnlineEntry(string title, string group, Uri url, bool isFolder = false, bool isSite = false,
-        bool isHls = false)
+        bool isHls = false, bool isEpisode = false, bool isPage = false)
     {
         Title = title;
+        PlaybackTitle = title;
         Group = group;
         Url = url;
         IsFolder = isFolder;
         IsSite = isSite;
+        IsEpisode = isEpisode;
+        IsPage = isPage;
         IsHls = !isFolder && !isSite && (isHls || url.IsAbsoluteUri &&
             url.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase));
     }
@@ -93,7 +101,8 @@ internal static class OnlineFeed
     private static bool Direct(Uri url) => Ends(url, ".mp4") || Ends(url, ".m3u8");
     private static InvalidDataException TooLarge() => new("订阅过大，请使用不超过 4 MB、1 万条内容的列表。");
 
-    internal static async Task<IReadOnlyList<OnlineEntry>> LoadAsync(Uri url, bool live, CancellationToken token)
+    internal static async Task<IReadOnlyList<OnlineEntry>> LoadAsync(Uri url, bool live, CancellationToken token,
+        bool forVodShare = false)
     {
         token.ThrowIfCancellationRequested();
         if (!url.IsAbsoluteUri || ValidUrl(url.OriginalString) == null)
@@ -102,7 +111,7 @@ internal static class OnlineFeed
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
-            return await FetchAsync(url, live, timeout.Token).ConfigureAwait(false);
+            return await FetchAsync(url, live, timeout.Token, forVodShare).ConfigureAwait(false);
         }
         catch (Exception) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
         catch (Exception) when (timeout.IsCancellationRequested) { throw new InvalidDataException("读取订阅超时，请重试。"); }
@@ -118,10 +127,16 @@ internal static class OnlineFeed
         }
     }
 
-    private static async Task<IReadOnlyList<OnlineEntry>> FetchAsync(Uri url, bool live, CancellationToken token)
+    private static async Task<IReadOnlyList<OnlineEntry>> FetchAsync(Uri url, bool live, CancellationToken token,
+        bool forVodShare)
     {
         for (int redirects = 0; ; redirects++)
         {
+            // TV-initiated requests are restricted to an authorized public API,
+            // including every redirect and the exact title selected on the TV.
+            if (forVodShare && (!VodCatalog.IsApi(url) ||
+                !await OnlineAvailability.IsPublicAsync(url, token).ConfigureAwait(false)))
+                throw new InvalidDataException("电视只能读取公开的 HTTPS 点播目录。");
             if (Ends(url, ".mp4")) return Single(url, live);
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.UserAgent.ParseAdd("MiTVCast/1.0");
@@ -132,6 +147,8 @@ internal static class OnlineFeed
                 var next = Link(url, response.Headers.Location?.OriginalString ?? "");
                 if (next == null || redirects >= 3 || url.Scheme == "https" && next.Scheme != url.Scheme)
                     throw new InvalidDataException("订阅跳转无效，请使用最终地址。");
+                if (forVodShare && Parameter(next, "ids") != Parameter(url, "ids"))
+                    throw new InvalidDataException("点播详情已变更，请重新选择。");
                 url = next;
                 continue;
             }
@@ -153,7 +170,7 @@ internal static class OnlineFeed
             }
             token.ThrowIfCancellationRequested();
             var body = new UTF8Encoding(false, true).GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-            return Parse(url, body, live, token);
+            return Parse(url, body, live, token, forVodShare);
         }
     }
 
@@ -177,13 +194,16 @@ internal static class OnlineFeed
     private static OnlineEntry[] Single(Uri url, bool live, bool isHls = false) =>
         new[] { new OnlineEntry(Fallback(url, live), "", url, isHls: isHls) };
 
-    private static IReadOnlyList<OnlineEntry> Parse(Uri url, string body, bool live, CancellationToken token)
+    internal static IReadOnlyList<OnlineEntry> Parse(Uri url, string body, bool live, CancellationToken token,
+        bool forVodShare = false)
     {
         body = body.TrimStart('\uFEFF').Trim();
+        if (forVodShare && (live || !body.StartsWith("{", StringComparison.Ordinal)))
+            throw new InvalidDataException("未返回点播目录。");
         if (body.StartsWith("{", StringComparison.Ordinal) && live)
             throw new InvalidDataException("请在「在线影视」中添加点播配置。");
         var entries = body.StartsWith("{", StringComparison.Ordinal)
-            ? Catalog(url, body, token) : Playlist(url, body, live, token);
+            ? Catalog(url, body, token, forVodShare) : Playlist(url, body, live, token);
         if (entries.Count == 0)
             throw new InvalidDataException(live ? "没有找到可用频道，请检查 M3U 订阅。" :
                 "没有找到可用片源，请使用 MP4、M3U8、M3U 或能直接播放的 Type 1 接口。");
@@ -299,7 +319,7 @@ internal static class OnlineFeed
     private static Uri? WithQuery(Uri url, string query, params string[] replaced)
     {
         var keep = url.Query.TrimStart('?').Split('&').Where(p => p.Length > 0 &&
-            !replaced.Contains(p.Split('=')[0], StringComparer.OrdinalIgnoreCase));
+            !replaced.Contains(Uri.UnescapeDataString(p.Split('=')[0]), StringComparer.OrdinalIgnoreCase));
         return ValidUrl(url.GetLeftPart(UriPartial.Path) + "?" + string.Join("&", keep.Concat(new[] { query })));
     }
 
@@ -307,24 +327,52 @@ internal static class OnlineFeed
     {
         if (!api.IsAbsoluteUri || ValidUrl(api.OriginalString) == null || string.IsNullOrWhiteSpace(keyword) ||
             keyword.Length > 256 || keyword.Any(char.IsControl)) return null;
-        try { return WithQuery(api, "wd=" + Uri.EscapeDataString(keyword.Trim()), "wd", "pg", "ac", "ids"); }
+        try
+        {
+            string prefix = VodCatalog.IsApi(api) ? "ac=list&pg=1&" : "";
+            return WithQuery(api, prefix + "wd=" + Uri.EscapeDataString(keyword.Trim()), "wd", "pg", "ac", "ids");
+        }
         catch (UriFormatException) { return null; }
     }
 
-    private static IReadOnlyList<OnlineEntry> Catalog(Uri url, string text, CancellationToken token)
+    internal static string? Parameter(Uri url, string key)
+    {
+        foreach (var pair in url.Query.TrimStart('?').Split('&'))
+        {
+            int split = pair.IndexOf('=');
+            if (split > 0 && Uri.UnescapeDataString(pair.Substring(0, split)).Equals(key, StringComparison.OrdinalIgnoreCase))
+                return Uri.UnescapeDataString(pair.Substring(split + 1));
+        }
+        return null;
+    }
+
+    private const int MaxPages = 10000;
+
+    internal static Uri? SiteDetail(Uri api, string id) =>
+        WithQuery(api, "ac=detail&ids=" + Uri.EscapeDataString(id), "ac", "ids", "pg", "wd");
+
+    internal static Uri? SitePage(Uri api, int number) =>
+        number is < 1 or > MaxPages || !api.IsAbsoluteUri || ValidUrl(api.OriginalString) == null ||
+        Parameter(api, "ids") != null ? null :
+        WithQuery(api, "pg=" + number.ToString(CultureInfo.InvariantCulture), "pg");
+
+    private static IReadOnlyList<OnlineEntry> Catalog(Uri url, string text, CancellationToken token, bool forVodShare)
     {
         var parser = new JavaScriptSerializer { MaxJsonLength = MaxBytes, RecursionLimit = 16 };
         if (parser.DeserializeObject(text) is not Fields data)
             throw new InvalidDataException("无法读取点播配置。");
         var items = new List<OnlineEntry>();
-        void Add(string name, string group, Uri? address, bool folder, bool isSite = false)
+        void Add(string name, string group, Uri? address, bool folder, bool isSite = false,
+            bool episode = false, bool pager = false)
         {
             if (address == null || name.Length == 0) return;
             if (items.Count >= MaxItems) throw TooLarge();
-            items.Add(new OnlineEntry(Label(name), Label(group), address, folder, isSite));
+            items.Add(new OnlineEntry(Label(name), Label(group), address, folder, isSite,
+                isEpisode: episode, isPage: pager));
         }
         if (data.TryGetValue("sites", out var sites) && sites is object[] sourceList)
         {
+            if (forVodShare) throw new InvalidDataException("未返回点播目录。");
             foreach (var site in sourceList.OfType<Fields>())
             {
                 token.ThrowIfCancellationRequested();
@@ -337,17 +385,25 @@ internal static class OnlineFeed
             return items;
         }
         if (!data.TryGetValue("list", out var list) || list is not object[] rows) return items;
-        bool detail = url.Query.TrimStart('?').Split('&').Any(p => p.StartsWith("ids=", StringComparison.OrdinalIgnoreCase));
+        string? selected = Parameter(url, "ids");
+        bool detail = selected != null;
+        bool explicitList = forVodShare || Parameter(url, "ac") == "list";
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in rows.OfType<Fields>())
         {
             token.ThrowIfCancellationRequested();
             string name = Label(Field(row, "vod_name"));
             string group = Label(Field(row, "type_name"));
             string id = Field(row, "vod_id"), links = Field(row, "vod_play_url");
-            if (name.Length == 0) continue;
-            if (links.Length == 0 && !detail && id.Length is > 0 and <= 128)
+            // Older local-only providers omit the ID in a singleton response.
+            // A remote catalog must positively identify the selected record.
+            if (detail && (selected == "" || id != selected && (forVodShare || id != "" || rows.Length != 1))) continue;
+            if (name.Length == 0 && !detail) continue;
+            if (!detail && (links.Length == 0 || explicitList || rows.Length > 1 && id.Length > 0))
             {
-                var target = WithQuery(url, "ac=detail&ids=" + Uri.EscapeDataString(id), "ac", "ids", "pg", "wd");
+                if (id.Length is 0 or > 128 || !seen.Add(id) || id.Any(c =>
+                    !(c is >= '0' and <= '9' or >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '-' or '.' or '_'))) continue;
+                var target = SiteDetail(url, id);
                 Add(name, group, target, true);
                 continue;
             }
@@ -356,23 +412,35 @@ internal static class OnlineFeed
             int index = 0;
             foreach (string source in links.Split(new[] { "$$$" }, StringSplitOptions.None))
             {
-                string category = sources.Length > 1 && index < sources.Length ? Label(sources[index]) : group;
+                string category = index < sources.Length ? Label(sources[index]) : "";
                 index++;
-                foreach (string part in source.Split('#'))
+                if (category.Length == 0) category = detail ? $"线路 {index}" : group;
+                var parts = source.Split(new[] { '#' }, StringSplitOptions.RemoveEmptyEntries);
+                int number = 0;
+                foreach (string part in parts)
                 {
+                    number++;
                     token.ThrowIfCancellationRequested();
                     int split = part.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
                         part.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? -1 : part.IndexOf('$');
                     string episode = split > 0 ? Label(part.Substring(0, split)) : "";
                     var address = Link(url, part.Substring(split + 1).Trim());
                     if (address == null || !Direct(address)) continue;
-                    Add(episode.Length == 0 || episode == name ? name : name + " · " + episode, category, address, false);
+                    string fallback = parts.Length == 1 && name != "" ? name : $"第 {number} 集";
+                    Add(episode.Length == 0 ? fallback : episode, category, address, false, episode: true);
                 }
             }
+            if (detail) break;
         }
-        if (!detail && items.Count > 0 && int.TryParse(Field(data, "page"), out int page) &&
-            int.TryParse(Field(data, "pagecount"), out int total) && page > 0 && page < total)
-            Add("下一页", "", WithQuery(url, "pg=" + (page + 1).ToString(CultureInfo.InvariantCulture), "pg"), true);
+        if (!detail && items.Count > 0 && int.TryParse(Field(data, "pagecount"), out int total) && total > 1)
+        {
+            total = Math.Min(total, MaxPages);
+            if (!int.TryParse(Field(data, "page"), out int page)) int.TryParse(Parameter(url, "pg"), out page);
+            page = Math.Min(total, Math.Max(1, page));
+            if (page < total && items.Count < MaxItems)
+                Add("下一页", "", SitePage(url, page + 1), true, pager: true);
+            foreach (var item in items) { item.Page = page; item.PageCount = total; }
+        }
         return items;
     }
 }

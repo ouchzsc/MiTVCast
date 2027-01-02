@@ -185,21 +185,37 @@ internal static class OnlineShelfTests
                 "{\"vod_name\":\"城市\",\"vod_id\":42}]}");
             await WaitFor(() => !shelf.Checking);
             var visible = shelf.Entries.Items.Cast<OnlineEntry>().ToArray();
-            check(Probed("/one.mp4", "/two.m3u8") && visible.Length == 3 && visible.Count(i => i.IsFolder) == 2 &&
+            check(Probed("/one.mp4", "/two.m3u8") && visible.Length == 2 && visible.Count(i => i.IsFolder) == 1 &&
+                shelf.Pager.IsVisible && shelf.NextPage.IsEnabled && !shelf.PreviousPage.IsEnabled &&
                 visible.Any(i => !i.IsFolder && i.Url.AbsolutePath == "/two.m3u8") &&
-                !server.Pending(), "VOD refresh checks only direct episodes, preserving detail and next-page folders");
+                !server.Pending(), "VOD refresh checks only direct episodes, preserving details and a separate pager");
             shelf.ShowHidden.IsChecked = true;
             check(shelf.Entries.Items.Count == 1 && shelf.Entries.SelectedItem is OnlineEntry hidden &&
                 hidden.Url.AbsolutePath == "/one.mp4", "the hidden view lists only the unavailable VOD episode");
             shelf.ShowHidden.IsChecked = false;
             probes = new ConcurrentBag<string>();
             shelf.Search.Text = "山城";
-            check(shelf.SiteSearch.IsVisible && shelf.Entries.Items.Count == 0, "Type 1 offers an explicit search beyond this page");
+            check(shelf.SiteSearch.IsVisible && shelf.Entries.Items.Count == 2 && !server.Pending(),
+                "typing a remote search keeps this page until the user submits");
             Click(shelf.SiteSearch);
-            await Reply("{\"list\":[{\"vod_name\":\"山城夜色\",\"vod_play_url\":\"night.mp4\"}]}");
-            check(shelf.Entries.SelectedItem is OnlineEntry { Title: "山城夜色" }, "site search opens a new result set");
+            await Reply("{\"page\":1,\"pagecount\":2,\"list\":[{\"vod_name\":\"山城夜色\",\"vod_id\":23}]}");
+            check(shelf.Entries.SelectedItem is OnlineEntry { Title: "山城夜色" } && shelf.Search.Text == "山城" &&
+                shelf.ClearSearch.IsVisible && shelf.NextPage.IsEnabled, "site search keeps the search term in the field");
+            Click(shelf.NextPage);
+            await Reply("{\"page\":2,\"pagecount\":2,\"list\":[{\"vod_name\":\"山城之春\",\"vod_id\":24}]}");
+            check(shelf.PreviousPage.IsEnabled && !shelf.NextPage.IsEnabled && shelf.Search.Text == "山城" &&
+                shelf.PageLabel.Text == "2 / 2", "site search preserves the term and pager on the final page");
+            Click(DeviceHomeTests.Descendants<Button>(shelf.Entries).Single(b =>
+                b.Name == "OpenEntry" && b.DataContext is OnlineEntry { IsFolder: true }));
+            await Reply("{\"list\":[{\"vod_id\":24,\"vod_play_url\":\"第一集$a.mp4#第二集$b.m3u8\"}]}");
+            check(shelf.Entries.SelectedItem is OnlineEntry { Title: "第一集", PlaybackTitle: "山城之春 · 第一集" } &&
+                !shelf.SiteSearch.IsVisible, "compact episode cards retain series names in the player and TV handoff");
             Click(shelf.ReturnButton);
+            await Reply("{\"page\":2,\"pagecount\":2,\"list\":[{\"vod_name\":\"山城之春\",\"vod_id\":24}]}");
+            check(shelf.Search.Text == "山城" && shelf.PageLabel.Text == "2 / 2", "back restores the selected search page");
+            Click(shelf.ClearSearch);
             await Reply("{\"list\":[{\"vod_name\":\"海岸来信\",\"vod_play_url\":\"one.mp4\"}]}");
+            check(shelf.Search.Text == "" && !shelf.Pager.IsVisible, "clearing search restores the original site");
             Click(shelf.ReturnButton);
             await Reply(catalog);
             check(shelf.Entries.Items.Count == 1 && shelf.Title.Text == "暮色剧场", "back returns to the parent catalog");
@@ -277,6 +293,32 @@ internal static class OnlineShelfTests
             await WaitFor(() => shelf.Reload.IsEnabled && shelf.Entries.Items.Count == 3);
             check(shelf.Title.Text == "新片单" && new OnlineSubscriptions(directory, false).Read().Single().Playlist != null,
                 "editing the name retains the original imported list and never writes the hidden filter");
+            Click(shelf.ReturnButton);
+            string large = string.Concat(Enumerable.Range(1, 10000).Select(i =>
+                $"#EXTINF:-1 group-title=\"自然\",山野纪行 {i}\nhttps://example.invalid/{i}.mp4\n"));
+            new OnlineSubscriptions(directory, false).Save(new[] {
+                OnlineSubscription.Import("纪录片精选", large, false),
+                new OnlineSubscription("云端剧场", new Uri("https://example.invalid/api.php/provide/vod/"))
+            });
+            Open("vod");
+            await WaitFor(() => shelf.Reload.IsEnabled && shelf.Entries.Items.Count == 10000);
+            var grid = DeviceHomeTests.Descendants<OnlineGrid>(shelf.Entries).Single();
+            check(grid.Children.Count > 0 && grid.Children.Count < 100 && shelf.ShareButton.IsVisible,
+                "large catalogs only realize visible cards and offer TV browsing for eligible subscriptions");
+            shelf.Entries.ScrollIntoView(shelf.Entries.Items[9999]);
+            await WaitFor(() => shelf.Entries.ItemContainerGenerator.ContainerFromIndex(9999) != null);
+            window.Width = window.MinWidth;
+            Layout();
+            check(grid.Children.Count < 100 && grid.VerticalOffset > 0, "compact grid preserves scroll position on resize");
+            shelf.Search.Text = "纪行 10000";
+            Layout();
+            check(shelf.Entries.Items.Count == 1 && grid.VerticalOffset == 0, "filtering resets the virtual grid at the last row");
+            Click(shelf.ShareButton);
+            check(shelf.SharePanel.IsVisible && shelf.ShareSources.Children.Count == 1 && !shelf.PageContent.IsEnabled &&
+                shelf.Share?.Enabled == false, "opening TV browsing lists only eligible sources and never grants access");
+            Click(shelf.ShareClose);
+            check(!shelf.SharePanel.IsVisible && shelf.PageContent.IsEnabled && !File.Exists(Path.Combine(directory,"vod-share.bin")),
+                "closing the TV picker leaves sharing disabled and browsing enabled");
         }
         finally
         {

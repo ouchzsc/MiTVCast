@@ -56,8 +56,9 @@ internal static class OnlineCastShelfTests
 
             // Live streams must never expose seek, even if the TV reports a duration.
             await State("PLAYING", duration: live ? 1800 : 0);
-            await WaitFor(() => window.OnlineRemote.IsVisible);
-            check(window.DialogTitle.Text.Contains("已开始播放") && window.DialogCopy.Text.Contains(entry.Title) &&
+            await WaitFor(() => window.OnlineToggle.IsVisible);
+            check(window.OnlineStatus.Text.Contains("正在播放") && window.OnlineNow.Text.Contains(entry.Title) &&
+                !window.DialogShade.IsVisible && window.PageStack.IsEnabled && shelf.Entries.IsEnabled &&
                 window.OnlineToggle.IsVisible &&
                 Equals(window.OnlineToggle.Content, "暂停") && window.OnlineStop.IsVisible &&
                 !window.OnlineForward.IsVisible && !window.OnlineBack.IsVisible && !window.OnlineTimeline.IsVisible,
@@ -68,6 +69,26 @@ internal static class OnlineCastShelfTests
                 await WaitFor(() => window.OnlineForward.IsVisible && window.OnlineBack.IsVisible);
                 DeviceHomeTests.Capture((FrameworkElement)VisualTreeHelper.GetChild(window, 0),
                     Path.Combine(folder, "online-tv-remote.jpg"));
+                Click(Cast());
+                Click(window.DialogOptions.Children.OfType<Button>().Single(b =>
+                    b.ToolTip.ToString().Contains(other.Target.Control.Authority)));
+                check(window.DialogTitle.Text == "正在控制另一台电视" && window.OnlineBar.IsVisible,
+                    "a different TV cannot displace an existing session");
+                Click(window.Dismiss);
+                Click(Cast());
+                Click(TV());
+                using (var reconnect = await tv.AcceptAsync(new JavaScriptSerializer().Serialize(
+                    new { op = "hello", version = 1, receiverID = tv.ID, onlineCast = 1 })))
+                {
+                    var retry = new TVMessage(await reconnect.ReadAsync());
+                    check(retry.Text("id") != id && Equals(window.OnlineDisconnect.Content, "取消等待") &&
+                        !window.OnlineRemote.IsVisible && shelf.Entries.IsEnabled,
+                        "the original control is parked until the replacement acknowledges loading");
+                    Click(window.OnlineDisconnect);
+                }
+                await peer.SynchronizeAsync();
+                check(window.OnlineTimeline.IsVisible && window.OnlineToggle.IsVisible,
+                    "cancelling a replacement returns to the original control without stopping playback");
 
                 var timeline = window.OnlineTimeline;
                 var track = (Track)timeline.Template.FindName("PART_Track", timeline);
@@ -81,7 +102,7 @@ internal static class OnlineCastShelfTests
                 timeline.Value = 611;
                 await State("PLAYING", 61);
                 await peer.SynchronizeAsync(); // Also fails on any premature seek.
-                check(timeline.Value == 611 && window.OnlinePosition.Text == "10:11  /  30:00",
+                check(timeline.Value == 611 && window.OnlinePosition.Text == "10:11" && window.OnlineDuration.Text == "30:00",
                     "TV progress cannot overwrite a local drag preview");
                 EndDrag();
                 await ExpectCommand("seek", 611);
@@ -123,8 +144,8 @@ internal static class OnlineCastShelfTests
             await Command(window.OnlineStop, "stop");
             await State("STOPPED");
             await WaitFor(() => !window.OnlineRemote.IsVisible);
-            check(window.DialogShade.IsVisible && window.Dismiss.IsVisible && !window.PageStack.IsEnabled,
-                "TV stop hides controls but keeps the dialog open until dismissed");
+            check(!window.DialogShade.IsVisible && !window.OnlineBar.IsVisible && window.PageStack.IsEnabled,
+                "TV stop removes the inline controls and keeps the catalog usable");
         }
         string hello = new JavaScriptSerializer().Serialize(new { op = "hello", version = 1, receiverID = tv.ID, onlineCast = 1 });
         try
@@ -165,14 +186,17 @@ internal static class OnlineCastShelfTests
                 check((bool)load["live"] == live && (string)load["url"] == entry.Url.AbsoluteUri &&
                     (string)load["title"] == entry.Title, "specific same-name receiver receives only the clicked item");
                 await peer.SendAsync(new { op = "onlineState", id, state = "TRANSITIONING", elapsed = 0, duration = 0, error = "" });
-                await WaitFor(() => window.DialogTitle.Text.Contains("正在加载"));
-                check(!window.OnlineRemote.IsVisible, "no remote controls before matching TV playback");
+                await WaitFor(() => window.OnlineStatus.Text.Contains("正在缓冲"));
+                check(window.OnlineBar.IsVisible && !window.OnlineToggle.IsVisible && window.OnlineStop.IsVisible &&
+                    !window.OnlineTimeline.IsVisible && !window.DialogShade.IsVisible,
+                    "buffering retains stop and disconnect in the bar and disables pause or seek");
                 if (live)
                 {
-                    Click(window.Dismiss);
+                    Click(window.OnlineDisconnect);
+                    check(!window.OnlineBar.IsVisible && shelf.Entries.IsEnabled, "disconnect returns to browsing");
                     Click(Cast());
                     await Task.Delay(60);
-                    check(window.DialogTitle.Text == "选择电视播放", "cancelled transfer cannot replace a later picker");
+                    check(window.DialogTitle.Text == "选择播放电视", "cancelled transfer cannot replace a later picker");
                     Click(TV());
                     using var old = await tv.AcceptAsync();
                     await WaitFor(() => window.DialogCopy.Text.Contains("升级"));
@@ -188,9 +212,8 @@ internal static class OnlineCastShelfTests
                     await VerifyRemote(channel, current, entry, live);
                 }
                 else await VerifyRemote(peer, id, entry, live);
-                Click(window.Dismiss);
                 check(shelf.Entries.SelectedItem == entry && !window.DialogShade.IsVisible && shelf.Browser.IsVisible,
-                    "dismissing a handoff keeps the current row and list");
+                    "finishing a handoff keeps the current card and list");
                 Click(shelf.ReturnButton);
             }
         }

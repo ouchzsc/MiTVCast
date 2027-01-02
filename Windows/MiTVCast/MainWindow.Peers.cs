@@ -134,6 +134,8 @@ public partial class MainWindow
     {
         bool enabled = peers?.Enabled == true;
         SetLibraryPaused(!enabled);
+        UpdateVodShare();
+        if (!enabled) DisconnectOnline();
         RenderHomeState();
         PeersButton.Foreground = (Brush)FindResource(enabled ? "Mint" : "Muted");
         PeersButton.ToolTip = enabled ? "局域网电脑默认可控制和更新本机 MiTVCast。关闭窗口后将在系统托盘运行。" : "电脑互控已关闭";

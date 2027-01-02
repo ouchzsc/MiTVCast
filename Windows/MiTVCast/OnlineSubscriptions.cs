@@ -10,6 +10,7 @@ namespace MiTVCast;
 internal sealed class OnlineSubscription
 {
     public string Name { get; }
+    public bool IsLocal => Playlist != null;
     internal Uri Url { get; }
     internal string? Playlist { get; }
 

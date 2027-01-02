@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
@@ -27,6 +28,8 @@ public partial class OnlineShelf : UserControl
     private Uri? site;
     private bool live, updating, confirmRemove;
     private int editIndex = -1;
+    private int currentPage;
+    public bool IsLive => live;
 
     public OnlineShelf() => InitializeComponent();
 
@@ -43,22 +46,21 @@ public partial class OnlineShelf : UserControl
         var card = live ? HomeDevice.Live : HomeDevice.Vod;
         Heading.Text = card.Name;
         Artwork.Source = new BitmapImage(new Uri(card.Art));
-        EmptyTitle.Text = live ? "暂无频道" : "暂无影片";
-        Guide.Text = live ? "支持 M3U 频道列表或 M3U8 直播地址。" :
-            "支持 MP4、M3U8、M3U 片单或可直接播放的 TVBox Type 1 接口。";
-        Hint.Text = Guide.Text;
+        EmptyTitle.Text = live ? "添加第一个频道" : "添加第一部影片";
+        Hint.Text = live ? "添加 M3U 频道列表，也可以直接播放 M3U8 直播。" :
+            "添加 MP4、M3U8、M3U 片单或 TVBox 纯数据接口。";
+        SetBackLabel();
         storage = new OnlineSubscriptions(folder, live);
         try { sources = storage.Read(); }
         catch (Exception error) when (OnlineSubscriptions.IsStorageError(error))
         {
             EmptyTitle.Text = "无法读取订阅";
             Hint.Text = "请确认正在使用保存订阅的 Windows 账户，并检查本机文件权限。";
-            Start.Visibility = Visibility.Collapsed;
+            EmptyTools.Visibility = Visibility.Collapsed;
             Empty.Visibility = Visibility.Visible;
-            ReturnButton.Content = "‹  选择设备";
             return;
         }
-        Start.Visibility = Visibility.Visible;
+        EmptyTools.Visibility = Visibility.Visible;
         Bind(0);
     }
 
@@ -67,6 +69,9 @@ public partial class OnlineShelf : UserControl
         CancelRequest();
         history.Clear();
         storage = null;
+        ManageMenu.IsOpen = Groups.IsDropDownOpen = false;
+        CloseShare();
+        ShareButton.Visibility = Visibility.Collapsed;
         page = site = null;
         imported = retryGroup = null;
         Address.Clear();
@@ -95,11 +100,20 @@ public partial class OnlineShelf : UserControl
     {
         imported = null;
         Editor.Visibility = Visibility.Collapsed;
+        PageContent.IsEnabled = true;
+        UpdateShare();
         Address.Clear();
         LabelBox.Clear();
         Empty.Visibility = VisibleIf(sources.Count == 0);
         Browser.Visibility = Tools.Visibility = VisibleIf(sources.Count > 0);
-        ReturnButton.Content = history.Count == 0 ? "‹  选择设备" : "‹  上一级";
+        SetBackLabel();
+    }
+
+    private void SetBackLabel()
+    {
+        var label = history.Count == 0 ? "返回选择设备" : "上一级";
+        AutomationProperties.SetName(ReturnButton, label);
+        ReturnButton.ToolTip = label + "  Esc";
     }
 
     private static Visibility VisibleIf(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
@@ -108,12 +122,12 @@ public partial class OnlineShelf : UserControl
         if (!updating) SelectSource();
     }
 
-    private void SelectSource()
+    private void SelectSource(bool checkLinks = false)
     {
         history.Clear();
         page = site = null;
         CancelRequest();
-        if (Sources.SelectedItem is OnlineSubscription source) Load(source.Url, source.Name);
+        if (Sources.SelectedItem is OnlineSubscription source) Load(source.Url, source.Name, checkLinks: checkLinks);
         else
         {
             items = Array.Empty<OnlineEntry>();
@@ -132,7 +146,7 @@ public partial class OnlineShelf : UserControl
         previous?.Cancel();
         hidden.Clear();
         ShowHidden.Visibility = HealthStatus.Visibility = Visibility.Collapsed;
-        HealthStatus.Text = "";
+        Progress.Text = HealthStatus.Text = "";
         ShowHidden.IsChecked = false;
     }
 
@@ -145,7 +159,7 @@ public partial class OnlineShelf : UserControl
         retryGroup = group;
         page = link;
         Title.Text = name;
-        ReturnButton.Content = history.Count == 0 ? "‹  选择设备" : "‹  上一级";
+        SetBackLabel();
         SiteSearch.Visibility = VisibleIf(site != null);
         SiteSearch.IsEnabled = false;
         // A previously recognized direct HLS address is itself the item to
@@ -159,8 +173,7 @@ public partial class OnlineShelf : UserControl
         Search.Text = query;
         Search.IsEnabled = Reload.IsEnabled = false;
         Groups.ItemsSource = Entries.ItemsSource = null;
-        GroupHeading.Visibility = Groups.Visibility = Visibility.Collapsed;
-        Count.Text = "";
+        Pager.Visibility = Filters.Visibility = Groups.Visibility = Visibility.Collapsed;
         updating = false;
         ShowStatus("正在读取…");
         try
@@ -171,13 +184,34 @@ public partial class OnlineShelf : UserControl
                 ? await Task.Run(() => OnlineFeed.Imported(playlist, television, request.Token), request.Token)
                 : await OnlineFeed.LoadAsync(link, live, request.Token));
             if (pending != request) return;
-            items = result;
+            var first = result.FirstOrDefault();
+            currentPage = first?.Page ?? 0;
+            var total = first?.PageCount ?? 0;
+            if (source != null && source.Url == link && result.Count == 1 &&
+                first is { IsFolder: false, IsEpisode: false } && first.Url == link)
+                items = new[] { new OnlineEntry(source.Name, first.Group, link, isHls: first.IsHls) };
+            else items = result.Where(item => !item.IsPage).ToArray();
+            if (OnlineFeed.Parameter(link, "ids") != null)
+            {
+                foreach (var episode in items.Where(i => i.IsEpisode && i.Title != name))
+                    episode.PlaybackTitle = name + " · " + episode.Title;
+            }
+            // A Type 1 endpoint can be entered directly, without a parent sites.json.
+            if (site == null && history.Count == 0 && (total > 1 || items.Any(i => i.IsFolder && !i.IsSite)))
+                site = link;
+            SiteSearch.Visibility = VisibleIf(site != null);
+            Pager.Visibility = VisibleIf(currentPage > 0 && total > 1);
+            PageLabel.Text = $"{currentPage} / {total}";
+            PreviousPage.IsEnabled = currentPage > 1;
+            NextPage.IsEnabled = currentPage < total;
             retryGroup = null;
-            var groups = items.Select(i => i.Group).Where(s => s.Length > 0)
+            var groups = items.Where(i => !i.IsSite).Select(i => i.Group).Where(s => s.Length > 0)
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             updating = true;
-            GroupHeading.Visibility = Groups.Visibility = VisibleIf(groups.Count > 0);
-            groups.Insert(0, "全部");
+            Groups.Visibility = VisibleIf(groups.Count > 0);
+            Filters.Visibility = VisibleIf(items.Count > 1 || site != null || items.Any(i => i.IsSite) || query.Length > 0);
+            SearchHint.Text = site != null ? "输入片名，按回车搜索" : live ? "搜索频道" : "搜索当前列表";
+            groups.Insert(0, "全部分组");
             Groups.ItemsSource = groups;
             Groups.SelectedIndex = group == null ? 0 : Math.Max(0, groups.IndexOf(group));
             updating = false;
@@ -188,7 +222,11 @@ public partial class OnlineShelf : UserControl
         catch (Exception ex)
         {
             if (pending == request)
+            {
+                Filters.Visibility = VisibleIf(site != null);
+                UpdateSearchControls();
                 ShowStatus(ex is InvalidDataException ? ex.Message : "读取失败，请检查订阅地址或网络。", true);
+            }
         }
         finally
         {
@@ -197,7 +235,7 @@ public partial class OnlineShelf : UserControl
                 pending = null;
                 Reload.IsEnabled = true;
                 Search.IsEnabled = items.Count > 0 || site != null;
-                SiteSearch.IsEnabled = site != null;
+                UpdateSearchControls();
             }
         }
     }
@@ -225,10 +263,12 @@ public partial class OnlineShelf : UserControl
                 ShowHidden.Visibility = Visibility.Visible;
                 Filter(Entries.SelectedIndex, preserveSelection: true);
             }
-            var progress = !finished ? $"正在检查 {completed}/{links.Length}" :
-                completed < links.Length ? $"已检查 {completed}/{links.Length}" : "检查完成";
-            HealthStatus.Text = suppressed == 0 ? progress : $"{progress} · 已隐藏 {suppressed} 项";
-            HealthStatus.Visibility = Visibility.Visible;
+            Progress.Text = finished ? "" : $"检测中 {completed}/{links.Length}";
+            HealthStatus.Text = suppressed > 0 ? SuppressedLabel(suppressed) :
+                finished ? $"已检查 {completed} 个地址" : "";
+            if (finished && completed < links.Length)
+                HealthStatus.Text += $"  ·  {links.Length - completed} 个地址暂时无法确认，已保留";
+            HealthStatus.Visibility = VisibleIf(HealthStatus.Text.Length > 0);
         }
         async Task Worker()
         {
@@ -259,9 +299,14 @@ public partial class OnlineShelf : UserControl
     }
 
     private bool IsHidden(OnlineEntry item) => !item.IsFolder && hidden.Contains(item.Url.AbsoluteUri);
+    private string SuppressedLabel(int count) =>
+        ShowHidden.IsChecked == true ? $"仅显示 {count} 项失效内容" : $"已隐藏 {count} 项失效内容";
+
     private void HiddenChanged(object sender, RoutedEventArgs e)
     {
-        if (hidden.Count > 0) Filter(0);
+        if (hidden.Count == 0) return;
+        HealthStatus.Text = SuppressedLabel(items.Count(IsHidden));
+        Filter(0);
     }
 
     private void ShowStatus(string message, bool retry = false)
@@ -273,10 +318,36 @@ public partial class OnlineShelf : UserControl
 
     private void FilterChanged(object sender, RoutedEventArgs e)
     {
-        if (!updating && items.Count > 0) Filter(0);
+        if (updating) return;
+        if (items.Count > 0) Filter(0);
+        else UpdateSearchControls();
+    }
+
+    private string RemoteQuery => site != null && page != null ? OnlineFeed.Parameter(page, "wd") ?? "" : "";
+
+    private void UpdateSearchControls()
+    {
+        SearchHint.Visibility = VisibleIf(Search.Text.Length == 0);
+        ClearSearch.Visibility = VisibleIf(Search.Text.Length > 0 || RemoteQuery.Length > 0);
+        SiteSearch.IsEnabled = pending == null && site != null && Search.Text.Trim().Length > 0;
     }
 
     private string? ActiveGroup => Groups.SelectedIndex > 0 ? Groups.SelectedItem as string : null;
+    private void PageClick(object sender, RoutedEventArgs e)
+    {
+        if (pending != null || page == null || currentPage < 1) return;
+        var link = OnlineFeed.SitePage(page, currentPage + (sender == NextPage ? 1 : -1));
+        if (link == null) { ShowStatus("无法读取此页，请检查来源地址。"); return; }
+        Load(link, Title.Text, RemoteQuery);
+    }
+
+    private void ClearSearchClick(object sender, RoutedEventArgs e)
+    {
+        Search.Clear();
+        if (RemoteQuery.Length > 0 && history.Count > 0) Back();
+        Search.Focus();
+    }
+
     private void SearchKey(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Enter || site == null) return;
@@ -292,13 +363,13 @@ public partial class OnlineShelf : UserControl
         var link = OnlineFeed.SiteSearch(site, keyword);
         if (link == null) { ShowStatus("请缩短搜索词后重试。"); return; }
         if (history.Count >= 64) { ShowStatus("请先返回上一级。"); return; }
-        history.Push((page, Title.Text, "", ActiveGroup, 0, site));
-        Load(link, "搜索 · " + keyword);
+        if (RemoteQuery.Length == 0) history.Push((page, Title.Text, "", ActiveGroup, 0, site));
+        Load(link, Title.Text, keyword);
     }
 
     private void Filter(int index, bool preserveSelection = false)
     {
-        string query = Search.Text.Trim();
+        string query = site != null ? "" : Search.Text.Trim();
         var group = ActiveGroup;
         bool showHidden = ShowHidden.IsChecked == true;
         var selected = preserveSelection ? Entries.SelectedItem as OnlineEntry : null;
@@ -306,7 +377,7 @@ public partial class OnlineShelf : UserControl
             (group == null || string.Equals(group, i.Group, StringComparison.OrdinalIgnoreCase)) &&
             i.Title.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
         Entries.ItemsSource = matches;
-        Count.Text = live ? $"{matches.Length} 个频道" : $"共 {matches.Length} 项";
+        UpdateSearchControls();
         ShowStatus(matches.Length > 0 ? "" : !showHidden && hidden.Count > 0
             ? "当前没有可显示的内容，可查看已隐藏的条目或再次刷新。" : "没有匹配的内容，换个关键词或分组试试。");
         if (matches.Length > 0)
@@ -315,7 +386,6 @@ public partial class OnlineShelf : UserControl
             else Entries.SelectedIndex = Math.Min(Math.Max(0, index), matches.Length - 1);
             if (!preserveSelection) Entries.ScrollIntoView(Entries.SelectedItem);
         }
-        if (site != null) SiteSearch.IsEnabled = query.Length > 0;
     }
 
     private void EntryClick(object sender, RoutedEventArgs e)
@@ -340,7 +410,9 @@ public partial class OnlineShelf : UserControl
 
     private void ListKey(object sender, KeyEventArgs e)
     {
-        if (e.OriginalSource is Button || e.Key is not (Key.Enter or Key.Space) ||
+        if (e.OriginalSource is Button) return;
+        if (OnlineGrid.Navigate(Entries, e.Key)) { e.Handled = true; return; }
+        if (e.Key is not (Key.Enter or Key.Space) ||
             Entries.SelectedItem is not OnlineEntry entry) return;
         e.Handled = true;
         if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Shift) RequestCast(entry);
@@ -359,13 +431,13 @@ public partial class OnlineShelf : UserControl
                 return;
             }
             history.Push((page, Title.Text, Search.Text, ActiveGroup, Entries.SelectedIndex, site));
-            if (item.IsSite) site = item.Url;
+            site = item.IsSite ? item.Url : null;
             Load(item.Url, item.Title);
             return;
         }
 
         var player = live ? new OnlinePlayer(item, Entries.Items.Cast<OnlineEntry>().Where(i => !i.IsFolder).ToArray()) :
-            new OnlinePlayer(item.Url, item.Title, false);
+            new OnlinePlayer(item.Url, item.PlaybackTitle, false);
         player.Owner = Window.GetWindow(this);
         player.ShowDialog();
         if (player.CurrentChannel is { } tuned && Entries.Items.Contains(tuned))
@@ -379,7 +451,10 @@ public partial class OnlineShelf : UserControl
     private void ReturnClick(object sender, RoutedEventArgs e) => Back();
     internal void Back()
     {
-        if (Editor.Visibility == Visibility.Visible) { Display(); return; }
+        if (ManageMenu.IsOpen) { ManageMenu.IsOpen = false; Manage.Focus(); return; }
+        if (Groups.IsDropDownOpen) { Groups.IsDropDownOpen = false; return; }
+        if (SharePanel.IsVisible) { CloseShare(); ShareButton.Focus(); return; }
+        if (Editor.IsVisible) { Display(); (sources.Count > 0 ? Manage : Start).Focus(); return; }
         if (history.Count == 0) { home?.Invoke(); return; }
         var last = history.Pop();
         site = last.site;
@@ -389,27 +464,60 @@ public partial class OnlineShelf : UserControl
     private void ReloadClick(object sender, RoutedEventArgs e) => Refresh();
     internal void Refresh()
     {
-        if (Editor.Visibility == Visibility.Visible || pending != null) return;
+        if (!PageContent.IsEnabled || pending != null) return;
         if (page != null) Load(page, Title.Text, Search.Text, ActiveGroup ?? retryGroup, Entries.SelectedIndex, checkLinks: true);
         else Open(live);
+    }
+
+    private void DismissOverlay(object sender, MouseButtonEventArgs e) => Back();
+
+    private void MenuKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        e.Handled = true;
+        Back();
+    }
+
+    private void ManageClick(object sender, RoutedEventArgs e)
+    {
+        if (Sources.SelectedItem is not OnlineSubscription selected) return;
+        Replace.Visibility = VisibleIf(selected.Playlist != null);
+        UpdateSource.Visibility = VisibleIf(selected.Playlist == null);
+        Edit.Content = selected.Playlist == null ? "编辑来源…" : "重命名…";
+        ManageMenu.IsOpen = true;
+        (selected.Playlist == null ? UpdateSource : Replace).Focus();
+    }
+
+    private void UpdateClick(object sender, RoutedEventArgs e)
+    {
+        ManageMenu.IsOpen = false;
+        SelectSource(checkLinks: true);
+    }
+
+    private void RemoveSourceClick(object sender, RoutedEventArgs e)
+    {
+        EditSource(Sources.SelectedIndex);
+        RemoveClick(sender, e);
     }
 
     private void NewClick(object sender, RoutedEventArgs e) => EditSource(-1);
     private void EditClick(object sender, RoutedEventArgs e) => EditSource(Sources.SelectedIndex);
     private void EditSource(int index)
     {
+        ManageMenu.IsOpen = false;
         editIndex = index;
         var previous = index < 0 ? null : sources[index];
         LabelBox.Text = previous?.Name ?? "";
         Address.Text = previous?.Playlist == null ? previous?.Url.AbsoluteUri ?? "" : "";
         SetImport(previous?.Playlist);
         confirmRemove = false;
-        Remove.Content = "移除订阅";
+        Guide.Visibility = NameField.Visibility = SourceField.Visibility = ImportHint.Visibility = Save.Visibility = Visibility.Visible;
+        Remove.Content = "移除来源";
         Remove.Visibility = VisibleIf(index >= 0);
-        EditTitle.Text = previous == null ? "添加订阅" : "编辑订阅";
+        EditTitle.Text = previous == null ? "添加来源" : "编辑来源";
+        Save.Content = previous == null ? "添加" : "保存";
         Error.Text = "";
-        ReturnButton.Content = "‹  返回";
-        Empty.Visibility = Browser.Visibility = Tools.Visibility = Visibility.Collapsed;
+        PageContent.IsEnabled = false;
         Editor.Visibility = Visibility.Visible;
         LabelBox.Focus();
     }
@@ -419,15 +527,20 @@ public partial class OnlineShelf : UserControl
         imported = text;
         SourceKind.Text = text == null ? "订阅或播放地址" : "本地片单";
         Address.Visibility = VisibleIf(text == null);
-        ImportPlaylist.Content = text == null ? "导入本地 M3U" : "更换片单";
-        ImportHint.Text = text == null ? "请只添加可信的 HTTP 或 HTTPS 地址，订阅仅保存在这台电脑。"
+        ImportedInfo.Visibility = VisibleIf(text != null);
+        Guide.Text = text != null ? "在本机保存 M3U 片单副本。" : live ? "使用 HTTP 或 HTTPS 的 M3U 频道列表或 M3U8 直播地址。" :
+            "使用 HTTP 或 HTTPS 的 MP4、M3U8、M3U 片单或 TVBox Type 1 JSON 地址。";
+        ImportHint.Text = text == null ? "请使用有权观看的来源。地址仅保存在本机，订阅中的插件不会运行。"
             : "保存后会在这台电脑上保留片单副本。原文件有更新时，请重新导入。";
     }
 
     private void ImportClick(object sender, RoutedEventArgs e)
     {
+        ManageMenu.IsOpen = false;
         var open = new OpenFileDialog { Title = "选择本地片单", Filter = "M3U 片单|*.m3u;*.m3u8", CheckFileExists = true };
-        if (open.ShowDialog(Window.GetWindow(this)) == true) ImportFile(open.FileName);
+        if (open.ShowDialog(Window.GetWindow(this)) != true) return;
+        if (!Editor.IsVisible) EditSource(sender == Replace ? Sources.SelectedIndex : -1);
+        ImportFile(open.FileName);
     }
 
     internal void ImportFile(string path)
@@ -481,9 +594,14 @@ public partial class OnlineShelf : UserControl
         if (editIndex < 0) return;
         if (!confirmRemove)
         {
-            Error.Text = "仅从这台电脑移除此订阅，再点一次确认。";
+            EditTitle.Text = "移除「" + sources[editIndex].Name + "」？";
+            Guide.Visibility = NameField.Visibility = SourceField.Visibility = ImportHint.Visibility = Save.Visibility = Visibility.Collapsed;
+            Error.Text = sources[editIndex].Playlist == null
+                ? "将从这台电脑移除此来源及订阅地址。"
+                : "将移除此片单的本机副本，原文件会保留。";
             Remove.Content = "确认移除";
             confirmRemove = true;
+            Cancel.Focus();
             return;
         }
         var list = new List<OnlineSubscription>(sources);
@@ -501,6 +619,7 @@ public partial class OnlineShelf : UserControl
             return;
         }
         sources = list;
+        if (!live) Share?.ReloadSources();
         Bind(index);
     }
 }

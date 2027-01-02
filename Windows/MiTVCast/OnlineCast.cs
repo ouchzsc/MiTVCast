@@ -4,7 +4,7 @@ using System.Net;
 namespace MiTVCast;
 
 // The TV fetches the selected stream. Only the socket that sent loadOnline
-// can control it; closing the dialog never sends a stop command.
+// can control it; disconnecting the control bar never sends a stop command.
 internal sealed class OnlineCast
 {
     private const int SilenceMs = 6000;
@@ -90,7 +90,7 @@ internal sealed class OnlineCast
         await socket.SendAsync(new
         {
             op = "loadOnline", id, url = url.AbsoluteUri,
-            title = TVMessage.Clean(item.Title, live ? "直播频道" : "在线视频"),
+            title = TVMessage.Clean(item.PlaybackTitle, live ? "直播频道" : "在线视频"),
             live, hls = item.IsHls
         }, token);
 
@@ -120,7 +120,7 @@ internal sealed class OnlineCast
         }
     }
 
-    private static bool DirectAddress(Uri url)
+    internal static bool DirectAddress(Uri url)
     {
         string host = url.DnsSafeHost.TrimEnd('.');
         if (PrivateNames.Any(suffix => host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))) return false;

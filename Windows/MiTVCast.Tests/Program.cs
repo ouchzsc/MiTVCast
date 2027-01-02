@@ -78,6 +78,7 @@ internal static class Program
         ReceiverBrowserTests.Run(Check);
         LocalDeviceNameTests.Run(folder, Check);
         PeerPacketTests.Run(Check);
+        PeerInheritanceTests.Run(Check);
         DesktopAdapterTests.Run(Check);
         DesktopAutoSizeTests.Run(Check);
         await DesktopResizeTests.RunAsync(Check);
@@ -126,6 +127,7 @@ internal static class Program
         CatalogTests.Run(folder, Check);
         YearOrderTests.Run(folder, Check);
         await OnlineFeedTests.RunAsync(Check);
+        await VodShareTests.RunAsync(folder, Check);
         OnlineImportTests.Run(folder, Check);
         await OnlineAvailabilityTests.RunAsync(Check);
         await OnlineCastTests.RunAsync(Check);

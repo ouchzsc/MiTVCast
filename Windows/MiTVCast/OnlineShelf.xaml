@@ -1,51 +1,114 @@
 <UserControl x:Class="MiTVCast.OnlineShelf"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             Background="#0B0B0C" Foreground="#F8F8FA" FontFamily="Segoe UI, Microsoft YaHei UI"
+             xmlns:local="clr-namespace:MiTVCast"
+             Background="#0B0B0C" Foreground="White" FontFamily="Segoe UI, Microsoft YaHei UI"
              FontSize="14" UseLayoutRounding="True">
     <UserControl.Resources>
-        <Style TargetType="TextBox">
-            <Setter Property="Background" Value="#202023"/>
-            <Setter Property="Foreground" Value="#FAFAFA"/>
-            <Setter Property="CaretBrush" Value="White"/>
-            <Setter Property="BorderBrush" Value="#39393E"/>
-            <Setter Property="SelectionBrush" Value="#CC2439"/>
-            <Setter Property="Padding" Value="10,8"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <SolidColorBrush x:Key="Card" Color="#1B1B1E"/>
+        <SolidColorBrush x:Key="Edge" Color="#17FFFFFF"/>
+        <SolidColorBrush x:Key="Soft" Color="#A3A3AC"/>
+        <SolidColorBrush x:Key="Sea" Color="#FF303A"/>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#18FFFFFF"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Edge}"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Height" Value="36"/>
+            <Setter Property="Padding" Value="15,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="TextBox">
-                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                CornerRadius="8" BorderThickness="1">
-                            <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" Margin="4,0"/>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" CornerRadius="8" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                            <Grid>
+                                <Border x:Name="Tint" CornerRadius="7" Background="Transparent"/>
+                                <ContentPresenter VerticalAlignment="Center" Margin="{TemplateBinding Padding}"
+                                                  HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                <Setter Property="BorderBrush" Value="#F1F1F1"/>
-                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tint" Property="Background" Value="#18FFFFFF"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="White"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value=".8"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".42"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="Row" TargetType="ListBoxItem">
-            <Setter Property="Foreground" Value="#D9D9DE"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#E50914"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+        </Style>
+        <Style x:Key="Bare" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Padding" Value="8,0"/>
+        </Style>
+        <Style x:Key="Symbol" TargetType="Button" BasedOn="{StaticResource Bare}">
+            <Setter Property="Foreground" Value="{StaticResource Soft}"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="White"/></Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="Panel" TargetType="Border">
+            <Setter Property="Background" Value="#202022"/>
+            <Setter Property="BorderBrush" Value="#1CFFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="Padding" Value="24"/>
+            <Setter Property="Margin" Value="16"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Background" Value="{StaticResource Card}"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="CaretBrush" Value="White"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Edge}"/>
+            <Setter Property="SelectionBrush" Value="#CC2439"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="Height" Value="36"/>
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="ListBoxItem">
-                        <Border x:Name="Highlight" Background="Transparent" CornerRadius="8" Margin="0,2" Padding="11,10">
-                            <ContentPresenter/>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                CornerRadius="8" BorderThickness="{TemplateBinding BorderThickness}">
+                            <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Highlight" Property="Background" Value="#222226"/></Trigger>
-                            <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="Highlight" Property="Background" Value="#303034"/>
-                                <Setter Property="Foreground" Value="White"/>
-                                <Setter Property="FontWeight" Value="SemiBold"/>
-                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#B0B0B8"/></Trigger>
                         </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="11"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0"/></Track.DecreaseRepeatButton>
+                            <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0"/></Track.IncreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb MinHeight="20">
+                                    <Thumb.Template><ControlTemplate TargetType="Thumb">
+                                        <Border CornerRadius="4" Background="#5FFFFFFF" Margin="4,1,0,1"/>
+                                    </ControlTemplate></Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -54,8 +117,6 @@
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
-            <Setter Property="VirtualizingStackPanel.VirtualizationMode" Value="Recycling"/>
-            <Setter Property="ItemContainerStyle" Value="{StaticResource Row}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBox">
@@ -67,166 +128,412 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="Action" TargetType="Button">
-            <Setter Property="Background" Value="#E51C33"/>
+        <Style x:Key="SourceRow" TargetType="ListBoxItem">
             <Setter Property="Foreground" Value="White"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Padding" Value="20,10"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border CornerRadius="9" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center"/>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Highlight" Background="Transparent" CornerRadius="9" Height="43" Margin="0,0,0,5" Padding="12,0">
+                            <DockPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="Icon" Foreground="{StaticResource Soft}" FontFamily="Segoe MDL2 Assets"
+                                           Text="&#xE8B2;" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+                            </DockPanel>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#FA2A42"/></Trigger>
-                            <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value=".8"/></Trigger>
+                            <DataTrigger Binding="{Binding IsLive, RelativeSource={RelativeSource AncestorType=local:OnlineShelf}}" Value="True">
+                                <Setter TargetName="Icon" Property="Text" Value="&#xE704;"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsLocal}" Value="True">
+                                <Setter TargetName="Icon" Property="Text" Value="&#xE8BC;"/>
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Highlight" Property="Background" Value="#14FFFFFF"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Highlight" Property="Background" Value="{StaticResource Card}"/>
+                                <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource Sea}"/>
+                            </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
-    </UserControl.Resources>
-    <Grid Margin="28,0">
-        <Grid.RowDefinitions><RowDefinition Height="72"/><RowDefinition/><RowDefinition Height="22"/></Grid.RowDefinitions>
-        <Button x:Name="ReturnButton" HorizontalAlignment="Left" VerticalAlignment="Center" Click="ReturnClick"
-                Background="Transparent" Padding="6,8" Content="‹  选择设备" FontSize="15" ToolTip="返回  Esc"/>
-        <TextBlock x:Name="Heading" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-        <StackPanel x:Name="Tools" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-            <Button x:Name="Reload" Click="ReloadClick" Content="&#xE72C;" FontFamily="Segoe MDL2 Assets"
-                    Background="Transparent" ToolTip="刷新  Ctrl+R" AutomationProperties.Name="刷新订阅" Margin="0,0,6,0"/>
-            <Button x:Name="NewSource" Click="NewClick" Content="＋  添加订阅"/>
-        </StackPanel>
-        <Grid x:Name="Empty" Grid.Row="1" Visibility="Collapsed">
-            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,36">
-                <Image x:Name="Artwork" Width="194" Height="121" RenderOptions.BitmapScalingMode="HighQuality"/>
-                <TextBlock x:Name="EmptyTitle" FontSize="26" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,16,0,10"/>
-                <TextBlock x:Name="Hint" Foreground="#B8B8C0" FontSize="15" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="490"/>
-                <Button x:Name="Start" Content="＋  添加订阅" Style="{StaticResource Action}" Click="NewClick"
-                        HorizontalAlignment="Center" Margin="0,24,0,0"/>
-            </StackPanel>
-        </Grid>
-        <Grid Grid.Row="1" x:Name="Browser" Visibility="Collapsed">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition Width="1"/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <Grid Margin="0,8,16,0">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto" MaxHeight="160"/><RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-                <TextBlock Text="我的订阅" Foreground="#A3A3AC" Margin="11,4,0,8"/>
-                <ListBox Grid.Row="1" x:Name="Sources" SelectionChanged="SourceChanged" AutomationProperties.Name="我的订阅">
-                    <ListBox.ItemTemplate><DataTemplate>
-                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
-                    </DataTemplate></ListBox.ItemTemplate>
-                </ListBox>
-                <Button Grid.Row="2" x:Name="Edit" Click="EditClick" Background="Transparent" Content="编辑订阅"
-                        Padding="11,8" HorizontalAlignment="Left" Foreground="#FF7884"/>
-                <TextBlock Grid.Row="3" x:Name="GroupHeading" Text="分组" Foreground="#A3A3AC" Margin="11,18,0,6"/>
-                <ListBox Grid.Row="4" x:Name="Groups" SelectionChanged="FilterChanged" AutomationProperties.Name="分组">
-                    <ListBox.ItemTemplate><DataTemplate>
-                        <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding}"/>
-                    </DataTemplate></ListBox.ItemTemplate>
-                </ListBox>
-            </Grid>
-            <Border Grid.Column="1" Background="#2B2B2F"/>
-            <Grid Grid.Column="2" Margin="24,4,0,0">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-                <DockPanel>
-                    <Button x:Name="SiteSearch" DockPanel.Dock="Right" Content="搜全站" Margin="8,0,0,0" Click="SearchClick"
-                            ToolTip="搜索当前点播站点  Enter" Visibility="Collapsed" Padding="12,6"/>
-                    <TextBox DockPanel.Dock="Right" x:Name="Search" Width="152" Height="38" MaxLength="100"
-                             TextChanged="FilterChanged" KeyDown="SearchKey" AutomationProperties.Name="搜索" ToolTip="搜索当前列表"/>
-                    <TextBlock DockPanel.Dock="Right" Text="搜索" Foreground="#AEAFB6" VerticalAlignment="Center" Margin="10,0"/>
-                    <TextBlock x:Name="Title" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                </DockPanel>
-                <DockPanel Grid.Row="1" Margin="0,6,0,8" Height="28">
-                    <TextBlock x:Name="Count" VerticalAlignment="Center" Foreground="#A3A3AC" FontSize="13"/>
-                    <ToggleButton x:Name="ShowHidden" DockPanel.Dock="Right" Visibility="Collapsed"
-                                  Checked="HiddenChanged" Unchecked="HiddenChanged"
-                                  Foreground="#FF8491" Background="Transparent" Cursor="Hand" FontSize="13"
-                                  AutomationProperties.Name="查看或收起已隐藏的条目">
-                        <ToggleButton.Template>
-                            <ControlTemplate TargetType="ToggleButton">
-                                <Border x:Name="Surface" CornerRadius="6" Background="{TemplateBinding Background}" Padding="8,4">
-                                    <TextBlock x:Name="Label" Text="查看已隐藏"/>
-                                </Border>
-                                <ControlTemplate.Triggers>
-                                    <Trigger Property="IsChecked" Value="True">
-                                        <Setter TargetName="Label" Property="Text" Value="返回列表"/>
-                                    </Trigger>
-                                    <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="Surface" Property="Background" Value="#28282D"/>
-                                    </Trigger>
-                                </ControlTemplate.Triggers>
-                            </ControlTemplate>
-                        </ToggleButton.Template>
-                    </ToggleButton>
-                    <TextBlock x:Name="HealthStatus" Foreground="#B6B6BE" FontSize="13" Margin="12,0,4,0"
-                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Visibility="Collapsed"/>
-                </DockPanel>
-                <ListBox Grid.Row="2" x:Name="Entries" AutomationProperties.Name="播放列表" KeyDown="ListKey">
-                    <ListBox.ItemTemplate><DataTemplate>
+        <Style x:Key="CardRow" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Face" Background="{StaticResource Card}" BorderThickness="1" CornerRadius="12"
+                                BorderBrush="{StaticResource Edge}">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{StaticResource Sea}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="White"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="DropItem" TargetType="ComboBoxItem">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Face" CornerRadius="6" Background="Transparent" Padding="8,6">
+                            <TextBlock Text="{TemplateBinding Content}" TextTrimming="CharacterEllipsis" ToolTip="{TemplateBinding Content}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Face" Property="Background" Value="#343438"/></Trigger>
+                            <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Face" Property="Background" Value="#46464B"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ComboBox">
+            <Setter Property="ItemContainerStyle" Value="{StaticResource DropItem}"/>
+            <Setter Property="ItemsPanel"><Setter.Value><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></Setter.Value></Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
                         <Grid>
-                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <Button Click="EntryClick" Background="Transparent" Padding="0,4" HorizontalContentAlignment="Stretch"
-                                    AutomationProperties.Name="{Binding Title}" Focusable="False">
-                                <Button.Template><ControlTemplate TargetType="Button">
-                                    <Border Padding="0,5" Background="Transparent"><ContentPresenter/></Border>
-                                </ControlTemplate></Button.Template>
-                                <DockPanel>
-                                    <TextBlock Foreground="#FF6473" Width="31" VerticalAlignment="Center" FontFamily="Segoe MDL2 Assets">
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock">
-                                                <Setter Property="Text" Value="&#xE768;"/>
-                                                <Style.Triggers><DataTrigger Binding="{Binding IsFolder}" Value="True"><Setter Property="Text" Value="&#xE8FD;"/></DataTrigger></Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                    <TextBlock DockPanel.Dock="Right" Foreground="#A8A8AF" MaxWidth="108" Margin="10,0,0,0"
-                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{Binding Group}"/>
-                                    <TextBlock FontSize="16" TextTrimming="CharacterEllipsis" Text="{Binding Title}" ToolTip="{Binding Title}"/>
-                                </DockPanel>
-                            </Button>
-                            <Button x:Name="CastEntry" Grid.Column="1" Click="CastClick" Margin="10,0,0,0"
-                                    Padding="10,5" Background="#36363C" Foreground="#F4F4F7" FontWeight="Normal" FontSize="13"
-                                    ToolTip="选择电视播放  Shift+Enter" AutomationProperties.Name="{Binding Title, StringFormat='投电视 · {0}'}">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F4;" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                    <TextBlock Text="投电视"/>
-                                </StackPanel>
-                            </Button>
+                            <ToggleButton x:Name="Drop" Cursor="Hand" Focusable="False"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+                                    <Border CornerRadius="7" Background="#2D2D31" Padding="10,0" BorderThickness="1" BorderBrush="{StaticResource Edge}">
+                                        <DockPanel VerticalAlignment="Center">
+                                            <TextBlock DockPanel.Dock="Right" Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" Foreground="White"
+                                                       VerticalAlignment="Center" FontSize="11" Margin="6,0,0,0"/>
+                                            <TextBlock Foreground="White" TextTrimming="CharacterEllipsis"
+                                                       Text="{Binding SelectedItem, RelativeSource={RelativeSource AncestorType=ComboBox}}"/>
+                                        </DockPanel>
+                                    </Border>
+                                </ControlTemplate></ToggleButton.Template>
+                            </ToggleButton>
+                            <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
+                                   AllowsTransparency="True" Focusable="False">
+                                <Border MinWidth="{Binding ActualWidth, ElementName=Drop}" MaxHeight="260" MaxWidth="320"
+                                        Background="#26262A" BorderBrush="#444449" CornerRadius="9" BorderThickness="1" Padding="4">
+                                    <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsPresenter/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
                         </Grid>
-                        <DataTemplate.Triggers>
-                            <DataTrigger Binding="{Binding IsFolder}" Value="True"><Setter TargetName="CastEntry" Property="Visibility" Value="Collapsed"/></DataTrigger>
-                            <DataTrigger Binding="{Binding IsSite}" Value="True"><Setter TargetName="CastEntry" Property="Visibility" Value="Collapsed"/></DataTrigger>
-                        </DataTemplate.Triggers>
-                    </DataTemplate></ListBox.ItemTemplate>
-                </ListBox>
-                <StackPanel Grid.Row="2" x:Name="Notice" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <TextBlock x:Name="Status" FontSize="15" TextWrapping="Wrap" MaxWidth="360" TextAlignment="Center" Foreground="#C9C9D0"/>
-                    <Button x:Name="Retry" Content="重试" Click="ReloadClick" HorizontalAlignment="Center" Margin="0,18,0,0"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <Grid x:Name="PageContent" Margin="32,0,32,22">
+            <Grid.RowDefinitions><RowDefinition Height="82"/><RowDefinition/></Grid.RowDefinitions>
+            <DockPanel VerticalAlignment="Center">
+                <Button x:Name="ReturnButton" Style="{StaticResource Symbol}" Click="ReturnClick"
+                        Content="&#xE76B;" Foreground="White" Margin="0,0,12,0"/>
+                <StackPanel x:Name="Tools" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed">
+                    <Button x:Name="ImportPlaylist" Click="ImportClick" AutomationProperties.Name="导入 M3U"
+                            ToolTip="将含公网直链的片单复制到本机，原文件可以移走">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE896;" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="导入 M3U"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NewSource" Click="NewClick" Style="{StaticResource Primary}" Margin="12,0,0,0" AutomationProperties.Name="添加来源">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE710;" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="添加来源"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+                <Button x:Name="ShareButton" DockPanel.Dock="Right" Click="OpenShare" Margin="0,0,12,0" Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F4;" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="ShareLabel" Text="电视选片"/>
+                    </StackPanel>
+                </Button>
+                <TextBlock x:Name="Heading" FontSize="23" FontWeight="Bold" VerticalAlignment="Center"/>
+            </DockPanel>
+
+            <Grid x:Name="Empty" Grid.Row="1" Visibility="Collapsed">
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,35">
+                    <Image x:Name="Artwork" Width="184" Height="115" RenderOptions.BitmapScalingMode="HighQuality"/>
+                    <TextBlock x:Name="EmptyTitle" FontSize="23" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,20,0,10"/>
+                    <TextBlock x:Name="Hint" Foreground="{StaticResource Soft}" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="490"/>
+                    <StackPanel x:Name="EmptyTools" Orientation="Horizontal" Margin="0,25,0,0" HorizontalAlignment="Center">
+                        <Button Click="ImportClick" AutomationProperties.Name="导入 M3U" ToolTip="将含公网直链的片单复制到本机，原文件可以移走">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE896;" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="导入 M3U"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="Start" Click="NewClick" Style="{StaticResource Primary}" Margin="12,0,0,0" AutomationProperties.Name="添加来源">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE710;" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="添加来源"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </StackPanel>
             </Grid>
+
+            <Grid Grid.Row="1" x:Name="Browser" Visibility="Collapsed">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="176"/><ColumnDefinition Width="1"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <DockPanel Margin="0,9,15,9">
+                    <TextBlock DockPanel.Dock="Top" Text="我的来源" Foreground="{StaticResource Soft}" FontSize="13" FontWeight="Medium" Margin="0,0,0,14"/>
+                    <TextBlock DockPanel.Dock="Bottom" Text="订阅地址保存在本机" FontSize="12" Foreground="{StaticResource Soft}" Margin="0,14,0,0"/>
+                    <ListBox x:Name="Sources" SelectionChanged="SourceChanged" AutomationProperties.Name="我的来源"
+                             ItemContainerStyle="{StaticResource SourceRow}" TextSearch.TextPath="Name"/>
+                </DockPanel>
+                <Border Grid.Column="1" Background="{StaticResource Edge}"/>
+                <Grid Grid.Column="2" Margin="24,5,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        <RowDefinition/><RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Margin="0,0,0,15">
+                        <Button x:Name="Manage" Click="ManageClick" DockPanel.Dock="Right" Content="&#xE712;" Style="{StaticResource Symbol}"
+                                ToolTip="管理来源" AutomationProperties.Name="管理来源" Margin="7,0,0,0"/>
+                        <Popup x:Name="ManageMenu" PlacementTarget="{Binding ElementName=Manage}" Placement="Bottom" StaysOpen="False" PreviewKeyDown="MenuKey"
+                               AllowsTransparency="True" PopupAnimation="Fade">
+                            <Border CornerRadius="10" BorderBrush="#48484C" BorderThickness="1" Padding="5" Background="#222225" Width="152">
+                                <StackPanel KeyboardNavigation.TabNavigation="Cycle">
+                                    <Button x:Name="Replace" Style="{StaticResource Bare}" HorizontalContentAlignment="Left" Content="替换片单…" Click="ImportClick"/>
+                                    <Button x:Name="UpdateSource" Style="{StaticResource Bare}" HorizontalContentAlignment="Left" Content="更新来源" Click="UpdateClick"/>
+                                    <Button x:Name="Edit" Content="编辑来源…" Click="EditClick" Style="{StaticResource Bare}" HorizontalContentAlignment="Left"/>
+                                    <Border Height="1" Background="{StaticResource Edge}" Margin="6,4"/>
+                                    <Button Content="移除来源…" Click="RemoveSourceClick" Style="{StaticResource Bare}" HorizontalContentAlignment="Left" Foreground="#FF7982"/>
+                                </StackPanel>
+                            </Border>
+                        </Popup>
+                        <Button x:Name="Reload" Click="ReloadClick" DockPanel.Dock="Right" Style="{StaticResource Symbol}"
+                                Content="&#xE72C;" ToolTip="刷新列表并检查当前页的直链  Ctrl+R" AutomationProperties.Name="刷新当前列表"/>
+                        <TextBlock x:Name="Progress" DockPanel.Dock="Right" FontSize="12" Foreground="{StaticResource Soft}"
+                                   VerticalAlignment="Center" Margin="10,0,7,0"/>
+                        <TextBlock x:Name="Title" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"
+                                   ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                    <DockPanel x:Name="Filters" Grid.Row="1" Margin="0,0,0,15" Visibility="Collapsed">
+                        <ComboBox x:Name="Groups" DockPanel.Dock="Right" Width="138" Height="32" Margin="10,0,0,0"
+                                  SelectionChanged="FilterChanged" AutomationProperties.Name="分组"/>
+                        <Border Height="36" CornerRadius="8" Background="{StaticResource Card}" BorderThickness="1">
+                            <Border.Style><Style TargetType="Border">
+                                <Setter Property="BorderBrush" Value="Transparent"/>
+                                <Style.Triggers>
+                                    <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#75757C"/></Trigger>
+                                </Style.Triggers>
+                            </Style></Border.Style>
+                            <DockPanel Margin="11,0,5,0">
+                                <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Foreground="{StaticResource Soft}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <Button x:Name="SiteSearch" Style="{StaticResource Bare}" Foreground="{StaticResource Soft}"
+                                        Height="30" DockPanel.Dock="Right" Content="搜全站" Click="SearchClick"
+                                        ToolTip="搜索当前点播站点  Enter" Visibility="Collapsed"/>
+                                <Button x:Name="ClearSearch" Style="{StaticResource Symbol}" DockPanel.Dock="Right" Content="&#xE894;"
+                                        Visibility="Collapsed" Click="ClearSearchClick" ToolTip="清除搜索" AutomationProperties.Name="清除搜索"/>
+                                <Grid>
+                                    <TextBox x:Name="Search" MaxLength="100" Height="32" BorderThickness="0" Padding="0"
+                                             TextChanged="FilterChanged" KeyDown="SearchKey" AutomationProperties.Name="搜索"/>
+                                    <TextBlock x:Name="SearchHint" Foreground="{StaticResource Soft}" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" IsHitTestVisible="False"/>
+                                </Grid>
+                            </DockPanel>
+                        </Border>
+                    </DockPanel>
+                    <StackPanel Grid.Row="2" Orientation="Horizontal">
+                        <TextBlock x:Name="HealthStatus" Foreground="{StaticResource Soft}" FontSize="12" Margin="0,0,10,15"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        <ToggleButton x:Name="ShowHidden" Visibility="Collapsed" Margin="0,0,0,15" Checked="HiddenChanged" Unchecked="HiddenChanged"
+                                      Foreground="{StaticResource Sea}" Cursor="Hand" FontSize="12" AutomationProperties.Name="查看或收起已隐藏的条目">
+                            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+                                <Border Background="Transparent" Padding="2,0"><TextBlock x:Name="Label" Text="查看"/></Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsChecked" Value="True"><Setter TargetName="Label" Property="Text" Value="返回列表"/></Trigger>
+                                    <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FF7982"/></Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate></ToggleButton.Template>
+                        </ToggleButton>
+                    </StackPanel>
+                    <ListBox x:Name="Entries" Grid.Row="3" AutomationProperties.Name="播放列表" PreviewKeyDown="ListKey"
+                             TextSearch.TextPath="Title" ItemContainerStyle="{StaticResource CardRow}" Margin="0,0,4,0">
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate><local:OnlineGrid/></ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
+                        <ListBox.ItemTemplate><DataTemplate>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <Button x:Name="OpenEntry" Click="EntryClick" HorizontalContentAlignment="Stretch" Height="Auto"
+                                        AutomationProperties.Name="{Binding Title}" Focusable="False"
+                                        ToolTip="{Binding Title, StringFormat='在本机播放 · {0}'}">
+                                    <Button.Template><ControlTemplate TargetType="Button">
+                                        <Border Background="Transparent" Padding="12,0,5,0"><ContentPresenter/></Border>
+                                    </ControlTemplate></Button.Template>
+                                    <DockPanel VerticalAlignment="Center">
+                                        <Border x:Name="Badge" Background="{StaticResource Edge}" Width="34" Height="34" CornerRadius="17" Margin="0,0,10,0">
+                                            <Grid VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                <Path x:Name="Play" Data="M1,1 L12,8 1,15Z" Margin="2,0,0,0" Fill="White"/>
+                                                <Path x:Name="Wave" Data="M0,7 V11 M4,4 V14 M8,1 V17 M12,6 V12 M16,4 V14" Stroke="White"
+                                                      StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Collapsed"/>
+                                                <TextBlock x:Name="SiteIcon" FontFamily="Segoe MDL2 Assets" Text="&#xE80A;" FontSize="15" Visibility="Collapsed"/>
+                                            </Grid>
+                                        </Border>
+                                        <TextBlock x:Name="Arrow" DockPanel.Dock="Right" FontFamily="Segoe MDL2 Assets" Text="&#xE76C;" Margin="10,0,9,0"
+                                                   Foreground="{StaticResource Soft}" VerticalAlignment="Center" FontSize="13" Visibility="Collapsed"/>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{Binding Title}"/>
+                                            <TextBlock x:Name="Subtitle" FontSize="12" FontWeight="Normal" Margin="0,5,0,0"
+                                                       TextTrimming="CharacterEllipsis" Foreground="{StaticResource Soft}" Text="{Binding Group}"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Button>
+                                <Button x:Name="CastEntry" Grid.Column="1" Click="CastClick" Width="51" Height="52"
+                                        Padding="0" Background="#11FFFFFF" BorderBrush="Transparent" Foreground="White" Margin="0,0,9,0"
+                                        FontWeight="Normal" FontSize="11" ToolTip="选择一台电视播放  Shift+Enter"
+                                        AutomationProperties.Name="{Binding Title, StringFormat='投电视 · {0}'}">
+                                    <StackPanel>
+                                        <Path Data="M4,13 H1 V1 H19 V13 H16" Stroke="White" StrokeThickness="1.4" StrokeLineJoin="Round"
+                                              HorizontalAlignment="Center"/>
+                                        <Path Data="M0,6 L5,0 10,6 Z" Fill="White" Margin="0,-5,0,0" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="投电视" Margin="0,4,0,0" HorizontalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                            <DataTemplate.Triggers>
+                                <Trigger SourceName="OpenEntry" Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Badge" Property="Background" Value="#E50914"/>
+                                </Trigger>
+                                <DataTrigger Binding="{Binding Group}" Value="">
+                                    <Setter TargetName="Subtitle" Property="Text" Value="在本机播放"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsLive, RelativeSource={RelativeSource AncestorType=local:OnlineShelf}}" Value="True">
+                                    <Setter TargetName="Play" Property="Visibility" Value="Collapsed"/>
+                                    <Setter TargetName="Wave" Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding IsLive, RelativeSource={RelativeSource AncestorType=local:OnlineShelf}}" Value="True"/>
+                                        <Condition Binding="{Binding Group}" Value=""/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter TargetName="Subtitle" Property="Text" Value="直播"/>
+                                </MultiDataTrigger>
+                                <DataTrigger Binding="{Binding IsFolder}" Value="True">
+                                    <Setter TargetName="CastEntry" Property="Visibility" Value="Collapsed"/>
+                                    <Setter TargetName="OpenEntry" Property="ToolTip" Value="{Binding Title}"/>
+                                    <Setter TargetName="Arrow" Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding IsFolder}" Value="True"/>
+                                        <Condition Binding="{Binding Group}" Value=""/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter TargetName="Subtitle" Property="Text" Value="选择剧集"/>
+                                </MultiDataTrigger>
+                                <DataTrigger Binding="{Binding IsSite}" Value="True">
+                                    <Setter TargetName="Subtitle" Property="Text" Value="浏览片库"/>
+                                    <Setter TargetName="Play" Property="Visibility" Value="Collapsed"/>
+                                    <Setter TargetName="SiteIcon" Property="Visibility" Value="Visible"/>
+                                    <Setter TargetName="CastEntry" Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsChecked,ElementName=ShowHidden}" Value="True">
+                                    <Setter TargetName="Subtitle" Property="Text" Value="已失效 · 点击重试"/>
+                                    <Setter TargetName="Play" Property="Visibility" Value="Collapsed"/>
+                                    <Setter TargetName="Wave" Property="Visibility" Value="Collapsed"/>
+                                    <Setter TargetName="SiteIcon" Property="Text" Value="&#xE7BA;"/>
+                                    <Setter TargetName="SiteIcon" Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate></ListBox.ItemTemplate>
+                    </ListBox>
+                    <StackPanel Grid.Row="3" x:Name="Notice" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock x:Name="Status" FontSize="14" TextWrapping="Wrap" MaxWidth="340" TextAlignment="Center" Foreground="{StaticResource Soft}"/>
+                        <Button x:Name="Retry" Style="{StaticResource Primary}" Content="重试" Click="ReloadClick" HorizontalAlignment="Center" Margin="0,16,0,0"/>
+                    </StackPanel>
+                    <StackPanel x:Name="Pager" Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Center" Visibility="Collapsed" Margin="0,15,0,0">
+                        <Button x:Name="PreviousPage" Click="PageClick" Content="上一页"/>
+                        <TextBlock x:Name="PageLabel" Typography.NumeralAlignment="Tabular" Margin="15,0" VerticalAlignment="Center"/>
+                        <Button x:Name="NextPage" Click="PageClick" Content="下一页"/>
+                    </StackPanel>
+                </Grid>
+            </Grid>
         </Grid>
-        <Grid x:Name="Editor" Grid.Row="1" Visibility="Collapsed">
-            <StackPanel Width="484" HorizontalAlignment="Center" VerticalAlignment="Center">
-                <TextBlock x:Name="EditTitle" FontSize="26" FontWeight="SemiBold"/>
-                <TextBlock x:Name="Guide" TextWrapping="Wrap" Foreground="#BCBCC5" Margin="0,10,0,22"/>
-                <TextBlock Text="订阅名称" Margin="0,0,0,6"/>
-                <TextBox x:Name="LabelBox" Height="41" MaxLength="48" AutomationProperties.Name="订阅名称"/>
-                <DockPanel Margin="0,12,0,4">
-                    <Button x:Name="ImportPlaylist" DockPanel.Dock="Right" Content="导入本地 M3U" Foreground="#FF8491"
-                            Background="Transparent" Padding="8,5" Click="ImportClick"/>
-                    <TextBlock x:Name="SourceKind" Text="订阅或播放地址" VerticalAlignment="Center"/>
-                </DockPanel>
-                <TextBox x:Name="Address" Height="41" MaxLength="4096" AutomationProperties.Name="订阅或播放地址"/>
-                <TextBlock x:Name="ImportHint" Foreground="#A3A3AC" Margin="0,10,0,0" TextWrapping="Wrap"/>
-                <TextBlock x:Name="Error" Foreground="#FF8591" TextWrapping="Wrap" MinHeight="25" Margin="0,8,0,4"/>
+
+        <Grid x:Name="Editor" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+            <Rectangle Fill="#99000000" MouseLeftButtonDown="DismissOverlay"/>
+            <Border Style="{StaticResource Panel}" Width="475" Padding="28">
+                <StackPanel>
+                    <TextBlock x:Name="EditTitle" FontSize="20" FontWeight="Bold"/>
+                    <TextBlock x:Name="Guide" TextWrapping="Wrap" Foreground="{StaticResource Soft}" Margin="0,14,0,14"/>
+                    <Grid x:Name="NameField">
+                        <TextBox x:Name="LabelBox" MaxLength="48" AutomationProperties.Name="来源名称"/>
+                        <TextBlock Text="来源名称（可选）" Margin="12,0" VerticalAlignment="Center" Foreground="{StaticResource Soft}" IsHitTestVisible="False">
+                            <TextBlock.Style><Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Text,ElementName=LabelBox}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                                </Style.Triggers>
+                            </Style></TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                    <Grid x:Name="SourceField" Margin="0,14,0,0">
+                        <TextBox x:Name="Address" MaxLength="4096" AutomationProperties.Name="来源地址"/>
+                        <TextBlock Text="https://" Margin="12,0" VerticalAlignment="Center" Foreground="{StaticResource Soft}" IsHitTestVisible="False">
+                            <TextBlock.Style><Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Text,ElementName=Address}" Value=""/>
+                                            <Condition Binding="{Binding Visibility,ElementName=Address}" Value="Visible"/>
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style></TextBlock.Style>
+                        </TextBlock>
+                        <DockPanel x:Name="ImportedInfo" Visibility="Collapsed">
+                            <Button DockPanel.Dock="Right" Content="替换片单…" Click="ImportClick"/>
+                            <TextBlock x:Name="SourceKind" VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </Grid>
+                    <TextBlock x:Name="ImportHint" FontSize="12" Foreground="{StaticResource Soft}" Margin="0,14,0,0" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="Error" Foreground="#FF7982" TextWrapping="Wrap" Margin="0,8,0,6"/>
+                    <DockPanel>
+                        <Button x:Name="Remove" Content="移除来源" Foreground="#FF7982" Style="{StaticResource Bare}" Click="RemoveClick"/>
+                        <Button x:Name="Save" Content="保存" Style="{StaticResource Primary}" Click="SaveClick" IsDefault="True" DockPanel.Dock="Right"/>
+                        <Button x:Name="Cancel" Content="取消" Margin="0,0,10,0" HorizontalAlignment="Right" Click="ReturnClick"/>
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+        <Grid x:Name="SharePanel" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+            <Rectangle Fill="#99000000" MouseLeftButtonDown="DismissOverlay"/>
+            <Border Style="{StaticResource Panel}" Width="410">
                 <DockPanel>
-                    <Button x:Name="Remove" Content="移除订阅" Foreground="#FF8591" Background="Transparent" Padding="4,9" Click="RemoveClick"/>
-                    <Button x:Name="Save" Content="保存并打开" Style="{StaticResource Action}" Click="SaveClick" DockPanel.Dock="Right"/>
-                    <Button x:Name="Cancel" Content="取消" Margin="0,0,10,0" HorizontalAlignment="Right" Click="ReturnClick"/>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,16">
+                        <Button x:Name="ShareClose" DockPanel.Dock="Right" Click="ReturnClick" Content="&#xE711;" Style="{StaticResource Symbol}" AutomationProperties.Name="关闭"/>
+                        <TextBlock Text="在电视上选片" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel>
+                            <TextBlock x:Name="ShareStatus" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                            <TextBlock x:Name="ShareHint" Foreground="{StaticResource Soft}" TextWrapping="Wrap" LineHeight="22"/>
+                            <StackPanel x:Name="ShareOptions">
+                                <StackPanel x:Name="ShareSources" Margin="0,8,0,0"/>
+                                <Border Height="1" Background="{StaticResource Edge}" Margin="0,12"/>
+                                <TextBlock Text="选择一台可信电视后自动重连。名称、目录和播放链接通过局域网明文传输。"
+                                           Foreground="{StaticResource Soft}" TextWrapping="Wrap" LineHeight="20" FontSize="13"/>
+                                <StackPanel x:Name="ShareTargets"/>
+                                <TextBlock x:Name="NoTargets" Text="未发现电视。请打开 MiTVCast TV 1.22 或更高版本。" TextWrapping="Wrap" Margin="0,12,0,0"
+                                           Foreground="{StaticResource Soft}"/>
+                                <Button x:Name="ShareRefresh" Content="重新搜索" Click="SearchTargets" HorizontalAlignment="Left" Margin="0,12,0,0"/>
+                            </StackPanel>
+                            <Button x:Name="ShareStop" Content="停用电视选片" Click="StopShare" HorizontalAlignment="Left" Margin="0,12,0,0"/>
+                        </StackPanel>
+                    </ScrollViewer>
                 </DockPanel>
-            </StackPanel>
+            </Border>
         </Grid>
     </Grid>
 </UserControl>

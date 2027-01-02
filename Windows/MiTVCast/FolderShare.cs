@@ -82,9 +82,9 @@ internal sealed class FolderShare : IDisposable
 
     // Keep the computer ID separate from the selected folder and television.
     // An exclusive handle prevents two app launches from creating different IDs.
-    private string InstallationId()
+    internal static string InstallationId(string directory)
     {
-        string path = Path.Combine(Path.GetDirectoryName(settings)!, "device.id");
+        string path = Path.Combine(directory, "device.id");
         using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var bytes = new byte[36];
         if (file.Length == bytes.Length && file.Read(bytes, 0, bytes.Length) == bytes.Length &&
@@ -144,7 +144,7 @@ internal sealed class FolderShare : IDisposable
                 var announcement = new Dictionary<string, object> { ["op"] = "library", ["name"] = name };
                 if (socket.SupportsMultipleLibraries)
                 {
-                    announcement["deviceId"] = InstallationId();
+                    announcement["deviceId"] = InstallationId(Path.GetDirectoryName(settings)!);
                     announcement["device"] = TVMessage.Clean(device, "Windows 电脑", 96);
                     announcement["platform"] = "Windows";
                     if (socket.SupportsThumbnails) announcement["thumbnail"] = 1;

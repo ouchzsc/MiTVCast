@@ -56,11 +56,12 @@ internal sealed class ReceiverSocket : IDisposable
     public bool SupportsSubtitleMkv { get; private set; }
     public bool SupportsLiveSeek { get; private set; }
     public bool SupportsOnlineCast { get; private set; }
+    internal bool SupportsVodCatalog { get; private set; }
 
-    public ReceiverSocket(bool library)
+    public ReceiverSocket(bool library, bool catalog = false)
     {
         this.library = library;
-        limit = library ? 65536 : 16384;
+        limit = library || catalog ? 65536 : 16384;
     }
 
     public async Task ConnectAsync(Renderer tv, CancellationToken token)
@@ -99,6 +100,7 @@ internal sealed class ReceiverSocket : IDisposable
             SupportsSubtitleMkv = !library && hello.Number("subtitleMkv") == 1;
             SupportsLiveSeek = !library && hello.Number("liveSeek") == 1;
             SupportsOnlineCast = !library && hello.Number("onlineCast") == 1 && ReceiverID != null;
+            SupportsVodCatalog = !library && hello.Number("vodCatalog") == 1 && ReceiverID != null;
             if (library && !SupportsLibrary)
                 throw new IOException("电视端不支持目录共享，请更新 MiTVCast TV。");
             if (tv.ReceiverID != null && !string.Equals(tv.ReceiverID, ReceiverID, StringComparison.OrdinalIgnoreCase))
@@ -191,9 +193,13 @@ internal sealed class ReceiverSocket : IDisposable
         throw new IOException("电视端消息过长。");
     }
 
-    public async Task SendAsync(object fields, CancellationToken token, CancellationToken obsolete = default)
+    internal static byte[] Encode(object fields) => Utf8.GetBytes(new JavaScriptSerializer().Serialize(fields));
+
+    public Task SendAsync(object fields, CancellationToken token, CancellationToken obsolete = default) =>
+        SendEncodedAsync(Encode(fields), token, obsolete);
+
+    internal async Task SendEncodedAsync(byte[] data, CancellationToken token, CancellationToken obsolete = default)
     {
-        byte[] data = Utf8.GetBytes(new JavaScriptSerializer().Serialize(fields));
         if (data.Length > limit) throw new IOException("本页文件信息过长。");
         // A page change can drop a pending thumbnail but must never abort an in-flight WebSocket frame.
         await writer.WaitAsync(token).ConfigureAwait(false);

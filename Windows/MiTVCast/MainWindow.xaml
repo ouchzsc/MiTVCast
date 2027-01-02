@@ -222,7 +222,40 @@
                 </Button>
             </StackPanel>
         </Grid>
-        <local:OnlineShelf x:Name="Channels" Visibility="Collapsed"/>
+        <DockPanel Visibility="{Binding Visibility, ElementName=Channels}">
+            <Border DockPanel.Dock="Bottom" x:Name="OnlineBar" Visibility="Collapsed" Background="#1C1C20"
+                    Padding="32,12">
+                <StackPanel>
+                    <DockPanel>
+                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F4;" VerticalAlignment="Center"
+                                   FontSize="22" Foreground="{StaticResource Mint}" Margin="0,0,14,0"/>
+                        <Button DockPanel.Dock="Right" x:Name="OnlineDisconnect" Click="DetachOnline"
+                                VerticalAlignment="Center" Padding="14,8" Margin="10,0,0,0"/>
+                        <StackPanel DockPanel.Dock="Right" x:Name="OnlineRemote" Orientation="Horizontal" Visibility="Collapsed">
+                            <Button x:Name="OnlineToggle" Click="ControlOnline" Padding="14,8" Margin="10,0,0,0"/>
+                            <Button x:Name="OnlineStop" Click="ControlOnline" Padding="14,8" Margin="10,0,0,0" Content="停止"/>
+                        </StackPanel>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="OnlineNow" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                            <TextBlock x:Name="OnlineStatus" Foreground="#ABABB4" FontSize="12" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <DockPanel x:Name="OnlineProgress" Visibility="Collapsed" Margin="0,6,0,0">
+                        <Button x:Name="OnlineBack" Click="ControlOnline" Padding="7,3" Background="Transparent" Content="−15 秒" AutomationProperties.Name="后退 15 秒"/>
+                        <Button DockPanel.Dock="Right" x:Name="OnlineForward" Click="ControlOnline" Padding="7,3" Background="Transparent" Content="＋15 秒" AutomationProperties.Name="快进 15 秒"/>
+                        <TextBlock x:Name="OnlinePosition" Foreground="#CBCBD3" VerticalAlignment="Center" FontSize="12" Margin="6,0,10,0"/>
+                        <TextBlock DockPanel.Dock="Right" x:Name="OnlineDuration" Foreground="#CBCBD3" VerticalAlignment="Center" FontSize="12" Margin="10,0,6,0"/>
+                        <Slider x:Name="OnlineTimeline" AutomationProperties.Name="电视播放进度"
+                                Height="24" Template="{StaticResource TimelineTrack}"
+                                IsMoveToPointEnabled="True" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="15"
+                                Thumb.DragStarted="StartOnlineSeek" Thumb.DragCompleted="EndOnlineSeek"
+                                ValueChanged="OnlinePositionChanged"/>
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+            <local:OnlineShelf x:Name="Channels" Visibility="Collapsed"/>
+        </DockPanel>
         <local:LibraryShelf x:Name="Shelf" Visibility="Collapsed"/>
         <local:PlaybackSurface x:Name="Viewer" Visibility="Collapsed"/>
     <Grid x:Name="CastPage" Visibility="Collapsed" Margin="26,14,26,24">
@@ -460,23 +493,6 @@
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="218" Focusable="False">
                         <StackPanel x:Name="DialogOptions"/>
                     </ScrollViewer>
-                    <Grid x:Name="OnlineRemote" Visibility="Collapsed">
-                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                        <Slider x:Name="OnlineTimeline" Visibility="Collapsed" AutomationProperties.Name="电视播放进度"
-                                Height="24" Margin="0,0,0,4" Template="{StaticResource TimelineTrack}"
-                                IsMoveToPointEnabled="True" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="15"
-                                Thumb.DragStarted="StartOnlineSeek" Thumb.DragCompleted="EndOnlineSeek"
-                                ValueChanged="OnlinePositionChanged"/>
-                        <TextBlock Grid.Row="1" x:Name="OnlinePosition" Foreground="#CBCBD3" HorizontalAlignment="Center" Margin="0,0,0,14"/>
-                        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center">
-                            <Button x:Name="OnlineBack" Click="ControlOnline" Padding="12,9" Margin="0,0,8,0"
-                                    Content="−15 秒" AutomationProperties.Name="后退 15 秒"/>
-                            <Button x:Name="OnlineToggle" Click="ControlOnline" Background="#DF1A33" Margin="0,0,8,0"/>
-                            <Button x:Name="OnlineForward" Click="ControlOnline" Padding="12,9" Margin="0,0,8,0"
-                                    Content="＋15 秒" AutomationProperties.Name="快进 15 秒"/>
-                            <Button x:Name="OnlineStop" Click="ControlOnline" Content="停止"/>
-                        </StackPanel>
-                    </Grid>
                     <StackPanel x:Name="DialogActions" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
                         <Button Content="取消" Click="DismissDialog" Margin="0,0,10,0"/>
                         <Button x:Name="DialogAccept" Style="{StaticResource PrimaryAction}" Click="AcceptDialog"/>
