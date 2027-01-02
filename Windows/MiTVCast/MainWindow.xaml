@@ -23,6 +23,25 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <ControlTemplate x:Key="TimelineTrack" TargetType="Slider">
+            <Track x:Name="PART_Track" Cursor="Hand">
+                <Track.DecreaseRepeatButton>
+                    <RepeatButton Style="{StaticResource TimeBar}" Background="{StaticResource Mint}" Command="Slider.DecreaseLarge"/>
+                </Track.DecreaseRepeatButton>
+                <Track.IncreaseRepeatButton>
+                    <RepeatButton Style="{StaticResource TimeBar}" Background="#46505D" Command="Slider.IncreaseLarge"/>
+                </Track.IncreaseRepeatButton>
+                <Track.Thumb>
+                    <Thumb Width="13">
+                        <Thumb.Template>
+                            <ControlTemplate TargetType="Thumb">
+                                <Ellipse Height="13" Fill="{StaticResource Mint}"/>
+                            </ControlTemplate>
+                        </Thumb.Template>
+                    </Thumb>
+                </Track.Thumb>
+            </Track>
+        </ControlTemplate>
         <Style TargetType="Button">
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Foreground" Value="White"/>
@@ -402,29 +421,7 @@
                 <TextBlock Grid.Row="1" x:Name="Details" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" FontSize="13"/>
                 <Slider Grid.Row="1" x:Name="Timeline" Visibility="Collapsed" AutomationProperties.Name="播放进度" IsMoveToPointEnabled="True"
                         PreviewMouseLeftButtonDown="SeekStarted" PreviewMouseLeftButtonUp="SeekEnded" PreviewKeyUp="SeekKey"
-                        ValueChanged="PositionChanged" IsSnapToTickEnabled="True" Height="18">
-                    <Slider.Template>
-                        <ControlTemplate TargetType="Slider">
-                            <Track x:Name="PART_Track" Cursor="Hand">
-                                <Track.DecreaseRepeatButton>
-                                    <RepeatButton Style="{StaticResource TimeBar}" Background="{StaticResource Mint}" Command="Slider.DecreaseLarge"/>
-                                </Track.DecreaseRepeatButton>
-                                <Track.IncreaseRepeatButton>
-                                    <RepeatButton Style="{StaticResource TimeBar}" Background="#46505D" Command="Slider.IncreaseLarge"/>
-                                </Track.IncreaseRepeatButton>
-                                <Track.Thumb>
-                                    <Thumb Width="13">
-                                        <Thumb.Template>
-                                            <ControlTemplate TargetType="Thumb">
-                                                <Ellipse Height="13" Fill="{StaticResource Mint}"/>
-                                            </ControlTemplate>
-                                        </Thumb.Template>
-                                    </Thumb>
-                                </Track.Thumb>
-                            </Track>
-                        </ControlTemplate>
-                    </Slider.Template>
-                </Slider>
+                        ValueChanged="PositionChanged" IsSnapToTickEnabled="True" Height="18" Template="{StaticResource TimelineTrack}"/>
             </Grid>
             <Button x:Name="CastButton" Grid.Column="2" Click="Cast" Style="{StaticResource PrimaryAction}"
                     Height="44" Width="148" FontSize="15" FontWeight="SemiBold" IsEnabled="False" ToolTip="开始投屏  Enter">
@@ -464,9 +461,14 @@
                         <StackPanel x:Name="DialogOptions"/>
                     </ScrollViewer>
                     <Grid x:Name="OnlineRemote" Visibility="Collapsed">
-                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                        <TextBlock x:Name="OnlinePosition" Foreground="#CBCBD3" HorizontalAlignment="Center" Margin="0,0,0,14"/>
-                        <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <Slider x:Name="OnlineTimeline" Visibility="Collapsed" AutomationProperties.Name="电视播放进度"
+                                Height="24" Margin="0,0,0,4" Template="{StaticResource TimelineTrack}"
+                                IsMoveToPointEnabled="True" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="15"
+                                Thumb.DragStarted="StartOnlineSeek" Thumb.DragCompleted="EndOnlineSeek"
+                                ValueChanged="OnlinePositionChanged"/>
+                        <TextBlock Grid.Row="1" x:Name="OnlinePosition" Foreground="#CBCBD3" HorizontalAlignment="Center" Margin="0,0,0,14"/>
+                        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center">
                             <Button x:Name="OnlineBack" Click="ControlOnline" Padding="12,9" Margin="0,0,8,0"
                                     Content="−15 秒" AutomationProperties.Name="后退 15 秒"/>
                             <Button x:Name="OnlineToggle" Click="ControlOnline" Background="#DF1A33" Margin="0,0,8,0"/>

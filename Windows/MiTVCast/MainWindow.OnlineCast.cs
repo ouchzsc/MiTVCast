@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Controls.Primitives;
 
 namespace MiTVCast;
 
@@ -8,6 +9,8 @@ public partial class MainWindow
     private Action? onlineSearchDone;
     private CancellationTokenSource? onlineRequest;
     private OnlineCast? onlineRemote;
+    private OnlineCast? onlineSeek;
+    private bool renderingOnlinePosition;
 
     // The picker is separate from the classic player. It never changes the
     // preferred TV, starts a file server or selects a fallback renderer.
@@ -58,9 +61,44 @@ public partial class MainWindow
 
     private void HideOnlineRemote()
     {
+        onlineSeek = null;
         onlineRemote = null;
         OnlineRemote.Visibility = Visibility.Collapsed;
         OnlineRemote.IsEnabled = true;
+    }
+
+    private void RenderOnlinePosition(OnlineCast remote)
+    {
+        if (remote.CanSeek && onlineSeek == remote) return;
+        onlineSeek = null;
+        OnlineTimeline.Visibility = OnlineBack.Visibility = OnlineForward.Visibility = Show(remote.CanSeek);
+        renderingOnlinePosition = true;
+        OnlineTimeline.Maximum = remote.Duration;
+        OnlineTimeline.Value = remote.Elapsed;
+        renderingOnlinePosition = false;
+        OnlinePosition.Text = remote.Live ? "直播" : Clock(remote.Elapsed) +
+            (remote.CanSeek ? "  /  " + Clock(remote.Duration) : "");
+    }
+
+    private void StartOnlineSeek(object sender, DragStartedEventArgs e)
+    {
+        if (onlineRemote is { CanSeek: true } remote && OnlineRemote.IsEnabled) onlineSeek = remote;
+    }
+
+    private void OnlinePositionChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (renderingOnlinePosition || onlineRemote is not { CanSeek: true } remote || !OnlineRemote.IsEnabled) return;
+        OnlinePosition.Text = Clock((int)e.NewValue) + "  /  " + Clock(remote.Duration);
+        // Clicking the rail or using the keyboard changes the value without a thumb drag.
+        if (onlineSeek == null) ControlOnline(sender, e);
+    }
+
+    private void EndOnlineSeek(object sender, DragCompletedEventArgs e)
+    {
+        if (onlineSeek is not { } remote || onlineRemote != remote) return;
+        onlineSeek = null;
+        if (e.Canceled || !remote.CanSeek) RenderOnlinePosition(remote);
+        else ControlOnline(sender, e);
     }
 
     private async void ControlOnline(object sender, RoutedEventArgs e)
@@ -73,6 +111,7 @@ public partial class MainWindow
             else if (sender == OnlineToggle) await remote.ToggleAsync();
             else if (sender == OnlineForward) await remote.SkipAsync(15);
             else if (sender == OnlineBack) await remote.SkipAsync(-15);
+            else if (sender == OnlineTimeline) await remote.SeekAsync((int)OnlineTimeline.Value);
         }
         catch (Exception)
         {
@@ -125,11 +164,9 @@ public partial class MainWindow
                 bool paused = remote.State == "PAUSED_PLAYBACK";
                 DialogTitle.Text = paused ? "电视已暂停" : "电视已开始播放";
                 DialogCopy.Text = $"《{entry.Title}》\n{name}  ·  关闭此窗口不影响电视播放。";
-                OnlinePosition.Text = live ? "直播" : Clock(remote.Elapsed) +
-                    (remote.CanSeek ? "  /  " + Clock(remote.Duration) : "");
+                RenderOnlinePosition(remote);
                 OnlineRemote.Visibility = Visibility.Visible;
                 OnlineToggle.Content = paused ? "继续" : "暂停";
-                OnlineBack.Visibility = OnlineForward.Visibility = Show(remote.CanSeek);
             }, request.Token);
             if (onlineRequest == request)
             {

@@ -3,6 +3,7 @@ using System.Net;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -43,6 +44,10 @@ internal static class OnlineCastShelfTests
             {
                 await WaitFor(() => button.IsVisible && button.IsEnabled);
                 Click(button);
+                await ExpectCommand(op, seconds);
+            }
+            async Task ExpectCommand(string op, int? seconds)
+            {
                 var command = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(await peer.ReadAsync());
                 check((string)command["op"] == op && command.Count == (seconds.HasValue ? 2 : 1) &&
                     (!seconds.HasValue || command["seconds"] is int n && n == seconds.Value),
@@ -55,7 +60,7 @@ internal static class OnlineCastShelfTests
             check(window.DialogTitle.Text.Contains("已开始播放") && window.DialogCopy.Text.Contains(entry.Title) &&
                 window.OnlineToggle.IsVisible &&
                 Equals(window.OnlineToggle.Content, "暂停") && window.OnlineStop.IsVisible &&
-                !window.OnlineForward.IsVisible && !window.OnlineBack.IsVisible,
+                !window.OnlineForward.IsVisible && !window.OnlineBack.IsVisible && !window.OnlineTimeline.IsVisible,
                 "matching playback enables TV controls without seeking live or unknown-duration video");
             if (!live)
             {
@@ -63,6 +68,42 @@ internal static class OnlineCastShelfTests
                 await WaitFor(() => window.OnlineForward.IsVisible && window.OnlineBack.IsVisible);
                 DeviceHomeTests.Capture((FrameworkElement)VisualTreeHelper.GetChild(window, 0),
                     Path.Combine(folder, "online-tv-remote.jpg"));
+
+                var timeline = window.OnlineTimeline;
+                var track = (Track)timeline.Template.FindName("PART_Track", timeline);
+                check(timeline.IsVisible && track.ActualWidth > 250 && track.Maximum == 1800 && track.Value == 60,
+                    "online playback shows a full-width TV timeline in seconds");
+                void BeginDrag() => track.Thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+                void EndDrag(bool cancel = false) => track.Thumb.RaiseEvent(new DragCompletedEventArgs(0, 0, cancel)
+                    { RoutedEvent = Thumb.DragCompletedEvent });
+                BeginDrag();
+                timeline.Value = 415;
+                timeline.Value = 611;
+                await State("PLAYING", 61);
+                await peer.SynchronizeAsync(); // Also fails on any premature seek.
+                check(timeline.Value == 611 && window.OnlinePosition.Text == "10:11  /  30:00",
+                    "TV progress cannot overwrite a local drag preview");
+                EndDrag();
+                await ExpectCommand("seek", 611);
+                await State("PAUSED_PLAYBACK", 611);
+                await WaitFor(() => Equals(window.OnlineToggle.Content, "继续") && timeline.IsEnabled);
+                BeginDrag();
+                timeline.Value = 123;
+                await State("PAUSED_PLAYBACK", 612);
+                await peer.SynchronizeAsync();
+                EndDrag(cancel: true);
+                check(timeline.Value == 612, "cancelling a drag restores the latest receiver position");
+                timeline.Value = timeline.Maximum;
+                await ExpectCommand("seek", 1799);
+                await WaitFor(() => timeline.IsEnabled);
+                BeginDrag();
+                timeline.Value = 300;
+                await State("TRANSITIONING", 0, 0);
+                await WaitFor(() => !timeline.IsVisible);
+                await State("PLAYING");
+                await WaitFor(() => timeline.IsVisible && timeline.Value == 60);
+                EndDrag();
+                await peer.SynchronizeAsync(); // A stale release after buffering sends no command.
             }
             await Command(window.OnlineToggle, "pause");
             await State("PAUSED_PLAYBACK");

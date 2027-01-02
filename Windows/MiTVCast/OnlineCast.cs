@@ -17,7 +17,7 @@ internal sealed class OnlineCast
     internal string State { get; private set; } = "";
     internal int Elapsed { get; private set; }
     internal int Duration { get; private set; }
-    internal bool CanSeek => !Live && Duration > 0;
+    internal bool CanSeek => !Live && Duration > 0 && State is "PLAYING" or "PAUSED_PLAYBACK";
 
     private OnlineCast(ReceiverSocket socket, bool live, CancellationToken token)
     {
@@ -28,10 +28,12 @@ internal sealed class OnlineCast
 
     internal Task ToggleAsync() => socket.SendAsync(new { op = State == "PLAYING" ? "pause" : "play" }, token);
     internal Task StopAsync() => socket.SendAsync(new { op = "stop" }, token);
-    internal Task SkipAsync(int delta)
+    internal Task SkipAsync(int delta) => SeekAsync((long)Elapsed + delta);
+    internal Task SeekAsync(long target)
     {
         if (!CanSeek) return Task.CompletedTask;
-        int seconds = (int)Math.Max(0, Math.Min(Duration - 1, (long)Elapsed + delta));
+        // The TV accepts at most seven days in a seek command.
+        int seconds = (int)Math.Max(0, Math.Min(Math.Min(Duration - 1, 604800), target));
         return socket.SendAsync(new { op = "seek", seconds }, token);
     }
 
