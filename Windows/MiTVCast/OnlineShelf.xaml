@@ -56,6 +56,16 @@
             <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
             <Setter Property="VirtualizingStackPanel.VirtualizationMode" Value="Recycling"/>
             <Setter Property="ItemContainerStyle" Value="{StaticResource Row}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBox">
+                        <ScrollViewer Background="Transparent" Focusable="False" CanContentScroll="True"
+                                      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                            <ItemsPresenter/>
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <Style x:Key="Action" TargetType="Button">
             <Setter Property="Background" Value="#E51C33"/>
@@ -155,25 +165,40 @@
                 </DockPanel>
                 <ListBox Grid.Row="2" x:Name="Entries" AutomationProperties.Name="播放列表" KeyDown="ListKey">
                     <ListBox.ItemTemplate><DataTemplate>
-                        <Button Click="EntryClick" Background="Transparent" Padding="0,4" HorizontalContentAlignment="Stretch"
-                                AutomationProperties.Name="{Binding Title}" Focusable="False">
-                            <Button.Template><ControlTemplate TargetType="Button">
-                                <Border Padding="0,5" Background="Transparent"><ContentPresenter/></Border>
-                            </ControlTemplate></Button.Template>
-                            <DockPanel>
-                                <TextBlock Foreground="#FF6473" Width="31" VerticalAlignment="Center" FontFamily="Segoe MDL2 Assets">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="Text" Value="&#xE768;"/>
-                                            <Style.Triggers><DataTrigger Binding="{Binding IsFolder}" Value="True"><Setter Property="Text" Value="&#xE8FD;"/></DataTrigger></Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                                <TextBlock DockPanel.Dock="Right" Foreground="#A8A8AF" MaxWidth="128" Margin="10,0,0,0"
-                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{Binding Group}"/>
-                                <TextBlock FontSize="16" TextTrimming="CharacterEllipsis" Text="{Binding Title}" ToolTip="{Binding Title}"/>
-                            </DockPanel>
-                        </Button>
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <Button Click="EntryClick" Background="Transparent" Padding="0,4" HorizontalContentAlignment="Stretch"
+                                    AutomationProperties.Name="{Binding Title}" Focusable="False">
+                                <Button.Template><ControlTemplate TargetType="Button">
+                                    <Border Padding="0,5" Background="Transparent"><ContentPresenter/></Border>
+                                </ControlTemplate></Button.Template>
+                                <DockPanel>
+                                    <TextBlock Foreground="#FF6473" Width="31" VerticalAlignment="Center" FontFamily="Segoe MDL2 Assets">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Text" Value="&#xE768;"/>
+                                                <Style.Triggers><DataTrigger Binding="{Binding IsFolder}" Value="True"><Setter Property="Text" Value="&#xE8FD;"/></DataTrigger></Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock DockPanel.Dock="Right" Foreground="#A8A8AF" MaxWidth="108" Margin="10,0,0,0"
+                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{Binding Group}"/>
+                                    <TextBlock FontSize="16" TextTrimming="CharacterEllipsis" Text="{Binding Title}" ToolTip="{Binding Title}"/>
+                                </DockPanel>
+                            </Button>
+                            <Button x:Name="CastEntry" Grid.Column="1" Click="CastClick" Margin="10,0,0,0"
+                                    Padding="10,5" Background="#36363C" Foreground="#F4F4F7" FontWeight="Normal" FontSize="13"
+                                    ToolTip="选择电视播放  Shift+Enter" AutomationProperties.Name="{Binding Title, StringFormat='投电视 · {0}'}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F4;" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock Text="投电视"/>
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsFolder}" Value="True"><Setter TargetName="CastEntry" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                            <DataTrigger Binding="{Binding IsSite}" Value="True"><Setter TargetName="CastEntry" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                        </DataTemplate.Triggers>
                     </DataTemplate></ListBox.ItemTemplate>
                 </ListBox>
                 <StackPanel Grid.Row="2" x:Name="Notice" HorizontalAlignment="Center" VerticalAlignment="Center">

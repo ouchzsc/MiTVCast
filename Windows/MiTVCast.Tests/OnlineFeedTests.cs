@@ -53,6 +53,7 @@ internal static class OnlineFeedTests
                             "#EXTINF:-1 tvg-name='频道二',\n#EXTGRP:综合\n../stream\n#EXTINF:-1,无效\n" +
                             "file:///C:/local.mp4\njavascript:alert(1)\nhttps://name:pass@host/a.mp4\nmore.m3u\n"; break;
                     case "/master.m3u8":
+                    case "/watch?quality=best":
                         body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=640000\n1.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1280000\n2.m3u8"; break;
                     case "/vod":
                         body = "#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXTINF:8,\npart.ts\n#EXT-X-ENDLIST"; break;
@@ -105,7 +106,17 @@ internal static class OnlineFeedTests
             var vod = (await Read("vod")).Single();
             check(hls.Url == new Uri(root, "master.m3u8") && vod.Url == new Uri(root, "vod") && !hls.IsFolder && !vod.IsFolder,
                 "HLS manifests stay playable as a whole without listing individual variants or segments");
+            var master = (await Read("watch?quality=best", true)).Single();
+            check(hls.IsHls && vod.IsHls && master.IsHls && master.Url == new Uri(root, "watch?quality=best") &&
+                channels[0].IsHls && !channels[1].IsHls,
+                "TV cast recognizes extensionless HLS manifests and mixed-case playlist paths without guessing live formats");
+            var imported = OnlineFeed.Imported("https://cdn.invalid/live.m3u8?v=2\nhttps://cdn.invalid/stream?name=hls.m3u8",
+                true, default);
+            check(imported.Count == 2 && imported[0].IsHls && !imported[1].IsHls,
+                "imported channels preserve HLS metadata from the path, never the query");
             var mp4 = (await Read("clip.MP4?key=private")).Single();
+            var encoded = (await Read("watch%3Fkey%3Dprivate.mp4")).Single();
+            check(!mp4.IsHls && encoded.Title == "在线视频", "encoded URL parameters are not displayed as fallback titles");
             var movies = await Read("movies");
             check(mp4.Title == "clip.MP4" && movies.Count == 2 && movies[0].Group == "样片" && movies[0].Title == "短片",
                 "direct MP4 and M3U movies keep playable URLs without displaying queries or recursive lists");
@@ -127,6 +138,8 @@ internal static class OnlineFeedTests
             check(episodes.Count == 3 && episodes[1].Title == "影集 · 第2集" && episodes[2].Group == "乙" &&
                 !episodes.Any(e => e.IsFolder) && next.Single().Url == new Uri(root, "film.mp4"),
                 "Type 1 direct movies and grouped episodes resolve without running providers");
+            check(episodes[0].Title == "影集 · 第1集" && episodes[0].IsHls && !episodes[1].IsHls &&
+                !episodes[2].IsHls && !site.IsHls, "Type 1 TV cast retains each episode's title and selected source format");
             foreach (string path in new[] { "invalid", "empty", "bad-json", "bad-url", "loop", "large", "items", "error?key=private" })
             {
                 bool rejected = false;

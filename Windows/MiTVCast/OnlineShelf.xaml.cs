@@ -12,6 +12,7 @@ public partial class OnlineShelf : UserControl
 {
     private string folder = "";
     private Action? home;
+    internal event Action<OnlineEntry, bool>? CastRequested;
     private OnlineSubscriptions? storage;
     private List<OnlineSubscription> sources = new();
     private IReadOnlyList<OnlineEntry> items = Array.Empty<OnlineEntry>();
@@ -151,7 +152,7 @@ public partial class OnlineShelf : UserControl
         // check. Fetching it as a catalog again would turn a 404 into an
         // empty error page with no way to see the unavailable channel.
         var direct = checkLinks && items.Count == 1 && !items[0].IsFolder &&
-            items[0].Url == link && link.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)
+            items[0].Url == link && items[0].IsHls
             ? items : null;
         items = Array.Empty<OnlineEntry>();
         updating = true;
@@ -322,11 +323,28 @@ public partial class OnlineShelf : UserControl
         if (sender is Button { DataContext: OnlineEntry entry }) Activate(entry);
     }
 
+    private void CastClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: OnlineEntry entry }) RequestCast(entry);
+    }
+
+    internal bool CanCast(OnlineEntry entry) => IsVisible && page != null && pending == null &&
+        !entry.IsFolder && !entry.IsSite && Entries.Items.Contains(entry);
+
+    private void RequestCast(OnlineEntry entry)
+    {
+        if (!CanCast(entry)) return;
+        Entries.SelectedItem = entry;
+        CastRequested?.Invoke(entry, live);
+    }
+
     private void ListKey(object sender, KeyEventArgs e)
     {
-        if (e.Key is not (Key.Enter or Key.Space) || Entries.SelectedItem is not OnlineEntry entry) return;
+        if (e.OriginalSource is Button || e.Key is not (Key.Enter or Key.Space) ||
+            Entries.SelectedItem is not OnlineEntry entry) return;
         e.Handled = true;
-        Activate(entry);
+        if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Shift) RequestCast(entry);
+        else Activate(entry);
     }
 
     private void Activate(OnlineEntry item)

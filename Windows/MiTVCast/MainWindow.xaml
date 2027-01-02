@@ -463,6 +463,18 @@
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="218" Focusable="False">
                         <StackPanel x:Name="DialogOptions"/>
                     </ScrollViewer>
+                    <Grid x:Name="OnlineRemote" Visibility="Collapsed">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <TextBlock x:Name="OnlinePosition" Foreground="#CBCBD3" HorizontalAlignment="Center" Margin="0,0,0,14"/>
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center">
+                            <Button x:Name="OnlineBack" Click="ControlOnline" Padding="12,9" Margin="0,0,8,0"
+                                    Content="−15 秒" AutomationProperties.Name="后退 15 秒"/>
+                            <Button x:Name="OnlineToggle" Click="ControlOnline" Background="#DF1A33" Margin="0,0,8,0"/>
+                            <Button x:Name="OnlineForward" Click="ControlOnline" Padding="12,9" Margin="0,0,8,0"
+                                    Content="＋15 秒" AutomationProperties.Name="快进 15 秒"/>
+                            <Button x:Name="OnlineStop" Click="ControlOnline" Content="停止"/>
+                        </StackPanel>
+                    </Grid>
                     <StackPanel x:Name="DialogActions" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
                         <Button Content="取消" Click="DismissDialog" Margin="0,0,10,0"/>
                         <Button x:Name="DialogAccept" Style="{StaticResource PrimaryAction}" Click="AcceptDialog"/>

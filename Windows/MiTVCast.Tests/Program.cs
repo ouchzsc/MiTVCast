@@ -128,8 +128,10 @@ internal static class Program
         await OnlineFeedTests.RunAsync(Check);
         OnlineImportTests.Run(folder, Check);
         await OnlineAvailabilityTests.RunAsync(Check);
+        await OnlineCastTests.RunAsync(Check);
         OnlinePlayerTests.Run(Check);
         await OnlineShelfTests.RunAsync(folder, Check);
+        await OnlineCastShelfTests.RunAsync(folder, Check);
         await CollectionWireTests.RunAsync(folder, Check);
         DeviceSettingsTests.Run(folder, Check);
         LibraryShelfTests.Run(folder, Check);

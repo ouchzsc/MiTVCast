@@ -320,6 +320,7 @@ public partial class MainWindow
 
     private void OpenDialog(string title, string body, string? ok, Action? action)
     {
+        CancelOnlineDialog();
         dialogOrigin = Keyboard.FocusedElement;
         DialogTitle.Text = title;
         DialogCopy.Text = body;
@@ -350,6 +351,7 @@ public partial class MainWindow
     private void CloseDialog()
     {
         if (DialogShade.Visibility != Visibility.Visible) return;
+        CancelOnlineDialog();
         acceptDialog = null;
         DialogShade.Visibility = Visibility.Collapsed;
         DialogOptions.Children.Clear();
