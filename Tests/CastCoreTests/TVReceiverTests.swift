@@ -62,6 +62,105 @@ import Testing
         #expect(tv.commands.isEmpty)
     }
 
+    @Test(arguments: [nil, 0, 1, 2] as [Int?])
+    func onlineURLRequiresCapabilityAndMatchingReceiver(_ flag: Int?) async throws {
+        let id = UUID().uuidString.lowercased()
+        let tv = try LoopbackTV(onlineCast: flag, receiverID: id)
+        defer { tv.close() }
+        // Even a capable TV must not receive the URL if the selected IP has been reassigned.
+        let client = try await tv.connect(receiverID: flag == 1 ? UUID().uuidString.lowercased() : id)
+        defer { client.disconnect() }
+        let item = OnlineItem(id: "live", title: "频道", url: URL(string: "https://8.8.8.8/live.m3u8"))
+        await #expect(throws: Error.self) { try await client.castOnline(item: item, kind: .live) }
+        #expect(tv.commands.isEmpty)
+    }
+
+    @Test func onlineCastRejectsPrivateSourcesAndNonPlayableItems() async throws {
+        let tv = try LoopbackTV(onlineCast: 1, receiverID: UUID().uuidString.lowercased())
+        defer { tv.close() }
+        let client = try await tv.connect()
+        defer { client.disconnect() }
+        for address in ["https://192.168.1.20/live.m3u8", "http://8.8.8.8/live.m3u8",
+                        "https://8.8.8.8/live.m3u8?pass%77ord=sample", "https://a:b@8.8.8.8/live.m3u8",
+                        "https://8.8.8.8/list.m3u", "https://8.8.8.8/movie.mp4"] {
+            let item = OnlineItem(id: "invalid", title: "频道", url: URL(string: address))
+            await #expect(throws: Error.self) { try await client.castOnline(item: item, kind: .live) }
+        }
+        let series = OnlineItem(id: "vod", title: "剧名", detailID: "42")
+        await #expect(throws: Error.self) { try await client.castOnline(item: series, kind: .vod) }
+        #expect(tv.commands.isEmpty)
+    }
+
+    @Test func onlineEpisodeWaitsForMatchingStateAndTracksPlayback() async throws {
+        let receiver = UUID().uuidString.lowercased()
+        let tv = try LoopbackTV(onlineCast: 1, receiverID: receiver)
+        defer { tv.close() }
+        let client = try await tv.connect(receiverID: receiver)
+        defer { client.disconnect() }
+        let url = URL(string: "https://8.8.8.8/episode.m3u8?sig=a%2Bb")!
+        let item = OnlineItem(id: UUID().uuidString, title: "第 2 集", group: "线路 A", url: url)
+        try await client.castOnline(item: item, kind: .vod, series: "剧名")
+        try await tv.wait { !tv.commands.isEmpty }
+        let load = try #require(tv.commands.first)
+        #expect(Set(load.keys) == ["op", "id", "url", "title", "live", "hls"])
+        #expect(load["op"] as? String == "loadOnline")
+        #expect(load["url"] as? String == url.absoluteString)
+        #expect(load["title"] as? String == "剧名 · 第 2 集")
+        #expect(load["live"] as? Bool == false)
+        #expect(load["hls"] as? Bool == true)
+        let id = try #require(load["id"] as? String)
+        #expect(UUID(uuidString: id) != nil)
+        #expect(UUID(uuidString: id) != UUID(uuidString: item.id))
+        #expect(try client.onlineSnapshot()?.state == nil)
+        // A matching report is a barrier for unrelated errors on this connection.
+        tv.state(url, state: "ERROR", elapsed: 1)
+        tv.onlineState(UUID().uuidString, "ERROR")
+        for state in ["TRANSITIONING", "PLAYING", "PAUSED_PLAYBACK", "STOPPED"] {
+            tv.onlineState(id, state)
+            try await tv.wait { try client.onlineSnapshot()?.state == state }
+            if state == "PLAYING" {
+                #expect(try client.onlineSnapshot()?.elapsed == 1)
+                #expect(try client.onlineSnapshot()?.duration == 3600)
+            }
+        }
+        #expect(tv.commands.count == 1)
+    }
+
+    @Test func onlinePlaybackRejectsStaleOrInvalidProgress() {
+        var session = ReceiverClient.OnlinePlayback(live: false)
+        #expect(throws: Error.self) { try session.snapshot(at: .now + .seconds(7)) }
+        let invalid = ReceiverClient.Message(op: "onlineState", version: nil, state: "PLAYING",
+                                             url: nil, error: nil, elapsed: -1, duration: 400, id: session.id)
+        #expect(throws: Error.self) { try session.update(invalid) }
+    }
+
+    @Test(arguments: [true, false])
+    func onlineLiveAndMP4DoNotExposeReceiverErrors(_ live: Bool) async throws {
+        let tv = try LoopbackTV(onlineCast: 1, receiverID: UUID().uuidString.lowercased())
+        defer { tv.close() }
+        let client = try await tv.connect()
+        defer { client.disconnect() }
+        let url = URL(string: "https://8.8.8.8/" + (live ? "live.m3u8" : "film.mp4"))!
+        let item = OnlineItem(id: "item", title: "节目", url: url)
+        try await client.castOnline(item: item, kind: live ? .live : .vod)
+        try await tv.wait { !tv.commands.isEmpty }
+        let load = try #require(tv.commands.first)
+        #expect(load["live"] as? Bool == live)
+        #expect(load["hls"] as? Bool == live)
+        let id = try #require(load["id"] as? String)
+        if live { await #expect(throws: Error.self) { try await client.seek(to: 10) } }
+        tv.onlineState(id, "ERROR", error: "https://8.8.8.8/error?token=private")
+        try await tv.wait {
+            do { _ = try client.onlineSnapshot(); return false }
+            catch {
+                #expect(error.localizedDescription.contains("播放失败"))
+                #expect(!error.localizedDescription.contains("8.8.8.8"))
+                #expect(!error.localizedDescription.contains("private"))
+                return true
+            }
+        }
+    }
+
     @Test func sendsCommandsAndReadsPushedStateOnOneSocket() async throws {
         let tv = try LoopbackTV()
         defer { tv.close() }
@@ -333,7 +432,7 @@ import Testing
     var commands = [[String: Any]]()
 
     init(version: Int = 1, resume: Bool = false, libraries: Bool = false, subtitleMkv: Int? = nil,
-         liveSeek: Int? = nil) throws {
+         liveSeek: Int? = nil, onlineCast: Int? = nil, receiverID: String? = nil) throws {
         let options = NWProtocolWebSocket.Options()
         options.setClientRequestHandler(.main) { _, headers in
             #expect(!headers.contains { $0.name.lowercased() == "origin" })
@@ -351,20 +450,22 @@ import Testing
                 var capability = (resume ? #","resume":1"# : "") + (libraries ? #","libraries":1"# : "")
                 if let subtitleMkv { capability += #","subtitleMkv":\#(subtitleMkv)"# }
                 if let liveSeek { capability += #","liveSeek":\#(liveSeek)"# }
+                if let onlineCast { capability += #","onlineCast":\#(onlineCast)"# }
+                if let receiverID { capability += #","receiverID":"\#(receiverID)""# }
                 self?.send(#"{"op":"hello","version":\#(version),"name":"测试"\#(capability)}"#)
                 self?.read()
             }
         }
     }
 
-    func connect(mediaID: String? = nil) async throws -> ReceiverClient {
+    func connect(mediaID: String? = nil, receiverID: String? = nil) async throws -> ReceiverClient {
         listener.start(queue: .main)
         try await wait { (listener.port?.rawValue ?? 0) > 0 }
         let port = try #require(listener.port)
         let url = URL(string: "ws://127.0.0.1:\(port.rawValue)/player")!
         return ReceiverClient(Renderer(name: "Test", manufacturer: "Test", model: "MiTVCast TV",
                                        ip: "127.0.0.1", localIP: "127.0.0.1", controlURL: url,
-                                       serviceType: "MiTVCast/1"), mediaID: mediaID)
+                                       serviceType: "MiTVCast/1", receiverID: receiverID), mediaID: mediaID)
     }
 
     func wait(until done: () throws -> Bool) async throws {
@@ -377,6 +478,10 @@ import Testing
 
     func state(_ url: URL, state: String = "PLAYING", elapsed: Int) {
         send(#"{"op":"state","state":"\#(state)","url":"\#(url.absoluteString)","elapsed":\#(elapsed),"duration":800}"#)
+    }
+
+    func onlineState(_ id: String, _ state: String, error: String = "") {
+        send(#"{"op":"onlineState","id":"\#(id)","state":"\#(state)","elapsed":1,"duration":3600,"error":"\#(error)"}"#)
     }
 
     func seek(_ url: URL, seconds: String) {

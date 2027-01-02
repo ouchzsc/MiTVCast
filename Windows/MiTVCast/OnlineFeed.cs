@@ -15,14 +15,18 @@ internal sealed class OnlineEntry
     public Uri Url { get; }
     public bool IsFolder { get; }
     public bool IsSite { get; }
+    public bool IsHls { get; }
 
-    internal OnlineEntry(string title, string group, Uri url, bool isFolder = false, bool isSite = false)
+    internal OnlineEntry(string title, string group, Uri url, bool isFolder = false, bool isSite = false,
+        bool isHls = false)
     {
         Title = title;
         Group = group;
         Url = url;
         IsFolder = isFolder;
         IsSite = isSite;
+        IsHls = !isFolder && !isSite && (isHls || url.IsAbsoluteUri &&
+            url.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase));
     }
 }
 
@@ -162,10 +166,16 @@ internal static class OnlineFeed
     private static string Fallback(Uri url, bool live)
     {
         var name = Label(Uri.UnescapeDataString(url.Segments.LastOrDefault() ?? "").TrimEnd('/'));
-        return name is "" or "index.m3u8" or "master.m3u8" ? (live ? "直播频道" : "在线视频") : name;
+        // An encoded URL or path parameter can contain a signed link. Don't reuse it as a TV title.
+        if (name.Length == 0 || name.Any(c => c is '/' or '\\' or '?' or '#' or '@' or ';' or '=') ||
+            name.Equals("index.m3u8", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("master.m3u8", StringComparison.OrdinalIgnoreCase))
+            return live ? "直播频道" : "在线视频";
+        return name;
     }
 
-    private static OnlineEntry[] Single(Uri url, bool live) => new[] { new OnlineEntry(Fallback(url, live), "", url) };
+    private static OnlineEntry[] Single(Uri url, bool live, bool isHls = false) =>
+        new[] { new OnlineEntry(Fallback(url, live), "", url, isHls: isHls) };
 
     private static IReadOnlyList<OnlineEntry> Parse(Uri url, string body, bool live, CancellationToken token)
     {
@@ -251,7 +261,7 @@ internal static class OnlineFeed
                 throw new InvalidDataException("这是 HLS 播放清单，请直接添加它的在线 M3U8 地址。");
             if (url != null && (line.StartsWith("#EXT-X-TARGETDURATION:", StringComparison.OrdinalIgnoreCase) ||
                 line.StartsWith("#EXT-X-STREAM-INF:", StringComparison.OrdinalIgnoreCase)))
-                return Single(url, live); // Never present HLS variants or segments as channels.
+                return Single(url, live, isHls: true); // Keep HLS metadata even for extensionless manifests.
             if (line.StartsWith("#EXTM3U", StringComparison.OrdinalIgnoreCase)) m3u = true;
             if (line.StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
             {

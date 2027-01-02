@@ -159,6 +159,7 @@ private struct ReceiverError: LocalizedError {
     private var socket: URLSessionWebSocketTask?
     private var reader: Task<Void, Never>?
     private var playback: Playback?
+    private var online: OnlinePlayback?
     private var failure: ReceiverError?
 
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
@@ -194,6 +195,7 @@ private struct ReceiverError: LocalizedError {
         supportsLiveSeek = false
         liveTarget = nil
         playback = nil
+        online = nil
         failure = nil
     }
 
@@ -212,6 +214,7 @@ private struct ReceiverError: LocalizedError {
     public func cast(url: URL, title: String, duration: Int, live: Bool, offset: Int,
                      requestID: String? = nil) async throws {
         try Task.checkCancellation()
+        guard online == nil else { throw ReceiverError("请先断开在线投屏。") }
         if let failure { throw failure }
         if socket == nil || reader == nil { _ = try await connect() }
         let clean = title.components(separatedBy: .controlCharacters).joined(separator: " ")
@@ -231,10 +234,42 @@ private struct ReceiverError: LocalizedError {
         try await send(command)
     }
 
+    /// Use a dedicated player socket. Only the selected direct media URL can
+    /// cross it, after the receiver has confirmed its identity and capability.
+    public func castOnline(item: OnlineItem, kind: OnlineKind, series: String? = nil) async throws {
+        guard renderer.isReceiver, socket == nil, let url = item.url, item.detailID == nil,
+              OnlineAddress.isMedia(url, kind: kind) else { throw OnlineError.unsupported }
+        // Never forward explicit account credentials over the LAN socket.
+        // Preserve ordinary signed media queries byte for byte.
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems ?? []
+        if query.contains(where: { ["username", "password", "passwd", "pwd"].contains($0.name.lowercased()) }) {
+            throw ReceiverError("播放地址含有账号或密码，请在本机播放。")
+        }
+        try await OnlineAddress.checkHost(url)
+        try Task.checkCancellation()
+        guard socket == nil else { throw ReceiverError("电视正在连接，请稍后重试。") }
+        _ = try await connect(forOnline: true)
+        let session = OnlinePlayback(live: kind == .live)
+        online = session
+        try await send(["op": "loadOnline", "id": session.id, "url": url.absoluteString,
+                        "title": item.castTitle(kind: kind, series: series),
+                        "live": session.live, "hls": url.pathExtension.lowercased() == "m3u8"])
+    }
+
+    public typealias OnlineSnapshot = (state: String, elapsed: Int, duration: Int)
+
+    /// nil means the TV has not acknowledged this request yet.
+    public func onlineSnapshot() throws -> OnlineSnapshot? {
+        if let failure { throw failure }
+        guard let online else { throw ReceiverError("未连接电视。") }
+        return try online.snapshot()
+    }
+
     public func play() async throws { try await send(["op": "play"]) }
     public func pause() async throws { try await send(["op": "pause"]) }
     public func stop() async throws { try await send(["op": "stop"]) }
     public func seek(to seconds: Int) async throws {
+        guard online?.live != true else { throw ReceiverError("直播不支持跳转。") }
         try await send(["op": "seek", "seconds": max(0, seconds)])
     }
 
@@ -244,7 +279,7 @@ private struct ReceiverError: LocalizedError {
         return try playback.snapshot()
     }
 
-    private func connect(resuming: Bool = false) async throws -> Int {
+    private func connect(resuming: Bool = false, forOnline: Bool = false) async throws -> Int {
         disconnect()
         let task = session.webSocketTask(with: renderer.controlURL)
         task.maximumMessageSize = 16 * 1024
@@ -265,6 +300,15 @@ private struct ReceiverError: LocalizedError {
                 guard socket === task else { throw CancellationError() }
                 guard hello.op == "hello", hello.version == 1 else {
                     throw ReceiverError("电视端协议不兼容，请更新 MiTVCast TV。")
+                }
+                if forOnline {
+                    guard hello.onlineCast == 1 else {
+                        throw ReceiverError("这台电视还不支持在线投屏，请将 MiTVCast TV 升级到 1.21 或更高版本。")
+                    }
+                    if let expected = renderer.receiverID, expected != hello.receiverID {
+                        throw ReceiverError("电视的设备标识已变化，请重新选择电视。")
+                    }
+                    return 0
                 }
                 supportsResume = hello.resume == 1
                 supportsLibraries = hello.libraries == 1
@@ -298,7 +342,10 @@ private struct ReceiverError: LocalizedError {
                 while !Task.isCancelled {
                     let message = try await Self.receive(task)
                     guard self?.socket === task else { return }
-                    if message.op == "liveSeek" {
+                    if self?.online != nil {
+                        try self?.online?.update(message)
+                        if self?.online?.stopped == true { return }
+                    } else if message.op == "liveSeek" {
                         self?.acceptSeek(message)
                     } else {
                         try self?.playback?.update(message)
@@ -365,7 +412,41 @@ private struct ReceiverError: LocalizedError {
         let state, url, error: String?
         let elapsed, duration: Int?
         var resume, seconds, libraries, subtitleMkv, liveSeek: Int?
-        var mediaId: String?
+        var mediaId, id, receiverID: String?
+        var onlineCast: Int?
+    }
+
+    struct OnlinePlayback {
+        let id = UUID().uuidString.lowercased()
+        let live: Bool
+        private var current: OnlineSnapshot?
+        private var updated = ContinuousClock.now
+        var stopped: Bool { current?.state == "STOPPED" }
+
+        init(live: Bool) { self.live = live }
+
+        mutating func update(_ message: Message) throws {
+            guard !stopped, message.op == "onlineState", message.id == id else { return }
+            // A receiver error may contain the media URL or query parameters.
+            guard message.state != "ERROR" else {
+                throw ReceiverError("电视播放失败，请检查电视网络或换一个片源。")
+            }
+            guard let state = message.state,
+                  ["TRANSITIONING", "PLAYING", "PAUSED_PLAYBACK", "STOPPED"].contains(state),
+                  let elapsed = message.elapsed, let duration = message.duration,
+                  (0...Int(Int32.max)).contains(elapsed), (0...Int(Int32.max)).contains(duration) else {
+                throw ReceiverError("电视端返回了无效的播放状态。")
+            }
+            current = (state, elapsed, duration)
+            updated = .now
+        }
+
+        func snapshot(at now: ContinuousClock.Instant = .now) throws -> OnlineSnapshot? {
+            guard stopped || now - updated < .seconds(6) else {
+                throw ReceiverError("未收到电视播放状态，请检查电视或重新投屏。")
+            }
+            return current
+        }
     }
 
     struct Playback {

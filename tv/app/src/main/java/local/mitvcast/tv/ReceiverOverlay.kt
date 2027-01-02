@@ -211,7 +211,8 @@ internal class ReceiverOverlay(context: Context) : View(context) {
         val center = if (state == "PAUSED_PLAYBACK") "确定  继续播放" else "确定  暂停"
         c.label(center, 76f, 635f, 21f, white)
         val arrows = when {
-            onlineLive -> "左右键  切换频道"
+            onlineLive && onlineSource -> "左右键  切换频道"
+            onlineLive -> "直播  在电脑上换台"
             fineSeek -> "左右键  微调 5 秒"
             seekable -> "左右键  跳 10 秒，长按加速"
             else -> "可在电脑上调整进度"

@@ -40,8 +40,12 @@ class MainActivity : Activity(), Player.Listener {
     private lateinit var library: MediaLibraries
     private val onlineHttp = OnlineHttp()
     private lateinit var online: OnlineLibrary
-    private var onlinePlaying = false
-        set(value) { field = value; overlay.onlineSource = value }
+    private enum class OnlineOrigin { TV, COMPUTER }
+    private var onlineOrigin: OnlineOrigin? = null
+        set(value) {
+            field = value
+            overlay.onlineSource = value == OnlineOrigin.TV
+        }
     private var intro: StartupMark? = null
     private var skipKey: Int? = null
     private lateinit var history: PlaybackHistory
@@ -131,7 +135,9 @@ class MainActivity : Activity(), Player.Listener {
         history = PlaybackHistory(prefs.getString("positions", null)) {
             prefs.edit().putString("positions", it).apply()
         }
-        online = OnlineLibrary(this, onlineHttp, ::playOnline)
+        online = OnlineLibrary(this, onlineHttp) { entry, channel ->
+            playOnline(entry, channel, OnlineOrigin.TV)
+        }
         library = MediaLibraries(this, { kind -> online.open(kind); showControls() }, { source, id, offset -> server?.browse(source, id, offset) },
             { source, id, requestId -> server?.select(source, id, requestId) },
             { source, id, token, backdrop -> server?.artwork(source, id, token, backdrop) })
@@ -185,7 +191,7 @@ class MainActivity : Activity(), Player.Listener {
             if (server === current) overlay.endpoint = it
         }, history::resumeSeconds, { peer, id ->
             server === current && state == "STOPPED" && library.acceptSelection(peer, id)
-        }) { source, message ->
+        }, onlineHttp::validate) { source, message ->
             if (server === current) {
                 library.receive(source, message)
                 if (player == null && message.optString("op") != "backdrop") showControls()
@@ -225,7 +231,16 @@ class MainActivity : Activity(), Player.Listener {
 
     private fun command(json: JSONObject) {
         val op = json.optString("op")
-        if (onlinePlaying && op != "load") return
+        if (op == "loadOnline") {
+            intro?.dismiss()
+            library.cancelPlaybackRequest()
+            val entry = OnlineEntry(json.getString("title"), json.getString("url"), hls = json.getBoolean("hls"))
+            playOnline(entry, json.getBoolean("live"), OnlineOrigin.COMPUTER)
+            return
+        }
+        // A local online session belongs to the TV remote. For computer selections
+        // LanServer restricts controls to the socket that started the current item.
+        if (onlineOrigin == OnlineOrigin.TV && op != "load") return
         // A command from the computer takes precedence over an unfinished preview.
         finishRemoteSeek(restorePlayback = op == "seek")
         when (op) {
@@ -254,7 +269,7 @@ class MainActivity : Activity(), Player.Listener {
         val queued = if (continuing) liveSeek?.followUp(json.optInt("offset")) else null
         val fineTune = continuing && overlay.fineSeek
         releasePlayer(continuing = continuing)
-        onlinePlaying = false
+        onlineOrigin = null
         overlay.onlineLive = false
         url = rawUrl
         title = json.optString("title").ifBlank { "来自电脑的视频" }
@@ -285,17 +300,17 @@ class MainActivity : Activity(), Player.Listener {
         startPlayer(source, stayPaused)
     }
 
-    private fun playOnline(entry: OnlineEntry, channel: Boolean) {
+    private fun playOnline(entry: OnlineEntry, channel: Boolean, origin: OnlineOrigin) {
         val address = runCatching { onlineHttp.validate(entry.url) }.getOrNull() ?: return
         releasePlayer()
-        onlinePlaying = true
+        onlineOrigin = origin
         overlay.onlineLive = channel
         // Private online URLs, including signed queries, never enter LAN state or history.
         url = ""
         offset = 0
         elapsed = 0
         duration = 0
-        title = entry.title.takeUnless { "://" in it || '?' in it } ?: "在线播放"
+        title = entry.title.takeUnless { it.isBlank() || "://" in it || '?' in it } ?: "在线播放"
         live = channel
         error = ""
         if (!channel) {
@@ -428,7 +443,6 @@ class MainActivity : Activity(), Player.Listener {
 
     private fun stopPlayback() {
         releasePlayer()
-        onlinePlaying = false
         overlay.onlineLive = false
         error = ""
         url = ""
@@ -460,16 +474,12 @@ class MainActivity : Activity(), Player.Listener {
             // Keep the last resource and position in the terminal report until stop or load.
             readPosition(player)
             player.playerError?.let { error = describeError(it) }
-            if (onlinePlaying && error.isEmpty()) {
-                onlinePlaying = false
-                overlay.onlineLive = false
-            }
             releasePlayer(completed = player.playbackState == Player.STATE_ENDED && player.playerError == null)
         }
     }
 
     private fun describeError(failure: PlaybackException): String {
-        if (onlinePlaying) return when (failure.errorCode / 1000) {
+        if (onlineOrigin != null) return when (failure.errorCode / 1000) {
             2 -> "无法连接在线片源，请返回重试或更换线路"
             3, 4 -> "这台电视不支持当前格式，请返回更换片源"
             else -> "在线播放失败，请返回重试"
@@ -526,7 +536,19 @@ class MainActivity : Activity(), Player.Listener {
             else -> "TRANSITIONING"
         }
         val report = JSONObject().put("op", "state")
-        if (onlinePlaying) {
+        if (onlineOrigin != null) {
+            if (onlineOrigin == OnlineOrigin.COMPUTER) {
+                server?.publishOnline(state, elapsed, duration, error)
+            }
+            // Other sockets (including old clients) only ever see an idle receiver.
+            if (state == "STOPPED") {
+                // The next periodic tick is public again, even after natural completion.
+                elapsed = 0
+                duration = 0
+                title = ""
+                onlineOrigin = null
+                overlay.onlineLive = false
+            }
             report.put("state", "STOPPED").put("url", "").put("elapsed", 0).put("duration", 0).put("error", "")
         } else {
             report.put("state", state).put("url", url).put("elapsed", elapsed)
@@ -588,7 +610,7 @@ class MainActivity : Activity(), Player.Listener {
             }
             return true
         }
-        if (onlinePlaying && live) {
+        if (onlineOrigin == OnlineOrigin.TV && live) {
             val delta = when (keyCode) {
                 KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_DPAD_RIGHT -> 1
                 KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_DPAD_LEFT -> -1

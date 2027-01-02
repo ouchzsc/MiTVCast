@@ -68,6 +68,7 @@ public partial class MainWindow : Window
         };
         InitializeComponent();
         Channels.Configure(Path.GetDirectoryName(Path.GetFullPath(settings))!, () => GoHome(Channels, new RoutedEventArgs()));
+        Channels.CastRequested += ChooseOnlineTV;
         BindLibraryPages();
         VersionText.Text = VersionLabel;
         var icon = BitmapFrame.Create(new Uri("pack://application:,,,/MiTVCast;component/MiTVCast.ico"));
@@ -90,6 +91,7 @@ public partial class MainWindow : Window
     {
         Intro.Finish();
         lifetime.Cancel();
+        CancelOnlineDialog();
         Channels.Leave();
         CloseLibraryPages();
         DisposePeers();
@@ -140,6 +142,7 @@ public partial class MainWindow : Window
                 refreshTimer.Interval = TimeSpan.FromSeconds(10);
                 refreshTimer.Start();
                 Render();
+                onlineSearchDone?.Invoke();
             }
         }
     }

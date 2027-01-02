@@ -49,6 +49,8 @@ internal static class OnlineAvailability
         return next == null || (basis.Scheme == "https" && next.Scheme != "https") ? null : next;
     }
 
+    internal static Task<bool> IsPublicAsync(Uri link, CancellationToken token) => Permitted(link, false, token);
+
     private static async Task<bool> Permitted(Uri link, bool loopback, CancellationToken token)
     {
         // Do not turn a downloaded playlist into background LAN requests.

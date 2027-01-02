@@ -166,11 +166,19 @@ internal static class OnlineShelfTests
             await Reply(catalog);
             await WaitFor(() => !shelf.Checking);
             check(probes.IsEmpty && !server.Pending(), "refreshing a catalog never probes or follows site folders");
+            check(!DeviceHomeTests.Descendants<Button>(shelf.Entries).Any(b => b.Name == "CastEntry" && b.IsVisible),
+                "a site cannot be cast as a stream");
             Click(DeviceHomeTests.Descendants<Button>(shelf.Entries).First(b => b.DataContext is OnlineEntry { IsFolder: true }));
             await Reply("{\"list\":[{\"vod_name\":\"海岸来信\",\"vod_play_url\":\"第一集$one.mp4#第二集$two.m3u8\"}]}");
             check(shelf.Entries.Items.Count == 2 && shelf.Entries.SelectedItem is OnlineEntry { IsFolder: false },
                 "Type 1 source navigates to direct playable episodes");
             Capture("vod");
+            var episodeCast = DeviceHomeTests.Descendants<Button>(shelf.Entries)
+                .Single(b => b.Name == "CastEntry" && b.DataContext is OnlineEntry i && i.Title.Contains("第二集"));
+            Click(episodeCast);
+            check(episodeCast.IsVisible && window.DialogShade.IsVisible && window.DialogTitle.Text.Contains("未找到") &&
+                shelf.Entries.SelectedIndex == 1 && !server.Pending(), "second episode targets its own row; no implicit local playback");
+            Click(window.Dismiss);
             check(probes.IsEmpty && !shelf.Checking, "opening a site does not check its episodes");
             Click(shelf.Reload);
             await Reply("{\"page\":1,\"pagecount\":2,\"list\":[{\"vod_name\":\"海岸来信\",\"vod_play_url\":\"one.mp4#two.m3u8\"}," +

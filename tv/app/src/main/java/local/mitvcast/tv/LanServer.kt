@@ -35,6 +35,7 @@ internal class LanServer(
     private val onEndpoint: (String) -> Unit,
     private val resumeSeconds: (String) -> Int,
     private val acceptSelection: (String, String) -> Boolean,
+    private val validateOnline: (String) -> String,
     private val onLibrary: (LibrarySource, JSONObject) -> Unit
 ) {
     private companion object {
@@ -66,6 +67,18 @@ internal class LanServer(
     @Volatile private var server: PlayerSocket? = null
     private val libraries = mutableMapOf<WebSocket, LibrarySource>()
     private var started = false
+    // The TV can keep playing after disconnects. Never assign the controller
+    // to a new socket, even when it connects from the same IP.
+    private val online = OnlineCast<WebSocket> { client, update ->
+        val frame = JSONObject().put("op", "onlineState").put("id", update.id)
+            .put("state", update.state).put("elapsed", update.elapsed)
+            .put("duration", update.duration).put("error", update.error)
+        try {
+            client.send(frame.toString())
+        } catch (_: WebsocketNotConnectedException) {
+            // onClose detaches the controller. Playback belongs to the TV.
+        }
+    }
 
     private data class Lan(val address: Inet4Address, val prefix: Int) {
         fun accepts(peer: Inet4Address): Boolean {
@@ -126,6 +139,7 @@ internal class LanServer(
     private fun release() {
         val old = server ?: return
         server = null
+        online.detach()
         registration?.let { runCatching { nsd?.unregisterService(it) } }
         registration = null
         lifecycle.execute { old.stop(500) }
@@ -135,6 +149,10 @@ internal class LanServer(
 
     fun broadcast(state: JSONObject) {
         server?.publish(state)
+    }
+
+    fun publishOnline(state: String, elapsed: Int, duration: Int, error: String) {
+        online.publish(state, elapsed, duration, error)
     }
 
     fun canSeek(url: String): Boolean = server?.owner(url) != null
@@ -198,7 +216,7 @@ internal class LanServer(
         }
     }
 
-    private enum class Role { NEW, PLAYER }
+    private enum class Role { NEW, PLAYER, ONLINE }
 
     private inner class PlayerSocket(val lan: Lan) : WebSocketServer(
         InetSocketAddress(lan.address, PORT), 1, listOf(Draft_6455(emptyList(), MAX_BYTES))
@@ -271,7 +289,7 @@ internal class LanServer(
             conn.send(JSONObject().put("op", "hello").put("version", 1).put("name", NAME)
                 .put("receiverID", receiverID).put("library", 1).put("libraries", 1)
                 .put("episodes", 1).put("resume", 1).put("thumbnail", 1).put("backdrop", 1)
-                .put("subtitleMkv", 1).put("liveSeek", 1).toString())
+                .put("subtitleMkv", 1).put("liveSeek", 1).put("onlineCast", 1).toString())
             main.post { if (server === this && conn.isOpen) clients[conn] = Role.NEW }
         }
 
@@ -291,7 +309,7 @@ internal class LanServer(
             if (role == null && source == null) return // Superseded or already disconnected.
             when (command.getString("op")) {
                 "library" -> {
-                    if (role == Role.PLAYER || !conn.isOpen) return reject(conn)
+                    if (role == Role.PLAYER || role == Role.ONLINE || !conn.isOpen) return reject(conn)
                     val next = LibrarySource(peer, command.getString("name"),
                         command.optString("device").trim().ifBlank { "电脑 · $peer" },
                         command.optString("platform"), command.optString("deviceId").ifEmpty { null },
@@ -321,7 +339,7 @@ internal class LanServer(
                 "resume" -> {
                     // Only the requesting player needs an offset to start its live audio conversion.
                     if (source != null) return reject(conn)
-                    clients[conn] = Role.PLAYER
+                    if (role != Role.ONLINE) clients[conn] = Role.PLAYER
                     val id = command.getString("mediaId")
                     val reply = JSONObject().put("op", "resume").put("mediaId", id)
                         .put("seconds", resumeSeconds(id))
@@ -331,25 +349,43 @@ internal class LanServer(
                         clients.remove(conn)
                     }
                 }
-                else -> {
+                "loadOnline" -> {
+                    if (source != null) return reject(conn)
+                    // Cancel before changing roles, including when the same connection
+                    // switched from a converted local file to an online stream.
+                    cancelSeek(activeUrl)
+                    sender = null
+                    requested = false
+                    activeUrl = ""
+                    mediaId = ""
+                    clients[conn] = Role.ONLINE
+                    online.begin(conn, command.getString("id"))
+                    onCommand(command)
+                }
+                "load" -> {
                     if (source != null) return reject(conn)
                     if (command.has("requestId") && !acceptSelection(peer, command.getString("requestId"))) {
                         clients.remove(conn)
                         conn.close(1000, "Selection no longer active")
                         return
                     }
+                    val id = command.optString("mediaId")
+                    val enabled = command.has("liveSeek")
+                    // A late reply after Back or replacement must not reopen the movie.
+                    if (cancelled.remove(conn) == id && enabled && !command.has("requestId")) return
+                    if (sender !== conn) cancelSeek(activeUrl)
+                    online.end()
                     clients[conn] = Role.PLAYER
-                    if (command.getString("op") == "load") {
-                        val id = command.optString("mediaId")
-                        val enabled = command.has("liveSeek")
-                        // A late reply after Back must not reopen the movie.
-                        if (cancelled.remove(conn) == id && enabled && !command.has("requestId")) return
-                        if (sender !== conn) cancelSeek(activeUrl)
-                        requested = false
-                        sender = if (enabled) conn else null
-                        mediaId = id
-                        activeUrl = command.getString("url")
-                    }
+                    requested = false
+                    sender = if (enabled) conn else null
+                    mediaId = id
+                    activeUrl = command.getString("url")
+                    onCommand(command)
+                }
+                else -> {
+                    if (source != null) return reject(conn)
+                    if (!online.acceptsControls(conn, role == Role.ONLINE)) return
+                    if (role == Role.NEW) clients[conn] = Role.PLAYER
                     onCommand(command)
                 }
             }
@@ -370,6 +406,7 @@ internal class LanServer(
                 clients.remove(conn)
                 cancelled.remove(conn)
                 if (sender === conn) sender = null
+                online.detach(conn)
                 libraryOffline(conn)
             }
         }
@@ -408,7 +445,7 @@ internal class LanServer(
             require(!fields.has(key))
             when (key) {
                 "op" -> fields.put(key, text(16))
-                "url" -> fields.put(key, text(160))
+                "url" -> fields.put(key, text(4096))
                 "mediaId" -> fields.put(key, text(64).also { require(MEDIA_ID.matches(it)) })
                 "deviceId", "requestId" -> fields.put(key, text(36).also { require(ID.matches(it)) })
                 "device" -> fields.put(key, text(96))
@@ -422,7 +459,10 @@ internal class LanServer(
                     require(id.isEmpty() || ID.matches(id))
                     fields.put(key, id)
                 }
-                "live", "folder" -> fields.put(key, nextBoolean())
+                "live", "folder", "hls" -> {
+                    require(peek() == JsonToken.BOOLEAN)
+                    fields.put(key, nextBoolean())
+                }
                 "duration", "seconds" -> fields.put(key, number(604800).toInt())
                 "offset", "total" -> fields.put(key, number(Int.MAX_VALUE.toLong()).toInt())
                 "size" -> fields.put(key, number(Long.MAX_VALUE))
@@ -465,6 +505,13 @@ internal class LanServer(
             "play", "pause", "stop" -> command.requireFields("op")
             "seek" -> command.requireFields("op", "seconds")
             "resume" -> command.requireFields("op", "mediaId")
+            "loadOnline" -> {
+                command.requireFields("op", "id", "url", "title", "live", "hls")
+                require(command.getString("id").isNotEmpty())
+                val raw = command.getString("url")
+                require(raw.none { it == '#' || it.isWhitespace() })
+                command.put("url", validateOnline(raw))
+            }
             "load" -> {
                 val allowed = mutableListOf("op", "url", "title", "live", "offset", "duration")
                 if (command.has("mediaId")) allowed.add("mediaId")
@@ -475,7 +522,7 @@ internal class LanServer(
                 if (command.has("requestId")) allowed.add("requestId")
                 command.requireFields(*allowed.toTypedArray())
                 require(command.getInt("offset") <= 604800)
-                val uri = URI(command.getString("url"))
+                val uri = URI(command.getString("url").also { require(it.length <= 160) })
                 require(uri.scheme == "http" && uri.port in 1..65535)
                 require(uri.host == peer && uri.rawAuthority == "$peer:${uri.port}")
                 require(uri.rawQuery == null && uri.rawFragment == null && VIDEO_PATH.matches(uri.rawPath))
