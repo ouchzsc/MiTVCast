@@ -1,3 +1,4 @@
+import CastCore
 import SwiftUI
 
 struct OnlinePlayer: View {
@@ -21,11 +22,7 @@ struct OnlinePlayer: View {
     private var provider: String { Self.label(source, fallback: "在线片库") }
 
     static func label(_ value: String, fallback: String) -> String {
-        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !text.contains("://"), !text.contains("?"),
-              !text.hasPrefix("//"), !text.lowercased().hasPrefix("www."),
-              text.rangeOfCharacter(from: .controlCharacters) == nil else { return fallback }
-        return String(text.prefix(160))
+        OnlineItem.displayLabel(value, fallback: fallback)
     }
 
     var body: some View {

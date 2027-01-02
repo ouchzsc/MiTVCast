@@ -17,6 +17,7 @@ struct CastView: View {
     @State private var output: HomeDevice?
     @State private var browser = LibraryBrowser()
     @State private var viewing = LibraryViewing()
+    @State private var onlineCast = OnlineCasting()
     @State private var dialog: Dialog?
     @State private var preferences: SettingsDialog?
     @State private var advanced: Advanced?
@@ -33,6 +34,12 @@ struct CastView: View {
         HomeDevice(id: "local", name: link.name, subtitle: "macOS", kind: .mac)
     }
     private var isPresenting: Bool { dialog != nil || preferences != nil }
+    private var onlineOutput: OnlineOutput {
+        OnlineOutput(cast: onlineCast, enabled: link.enabled,
+                     busy: model.active || model.busy || viewing.television != nil,
+                     targets: OnlineTarget.list(model.televisions), searching: model.searching,
+                     refresh: model.refreshDevices)
+    }
     private var current: LibrarySource? {
         guard let source, let device = devices.first(where: { $0.id == source.id }) else { return nil }
         return try? LibrarySource(device, peers: peers)
@@ -83,8 +90,23 @@ struct CastView: View {
         .onChange(of: viewing.problem) { _, message in
             if let message { problem = message; viewing.problem = nil }
         }
+        .onChange(of: onlineCast.problem) { _, message in
+            if let message { problem = message; onlineCast.problem = nil }
+        }
+        .onChange(of: onlineOutput.targets) { _, targets in
+            if let target = onlineCast.pending?.target, !targets.contains(target) {
+                onlineCast.cancelPending()
+                problem = "电视已离线或设备已变化，请重新选择。"
+            }
+        }
+        .onChange(of: link.enabled) { _, enabled in
+            if !enabled { onlineCast.disconnect() }
+        }
+        .onChange(of: onlineOutput.busy) { _, busy in
+            if busy { onlineCast.cancelPending() }
+        }
         .task(id: viewing.television?.id) { await viewing.poll(on: model.library) }
-        .onDisappear { viewing.close(model.library) }
+        .onDisappear { viewing.close(model.library); onlineCast.disconnect() }
         .sheet(item: $advanced) { target in
             ComputerPanel(model: model.computers, deviceID: target.id)
         }
@@ -116,7 +138,7 @@ struct CastView: View {
                 Task { await viewing.control(action, seconds: seconds, on: model.library) }
             }
         } else if case let .online(kind) = route {
-            OnlineLibrary(kind: kind, back: home).id(kind)
+            OnlineLibrary(kind: kind, output: onlineOutput, back: home).id(kind)
         } else if case let .manual(local) = route {
             ManualCastView(model: model, localPage: local, back: home)
         } else {
@@ -137,9 +159,12 @@ struct CastView: View {
 
     @ViewBuilder private var navigation: some View {
         if route == .home {
-            DeviceHome(devices: devices, refreshing: model.searching, choose: choose,
-                       refresh: search, settings: settings, help: { dialog = .help },
-                       linkEnabled: link.enabled, enable: { setLink(true) })
+            VStack(spacing: 0) {
+                DeviceHome(devices: devices, refreshing: model.searching, choose: choose,
+                           refresh: search, settings: settings, help: { dialog = .help },
+                           linkEnabled: link.enabled, enable: { setLink(true) })
+                OnlineCastBar(cast: onlineCast)
+            }
         } else if route == .library, let current {
             libraryPage(current)
         } else {

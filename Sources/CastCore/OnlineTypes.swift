@@ -18,6 +18,23 @@ public struct OnlineItem: Identifiable, Equatable, Sendable {
         self.url = url
         self.detailID = detailID
     }
+
+    /// A playlist can use a URL as its label. Keep addresses out of titles,
+    /// including when a provider returns them for an entire series.
+    public static func displayLabel(_ value: String, fallback: String) -> String {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.contains("://"), !text.contains("?"),
+              !text.hasPrefix("//"), !text.lowercased().hasPrefix("www."),
+              text.rangeOfCharacter(from: .controlCharacters) == nil else { return fallback }
+        return String(text.prefix(160))
+    }
+
+    public func castTitle(kind: OnlineKind, series: String?) -> String {
+        let name = Self.displayLabel(title, fallback: kind == .live ? "在线直播" : "在线视频")
+        let show = Self.displayLabel(series ?? "", fallback: "")
+        let label = show.isEmpty || show == name ? name : "\(show) · \(name)"
+        return String(decoding: label.utf16.prefix(512), as: UTF16.self)
+    }
 }
 
 public struct OnlineSite: Identifiable, Equatable, Sendable {

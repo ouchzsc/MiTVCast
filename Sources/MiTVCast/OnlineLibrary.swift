@@ -4,12 +4,13 @@ import UniformTypeIdentifiers
 
 struct OnlineLibrary: View {
     let kind: OnlineKind
+    let output: OnlineOutput
     let back: () -> Void
     @State private var model: OnlineLibraryModel?
 
     var body: some View {
         ZStack {
-            if let model { OnlineLibraryPage(model: model, back: back) } else { ProgressView() }
+            if let model { OnlineLibraryPage(model: model, output: output, back: back) } else { ProgressView() }
         }
         .onAppear {
             if model == nil { model = OnlineLibraryModel(kind: kind) }
@@ -24,12 +25,14 @@ struct OnlineLibraryPage: View {
     }
 
     @Bindable var model: OnlineLibraryModel
+    let output: OnlineOutput
     let back: () -> Void
     @State private var editor: Editor?
     @State private var removal: OnlineSource?
     @State private var problem: String?
     @State private var importing = false
     @State private var replace: OnlineSource?
+    @State private var choice: OnlineSelection?
 
     private var live: Bool { model.kind == .live }
     private var title: String { live ? "电视直播" : "在线影视" }
@@ -64,7 +67,15 @@ struct OnlineLibraryPage: View {
                 .padding(.horizontal, 32).padding(.bottom, 22)
                 .background(Color.base.ignoresSafeArea())
                 .foregroundStyle(.white)
-                .disabled(model.importing)
+                .safeAreaInset(edge: .bottom, spacing: 0) { OnlineCastBar(cast: output.cast) }
+                .disabled(model.importing || choice != nil)
+                .accessibilityHidden(choice != nil)
+                .overlay {
+                    if let choice {
+                        OnlineCastPicker(choice: choice, output: output,
+                                         send: { cast(choice.item, to: $0) }, close: { self.choice = nil })
+                    }
+                }
                 .fileImporter(isPresented: $importing,
                               allowedContentTypes: ["m3u", "m3u8"].compactMap { UTType(filenameExtension: $0) }) { result in
                     let original = replace
@@ -95,6 +106,15 @@ struct OnlineLibraryPage: View {
         }
         .onAppear { model.open() }
         .onDisappear { model.cancel() }
+    }
+
+    private func cast(_ item: OnlineItem, to target: OnlineTarget) {
+        choice = nil
+        guard let selection = model.selection(for: item), output.notice == nil else {
+            problem = output.notice ?? "节目列表已变化，请重新选择。"
+            return
+        }
+        output.cast.start(selection, to: target, available: output.targets)
     }
 
     private var header: some View {
@@ -292,7 +312,9 @@ struct OnlineLibraryPage: View {
                         let subtitle = item.group.isEmpty ? (item.url == nil ? "选择剧集" : live ? "直播" : "在本机播放") : item.group
                         OnlineCard(name: item.title, subtitle: failed ? "已失效 · 点击重试" : subtitle,
                                    icon: failed ? "exclamationmark.triangle" : live ? "waveform" : "play.fill",
-                                   opens: item.url == nil) { model.choose(item) }
+                                   opens: item.url == nil,
+                                   cast: item.url == nil ? nil : { choice = model.selection(for: item) },
+                                   casting: output.cast.pending != nil || output.cast.sending) { model.choose(item) }
                     }
                 }.padding(.trailing, 4).padding(.bottom, 10)
             }
@@ -314,27 +336,45 @@ private struct OnlineCard: View {
     let subtitle: String
     let icon: String
     let opens: Bool
+    var cast: (() -> Void)? = nil
+    var casting = false
     let choose: () -> Void
     @State private var hovered = false
 
     var body: some View {
-        Button(action: choose) {
-            HStack(spacing: 12) {
-                Image(systemName: icon).font(.system(size: 14)).frame(width: 34, height: 34)
-                    .background(hovered ? Color.actionRed : Color.white.opacity(0.09), in: Circle())
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: name).font(.system(size: 15, weight: .semibold))
-                    Text(verbatim: subtitle).font(.caption).foregroundStyle(Color.soft)
-                }.lineLimit(1)
-                Spacer(minLength: 0)
-                if opens { Image(systemName: "chevron.right").foregroundStyle(Color.soft) }
+        HStack(spacing: 0) {
+            Button(action: choose) {
+                HStack(spacing: 10) {
+                    Image(systemName: icon).font(.system(size: 14)).frame(width: 34, height: 34)
+                        .background(hovered ? Color.actionRed : Color.white.opacity(0.09), in: Circle())
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: name).font(.system(size: 15, weight: .semibold))
+                        Text(verbatim: subtitle).font(.caption).foregroundStyle(Color.soft)
+                    }.lineLimit(1)
+                    Spacer(minLength: 0)
+                    if opens { Image(systemName: "chevron.right").foregroundStyle(Color.soft) }
+                }
+                .padding(.leading, 13).padding(.trailing, opens ? 14 : 6).frame(height: 76)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 14).frame(height: 76)
-            .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(hovered ? Color.sea : Color.edge))
-            .contentShape(Rectangle())
+            .onHover { hovered = $0 }.help(Text(verbatim: opens ? name : "在本机播放 · \(name)"))
+            if let cast {
+                Button(action: cast) {
+                    VStack(spacing: 4) {
+                        Image(systemName: "airplayvideo").font(.system(size: 15))
+                        Text("投电视").font(.system(size: 11))
+                    }
+                    .frame(width: 51, height: 52)
+                    .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+                }
+                .disabled(casting).accessibilityLabel(Text(verbatim: "投电视 · \(name)"))
+                .help("选择一台电视播放").padding(.trailing, 10)
+            }
         }
-        .buttonStyle(.plain).onHover { hovered = $0 }.help(Text(verbatim: name))
+        .buttonStyle(.plain)
+        .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(hovered ? Color.sea : Color.edge).allowsHitTesting(false))
     }
 }
 
