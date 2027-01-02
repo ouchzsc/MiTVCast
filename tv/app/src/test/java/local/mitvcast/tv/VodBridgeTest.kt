@@ -50,8 +50,8 @@ class VodBridgeTest {
         bridge.onOffer = { offered.add(it) }
         repeat(2) { assertNull(bridge.announce(socket, source, mac)) }
         assertEquals(listOf(source), offered)
-        assertEquals(mac, bridge.offer(source))
-        assertNull(bridge.offer(second))
+        assertEquals(listOf(mac), bridge.offers(source))
+        assertTrue(bridge.offers(second).isEmpty())
         assertThrows(IOException::class.java) { bridge.read(second, mac.deviceId, "") }
         assertThrows(IOException::class.java) { bridge.read(source, UUID.randomUUID().toString(), "") }
         assertThrows(IOException::class.java) { bridge.read(source, mac.deviceId, episode.url!!) }
@@ -67,13 +67,76 @@ class VodBridgeTest {
         assertThrows(IllegalArgumentException::class.java) { bridge.announce(socket, source, mac) }
     }
 
+    @Test fun displaysBothComputersForOneSiteAndMatchesOnlyCurrentLibraryIdentityAndPeer() {
+        val pc = VodBridge.Offer(UUID.randomUUID().toString(), mac.name, "192.168.0.6")
+        val other = Socket()
+        val macLibrary = LibrarySource(mac.peer, "共享", "客厅", "macOS", mac.deviceId.uppercase())
+        val pcLibrary = LibrarySource(pc.peer, "共享", "书房", "Windows", pc.deviceId)
+        val macLabel = mac.copy(computer = "Mac · 客厅")
+        val pcLabel = pc.copy(computer = "Windows · 书房")
+        bridge.updateLibraries(listOf(macLibrary))
+        bridge.announce(socket, source, mac)
+        bridge.announce(other, source, pc)
+        bridge.announce(other, second, pc)
+        assertEquals(listOf(macLabel, pc), bridge.offers(source))
+        assertEquals("电脑 · ${pc.peer}", bridge.offers(second).single().computer)
+        // Neither sharing the same IP nor knowing another machine's ID is enough.
+        bridge.updateLibraries(listOf(
+            LibrarySource(pc.peer, "共享", "错误地址", "Windows", mac.deviceId),
+            LibrarySource(mac.peer, "共享", "错误设备", "macOS", pc.deviceId)
+        ))
+        assertEquals(listOf(mac, pc), bridge.offers(source))
+        bridge.updateLibraries(listOf(macLibrary, pcLibrary))
+        assertEquals(listOf(macLabel, pcLabel), bridge.offers(source))
+        assertEquals(listOf(pcLabel), bridge.offers(second))
+        bridge.updateLibraries(listOf(macLibrary))
+        assertEquals(listOf(macLabel, pc), bridge.offers(source))
+        bridge.detach(other)
+        assertEquals(listOf(macLabel), bridge.offers(source))
+        assertTrue(bridge.offers(second).isEmpty())
+    }
+
+    @Test fun selectedWindowsProviderIsCaseInsensitiveAndCannotFallBackToMac() {
+        val pc = mac.copy(deviceId = UUID.randomUUID().toString().uppercase())
+        val other = Socket()
+        bridge.announce(socket, source, mac)
+        bridge.announce(other, source, pc)
+        bridge.announce(other, second, pc.copy(deviceId = pc.deviceId.lowercase()))
+        val id = pc.deviceId.lowercase()
+        val list = workers.submit<List<VodBridge.Row>> { bridge.read(source, id, "") }
+        val request = other.next()
+        assertTrue(socket.idle())
+        assertTrue(bridge.page(other, request.requestId, 0, 1, listOf(series), 100))
+        assertEquals(listOf(series), list.get(2, SECONDS))
+        bridge.detach(other)
+        assertThrows(IOException::class.java) { bridge.read(source, id, series.id!!) }
+        assertTrue(socket.idle())
+    }
+
+    @Test fun notificationsSeeOnlyCompleteSnapshotsOutsideTheBridgeLock() {
+        val snapshots = mutableListOf<List<VodBridge.Offer>>()
+        bridge.onChange = {
+            assertFalse(Thread.holdsLock(bridge))
+            snapshots.add(bridge.offers(source))
+        }
+        val library = LibrarySource(mac.peer, "共享", "书房", "Mac", mac.deviceId)
+        val named = mac.copy(computer = "Mac · 书房")
+        val replacement = Socket()
+        repeat(2) { bridge.announce(socket, source, mac) }
+        repeat(2) { bridge.updateLibraries(listOf(library)) }
+        bridge.announce(replacement, source, mac)
+        bridge.detach(socket)
+        bridge.updateLibraries(emptyList())
+        bridge.detach(replacement)
+        assertEquals(listOf(listOf(mac), listOf(named), listOf(named), listOf(mac), emptyList()), snapshots)
+    }
+
     @Test fun readsOrderedRowsOnlyFromTheSelectedSocketAndRequest() {
         bridge.announce(socket, source, mac)
         val other = Socket()
         val secondMac = mac.copy(deviceId = UUID.randomUUID().toString())
         bridge.announce(other, source, secondMac)
-        assertEquals(secondMac, bridge.offer(source, secondMac.deviceId))
-        assertEquals(mac, bridge.offer(source, UUID.randomUUID().toString()))
+        assertEquals(listOf(mac, secondMac), bridge.offers(source))
         val list = read()
         val browse = socket.next()
         assertEquals(source, browse.source)
@@ -108,12 +171,12 @@ class VodBridgeTest {
         val replacement = Socket()
         assertSame(socket, bridge.announce(replacement, second, mac))
         failed(newer)
-        assertNull(bridge.offer(source))
+        assertTrue(bridge.offers(source).isEmpty())
         bridge.announce(replacement, source, mac)
         val disconnected = read()
         replacement.next()
         bridge.detach(socket)
-        assertEquals(mac, bridge.offer(source))
+        assertEquals(listOf(mac), bridge.offers(source))
         bridge.detach(replacement)
         failed(disconnected)
         bridge.announce(socket, source, mac)
@@ -121,7 +184,7 @@ class VodBridgeTest {
         socket.next()
         bridge.detach()
         failed(offline)
-        assertNull(bridge.offer(source))
+        assertTrue(bridge.offers(source).isEmpty())
     }
 
     @Test fun emptyFailureAndInvalidBatchesNeverReturnPartialRows() {

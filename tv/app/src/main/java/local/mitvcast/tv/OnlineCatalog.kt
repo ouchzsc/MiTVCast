@@ -20,7 +20,7 @@ internal data class OnlineEntry(
     val group: String = "",
     val detail: Boolean = false,
     val hls: Boolean = false,
-    val macId: String? = null
+    val remoteId: String? = null
 )
 
 /**

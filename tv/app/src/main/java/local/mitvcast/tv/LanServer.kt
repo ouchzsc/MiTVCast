@@ -192,6 +192,7 @@ internal class LanServer(
 
     private fun libraryOffline(socket: WebSocket) {
         val source = libraries.remove(socket) ?: return
+        vod.updateLibraries(libraries.values)
         onLibrary(source, JSONObject().put("op", "offline"))
     }
 
@@ -362,6 +363,7 @@ internal class LanServer(
                     }
                     clients.remove(conn)
                     libraries[conn] = next
+                    vod.updateLibraries(libraries.values)
                     onLibrary(next, command)
                 }
                 "thumbnail", "backdrop" -> {
