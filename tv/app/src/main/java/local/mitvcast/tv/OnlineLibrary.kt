@@ -40,6 +40,7 @@ internal class OnlineLibrary(
         prefs.edit().putString("cinema", it).apply()
     }
     private var cinema: VodCinema? = null
+    private var guide: LiveGuide? = null
     private val workers = Executors.newFixedThreadPool(2)
     private val main = Handler(Looper.getMainLooper())
     private val catalog = OnlineCatalog(http::fetch)
@@ -108,6 +109,7 @@ internal class OnlineLibrary(
 
     fun display(show: Boolean) {
         view.visibility = if (opened && show) View.VISIBLE else View.GONE
+        guide?.display(opened && show)
         if (!show) {
             cinema?.cancelAutoplay()
             dialog?.dismiss()
@@ -120,6 +122,12 @@ internal class OnlineLibrary(
     }
 
     private fun cancel() {
+        guide?.let {
+            it.close()
+            view.removeView(it)
+            panel.visibility = View.VISIBLE
+            guide = null
+        }
         cinema?.let {
             it.close()
             view.removeView(it)
@@ -172,6 +180,13 @@ internal class OnlineLibrary(
         visible = emptyList()
         hidden = emptySet()
         resetFilter()
+        if (live && landing) {
+            val page = LiveGuide(activity, http, { reload(landing = false) }, ::manage, ::menu)
+            guide = page
+            panel.visibility = View.GONE
+            view.addView(page, FrameLayout.LayoutParams(-1, -1))
+            return
+        }
         if (!live) {
             val sites = sources.filter(VodCatalog::supports)
             collection.reconcile(sites.map(::sourceID).toSet())
@@ -293,7 +308,7 @@ internal class OnlineLibrary(
     }
 
     private fun render() {
-        if (cinema != null) return
+        if (cinema != null || guide != null) return
         toolbar = when {
             importing -> emptyList()
             task != null -> listOf("订阅管理")
@@ -376,6 +391,10 @@ internal class OnlineLibrary(
     }
 
     fun back() {
+        guide?.let {
+            if (!it.stopPlayer()) reset()
+            return
+        }
         cinema?.let {
             if (!it.back()) reset()
             return
@@ -389,11 +408,13 @@ internal class OnlineLibrary(
                 parent = null
                 restore(previous)
             }
+            live -> reload()
             else -> reset()
         }
     }
 
     fun keyDown(key: Int, first: Boolean): Boolean {
+        guide?.let { return it.keyDown(key, first) }
         cinema?.let { return it.keyDown(key, first) }
         when (key) {
             KeyEvent.KEYCODE_BACK -> return false

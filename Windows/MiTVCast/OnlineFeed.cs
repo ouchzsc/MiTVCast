@@ -173,6 +173,21 @@ internal static class OnlineFeed
     internal static async Task<byte[]> CinemaBytesAsync(Uri url, bool poster, CancellationToken token) =>
         (await FetchCinemaAsync(url, poster, token).ConfigureAwait(false)).Bytes;
 
+    // Never follow a URL or redirect from the programme feed.
+    internal static async Task<byte[]> LiveGuideAsync(Uri url, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        if (url.GetLeftPart(UriPartial.Authority) != "https://api.cntv.cn" ||
+            !await OnlineAvailability.IsPublicAsync(url, ct).ConfigureAwait(false)) throw new InvalidDataException();
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.UserAgent.ParseAdd("MiTVCast/1.0");
+        using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.OK) throw new InvalidDataException();
+        return await ReadBytesAsync(response, ct).ConfigureAwait(false);
+    }
+
     internal static async Task<IReadOnlyList<OnlineEntry>> CinemaEpisodesAsync(Uri url, CancellationToken token)
     {
         var response = await FetchCinemaAsync(url, false, token).ConfigureAwait(false);

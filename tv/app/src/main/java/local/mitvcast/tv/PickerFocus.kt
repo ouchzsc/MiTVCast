@@ -1,7 +1,7 @@
 package local.mitvcast.tv
 
 internal enum class OnlineKind(val title: String, val subtitle: String, val hint: String) {
-    LIVE("电视直播", "直播频道", "添加频道列表，直接在电视上看直播"),
+    LIVE("电视直播", "CCTV · NBA", "看央视直播、NBA 转播或自己的频道列表"),
     VOD("在线影视", "电影 · 剧集", "添加在线片单、点播接口或视频地址")
 }
 

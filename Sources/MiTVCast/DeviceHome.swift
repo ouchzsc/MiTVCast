@@ -39,7 +39,7 @@ struct DeviceHome: View {
     // picker, and show only computers and online sources on the home row.
     static func cards(_ devices: [HomeDevice]) -> [HomeDevice] {
         devices.filter { $0.kind != .tv } + [
-            HomeDevice(id: "online:live", name: "电视直播", subtitle: "频道与分组", kind: .live),
+            HomeDevice(id: "online:live", name: "电视直播", subtitle: "CCTV · NBA", kind: .live),
             HomeDevice(id: "online:vod", name: "在线影视", subtitle: "电影与剧集", kind: .vod)
         ]
     }

@@ -35,7 +35,7 @@ internal sealed class HomeDevice
     }
 
     // Only the home screen gets these entries. They are never a device, TV source or peer.
-    internal static readonly HomeDevice Live = new(HomeDeviceKind.Live, "live", "电视直播", "直播频道", "live.png");
+    internal static readonly HomeDevice Live = new(HomeDeviceKind.Live, "live", "电视直播", "CCTV · NBA", "live.png");
     internal static readonly HomeDevice Vod = new(HomeDeviceKind.Vod, "vod", "在线影视", "电影 · 剧集", "vod.png");
 
     internal static HomeDevice[] Build(IEnumerable<PeerDevice> peers, string localName)

@@ -7,14 +7,19 @@ struct OnlineLibrary: View {
     let output: OnlineOutput
     let back: () -> Void
     @State private var model: OnlineLibraryModel?
+    @State private var subscriptions = false
 
     var body: some View {
         ZStack {
             if let model {
-                if kind == .vod, model.sources.contains(where: \.supportsCinema) {
+                if kind == .live, !subscriptions {
+                    LiveGuidePage(output: output, back: back, subscriptions: { subscriptions = true })
+                } else if kind == .vod, model.sources.contains(where: \.supportsCinema) {
                     VodCinema(model: model, output: output, back: back)
                 } else {
-                    OnlineLibraryPage(model: model, output: output, back: back)
+                    OnlineLibraryPage(model: model, output: output, back: {
+                        if kind == .live { subscriptions = false } else { back() }
+                    })
                 }
             } else { ProgressView() }
         }
@@ -41,7 +46,7 @@ struct OnlineLibraryPage: View {
     @State private var choice: OnlineSelection?
 
     private var live: Bool { model.kind == .live }
-    private var title: String { live ? "电视直播" : "在线影视" }
+    private var title: String { live ? "我的直播订阅" : "在线影视" }
     private var remoteSearch: Bool { model.remoteSearch }
     private var canGoUp: Bool { !model.parents.isEmpty }
     private var switchChannel: ((Int) -> Void)? {
@@ -129,7 +134,7 @@ struct OnlineLibraryPage: View {
                 InlineIcon(symbol: "chevron.left", color: .white)
             }
             .buttonStyle(.plain).keyboardShortcut(.cancelAction)
-            .accessibilityLabel(canGoUp ? "上一级" : "返回选择设备")
+            .accessibilityLabel(canGoUp ? "上一级" : live ? "返回电视直播" : "返回选择设备")
             Text(title).font(.system(size: 23, weight: .bold))
             Spacer()
             if !model.sources.isEmpty {

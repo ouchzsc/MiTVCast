@@ -127,6 +127,7 @@ internal static class Program
         CatalogTests.Run(folder, Check);
         YearOrderTests.Run(folder, Check);
         await OnlineFeedTests.RunAsync(Check);
+        LiveGuideTests.Run(Check);
         await CinemaCatalogTests.RunAsync(Check);
         OnlineImportTests.Run(folder, Check);
         await OnlineAvailabilityTests.RunAsync(Check);

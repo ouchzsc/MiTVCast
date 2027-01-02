@@ -25,6 +25,19 @@ internal static class OnlineShelfTests
             ShowInTaskbar = false, ShowActivated = false
         };
         var shelf = window.Channels;
+        var guideCalls = new List<Uri>();
+        var opened = new List<Uri>();
+        shelf.OpenOfficial = opened.Add;
+        shelf.FetchGuide = (uri, _) =>
+        {
+            guideCalls.Add(uri);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            string json = uri == LiveGuide.ProgramsUrl
+                ? $"[{{\"c\":\"cctv5\",\"t\":\"NBA 季后赛\",\"vip_flag\":0,\"ints\":{now - 60},\"inte\":{now + 3600}}}]"
+                : "{\"data\":{\"cctv5plus\":{\"list\":[{\"title\":\"美职篮常规赛\",\"startTime\":" + (now + 7200) +
+                  ",\"endTime\":" + (now + 9000) + "}]}}}";
+            return Task.FromResult(Encoding.UTF8.GetBytes(json));
+        };
         var probes = new ConcurrentBag<string>();
         var tide = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<bool> tideResult = tide.Task;
@@ -66,10 +79,28 @@ internal static class OnlineShelfTests
             window.Show();
             Layout();
             Open("live");
-            check(shelf.IsVisible && shelf.Start.IsVisible && !window.HomePage.IsVisible && !server.Pending(),
-                "online TV works with no devices and no initial network request");
-            Capture("empty");
-            Click(shelf.Start);
+            await WaitFor(() => shelf.GuideReload.IsEnabled);
+            check(shelf.IsVisible && shelf.NewSource.IsVisible && shelf.GuidePage.IsVisible && !window.HomePage.IsVisible &&
+                shelf.Programs.Items.Count == 1 && shelf.Games.Items.Count == 1 && shelf.Previews.Items.Count == 1 &&
+                guideCalls.Count == 3 && guideCalls.All(uri => uri.Host == "api.cntv.cn") && !server.Pending() && opened.Count == 0,
+                "the live guide opens without subscriptions and loads only programme metadata");
+            check(!DeviceHomeTests.Descendants<Button>(shelf.Previews).Any() &&
+                !DeviceHomeTests.Descendants<Button>(shelf.GuidePage).Any(b => b.Name == "CastEntry"),
+                "previews are read-only and official pages do not offer casting");
+            Click(DeviceHomeTests.Descendants<Button>(shelf.Games).Single());
+            Click(DeviceHomeTests.Descendants<Button>(shelf.Programs).Single());
+            check(opened.Count == 2 && opened.All(uri => uri.AbsoluteUri == "https://tv.cctv.com/live/cctv5/") &&
+                shelf.Player == null && shelf.Entries.Items.Count == 0 && probes.IsEmpty && !window.DialogShade.IsVisible,
+                "the NBA game and channel launch the official page without probing or handing it to the player");
+            Capture("guide");
+            var fetch = shelf.FetchGuide;
+            shelf.FetchGuide = (_, _) => Task.FromException<byte[]>(new IOException());
+            Click(shelf.GuideReload);
+            await WaitFor(() => shelf.GuideReload.IsEnabled);
+            check(shelf.Programs.Items.Count == 0 && shelf.Games.Items.Count == 0 && shelf.ProgramsInfo.IsVisible,
+                "a failed refresh removes obsolete links and offers a retry");
+            shelf.FetchGuide = fetch;
+            Click(shelf.NewSource);
             shelf.Address.Text = "file:///C:/private";
             Click(shelf.Save);
             check(shelf.Error.Text.Length > 0 && !File.Exists(Path.Combine(directory, "online-live.bin")),
@@ -86,6 +117,18 @@ internal static class OnlineShelfTests
             Capture("live");
             shelf.Groups.SelectedIndex = 1;
             check(shelf.Entries.Items.Count == 2, "group filter");
+            var lateGuide = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            CancellationToken guideToken = default;
+            shelf.FetchGuide = (_, ct) => { guideToken = ct; return lateGuide.Task; };
+            Click(shelf.GuideToggle);
+            check(shelf.GuidePage.IsVisible && !shelf.Browser.IsVisible && !shelf.CanCast((OnlineEntry)shelf.Entries.Items[0]),
+                "official programmes are available alongside existing subscriptions");
+            Click(shelf.ReturnButton);
+            lateGuide.SetResult(Encoding.UTF8.GetBytes("[]"));
+            shelf.FetchGuide = fetch;
+            check(guideToken.IsCancellationRequested && shelf.Browser.IsVisible && !shelf.GuidePage.IsVisible &&
+                shelf.Groups.SelectedIndex == 1 && shelf.Entries.Items.Count == 2 && !server.Pending(),
+                "returning cancels programme requests and restores the filtered subscription without reloading");
             Layout();
             var channels = shelf.Entries.Items.Cast<OnlineEntry>().ToArray();
             // Exercise the real card without yielding to Loaded or opening the stream.
@@ -163,7 +206,8 @@ internal static class OnlineShelfTests
                 "editing a live address replaces it atomically");
             Click(shelf.ReturnButton);
             Open("vod");
-            check(shelf.Start.IsVisible && shelf.Heading.Text == "在线影视" && shelf.Sources.Items.Count == 0,
+            check(shelf.Start.IsVisible && shelf.Heading.Text == "在线影视" && shelf.Sources.Items.Count == 0 &&
+                !shelf.GuidePage.IsVisible && !shelf.GuideToggle.IsVisible && guideCalls.Count == 3,
                 "live and on-demand subscriptions are independent");
             Click(shelf.Start);
             shelf.LabelBox.Text = "暮色剧场";

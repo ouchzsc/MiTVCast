@@ -2,18 +2,20 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
-    <Version>1.9.22</Version>
+    <Version>1.9.23</Version>
     <ApplicationIcon>MiTVCast.ico</ApplicationIcon>
     <Description>MiTVCast 局域网视频投屏</Description>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="MiTVCast.ico" />
     <EmbeddedResource Include="..\..\Resources\Startup\mitv_start.wav" LogicalName="MiTVCast.Startup.wav" />
+    <EmbeddedResource Include="..\..\Resources\Live\official.json" LogicalName="MiTVCast.Live.json" />
     <Resource Include="..\..\Resources\DeviceArt\*.png" Link="DeviceArt\%(Filename)%(Extension)" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Security" />
     <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Runtime.Serialization" />
     <InternalsVisibleTo Include="MiTVCast.Tests" />
   </ItemGroup>
 </Project>

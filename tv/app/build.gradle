@@ -6,12 +6,13 @@ android {
     namespace 'local.mitvcast.tv'
     compileSdk 36
     sourceSets.main.res.srcDir(layout.buildDirectory.dir('generated/deviceArt'))
+    sourceSets.main.assets.srcDir(rootProject.file('../Resources/Live'))
     defaultConfig {
         applicationId 'local.mitvcast.tv'
         minSdk 23
         targetSdk 35
-        versionCode 27
-        versionName '1.26'
+        versionCode 28
+        versionName '1.27'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

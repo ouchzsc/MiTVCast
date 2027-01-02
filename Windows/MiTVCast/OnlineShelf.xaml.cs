@@ -36,6 +36,7 @@ public partial class OnlineShelf : UserControl
     public OnlineShelf()
     {
         InitializeComponent();
+        guideTimer.Tick += (_, _) => LoadGuide(automatic: true);
         Cinema.Return += () => home?.Invoke();
         Cinema.Manage += () =>
         {
@@ -77,9 +78,8 @@ public partial class OnlineShelf : UserControl
         var card = live ? HomeDevice.Live : HomeDevice.Vod;
         Heading.Text = card.Name;
         Artwork.Source = new BitmapImage(new Uri(card.Art));
-        EmptyTitle.Text = live ? "添加第一个频道" : "添加第一部影片";
-        Hint.Text = live ? "添加 M3U 频道列表，也可以直接播放 M3U8 直播。" :
-            "添加 MP4、M3U8、M3U 片单或 TVBox 纯数据接口。";
+        EmptyTitle.Text = "添加第一部影片";
+        Hint.Text = "添加 MP4、M3U8、M3U 片单或 TVBox 纯数据接口。";
         SetBackLabel();
         storage = new OnlineSubscriptions(folder, live);
         try { sources = storage.Read(); }
@@ -88,7 +88,8 @@ public partial class OnlineShelf : UserControl
             EmptyTitle.Text = "无法读取订阅";
             Hint.Text = "请确认正在使用保存订阅的 Windows 账户，并检查本机文件权限。";
             EmptyTools.Visibility = Visibility.Collapsed;
-            Empty.Visibility = Visibility.Visible;
+            if (live) ShowGuide(true);
+            else Empty.Visibility = Visibility.Visible;
             return;
         }
         EmptyTools.Visibility = Visibility.Visible;
@@ -100,6 +101,7 @@ public partial class OnlineShelf : UserControl
     {
         Player?.Close();
         Cinema.Close();
+        ShowGuide(false);
         SourceBrowser.Visibility = Visibility.Visible;
         CancelRequest();
         history.Clear();
@@ -129,21 +131,24 @@ public partial class OnlineShelf : UserControl
         SelectSource();
     }
 
-    private void Display()
+    private void Display(bool guide = false)
     {
         imported = null;
         Editor.Visibility = Visibility.Collapsed;
         PageContent.IsEnabled = true;
         Address.Clear();
         LabelBox.Clear();
-        Empty.Visibility = VisibleIf(sources.Count == 0);
-        Browser.Visibility = Tools.Visibility = VisibleIf(sources.Count > 0);
+        Empty.Visibility = VisibleIf(!live && sources.Count == 0);
+        Tools.Visibility = VisibleIf(live || sources.Count > 0);
+        GuideToggle.Visibility = VisibleIf(live && sources.Count > 0);
+        ShowGuide(live && (guide || sources.Count == 0));
         SetBackLabel();
     }
 
     private void SetBackLabel()
     {
-        var label = history.Count != 0 ? "上一级" : HasCinema ? "返回影视首页" : "返回选择设备";
+        var label = GuidePage.Visibility == Visibility.Visible && sources.Count > 0 ? "返回我的来源" :
+            history.Count != 0 ? "上一级" : HasCinema ? "返回影视首页" : "返回选择设备";
         AutomationProperties.SetName(ReturnButton, label);
         ReturnButton.ToolTip = label + "  Esc";
     }
@@ -164,7 +169,7 @@ public partial class OnlineShelf : UserControl
         {
             items = Array.Empty<OnlineEntry>();
             Entries.ItemsSource = null;
-            if (IsVisible) Start.Focus();
+            if (IsVisible) (live ? GuideReload : Start).Focus();
         }
     }
 
@@ -430,7 +435,7 @@ public partial class OnlineShelf : UserControl
         if (sender is Button { DataContext: OnlineEntry entry }) RequestCast(entry);
     }
 
-    internal bool CanCast(OnlineEntry entry) => IsVisible && !entry.IsFolder && !entry.IsSite &&
+    internal bool CanCast(OnlineEntry entry) => IsVisible && !GuidePage.IsVisible && !entry.IsFolder && !entry.IsSite &&
         (Cinema.IsVisible ? Cinema.CanCast(entry) : page != null && pending == null && Entries.Items.Contains(entry));
 
     private void RequestCast(OnlineEntry entry)
@@ -507,7 +512,18 @@ public partial class OnlineShelf : UserControl
         if (Player is { } player) { player.Close(); return; }
         if (ManageMenu.IsOpen) { ManageMenu.IsOpen = false; Manage.Focus(); return; }
         if (Groups.IsDropDownOpen) { Groups.IsDropDownOpen = false; return; }
-        if (Editor.IsVisible) { Display(); (sources.Count > 0 ? Manage : Start).Focus(); return; }
+        if (Editor.IsVisible)
+        {
+            Display(GuidePage.IsVisible);
+            (GuidePage.IsVisible ? NewSource : sources.Count > 0 ? Manage : Start).Focus();
+            return;
+        }
+        if (GuidePage.IsVisible)
+        {
+            if (sources.Count > 0) { Display(); GuideToggle.Focus(); }
+            else home?.Invoke();
+            return;
+        }
         if (Cinema.IsVisible) { Cinema.Back(); return; }
         if (history.Count == 0)
         {
@@ -523,6 +539,7 @@ public partial class OnlineShelf : UserControl
     private void ReloadClick(object sender, RoutedEventArgs e) => Refresh();
     internal void Refresh()
     {
+        if (PageContent.IsEnabled && GuidePage.IsVisible) { LoadGuide(); return; }
         if (PageContent.IsEnabled && Cinema.IsVisible) { Cinema.Refresh(); return; }
         if (!PageContent.IsEnabled || pending != null) return;
         if (page != null) Load(page, Title.Text, Search.Text, ActiveGroup ?? retryGroup, Entries.SelectedIndex, checkLinks: true);

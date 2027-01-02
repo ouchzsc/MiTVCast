@@ -14,7 +14,9 @@ let package = Package(
         .target(name: "DeviceArtwork", resources: ["mac", "win", "tv", "mark", "live", "vod"].map {
             .embedInCode("../../Resources/DeviceArt/" + $0 + ".png")
         } + [.embedInCode("../../Resources/Startup/mitv_start.wav")]),
-        .executableTarget(name: "MiTVCast", dependencies: ["CastCore", "DeviceArtwork"]),
+        .executableTarget(name: "MiTVCast", dependencies: ["CastCore", "DeviceArtwork"],
+            resources: [.embedInCode("../../Resources/Live/official.json"),
+                        .embedInCode("../../Resources/Live/player.js")]),
         .testTarget(name: "CastCoreTests", dependencies: ["CastCore"]),
         .testTarget(name: "DesktopTests", dependencies: ["CastCore", "MiTVCast", "DeviceArtwork"])
     ],

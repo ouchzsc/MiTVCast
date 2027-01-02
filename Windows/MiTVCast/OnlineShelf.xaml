@@ -61,6 +61,31 @@
                 <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="White"/></Trigger>
             </Style.Triggers>
         </Style>
+        <Style x:Key="LiveCards" TargetType="ItemsControl">
+            <Setter Property="Margin" Value="0,0,-10,0"/>
+            <Setter Property="ItemsPanel">
+                <Setter.Value><ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate></Setter.Value>
+            </Setter>
+            <Setter Property="ItemTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <Button Click="OpenShow" Height="71" Margin="0,0,10,10" Background="{StaticResource Card}"
+                                HorizontalContentAlignment="Stretch" AutomationProperties.Name="{Binding Title}"
+                                AutomationProperties.HelpText="{Binding Detail}" ToolTip="{Binding Detail}">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" FontFamily="Segoe MDL2 Assets" Text="&#xE8A7;"
+                                           VerticalAlignment="Center" Foreground="{StaticResource Soft}" Margin="10,0,0,0"/>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Title}" FontSize="15" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding Detail}" FontSize="12" FontWeight="Normal" Margin="0,5,0,0"
+                                               Foreground="{StaticResource Soft}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Button>
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="Panel" TargetType="Border">
             <Setter Property="Background" Value="#202022"/>
             <Setter Property="BorderBrush" Value="#1CFFFFFF"/>
@@ -237,6 +262,7 @@
                 <Button x:Name="ReturnButton" Style="{StaticResource Symbol}" Click="ReturnClick"
                         Content="&#xE76B;" Foreground="White" Margin="0,0,12,0"/>
                 <StackPanel x:Name="Tools" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed">
+                    <Button x:Name="GuideToggle" Click="GuideClick" Content="CCTV · NBA" Margin="0,0,12,0" Visibility="Collapsed"/>
                     <Button x:Name="ImportPlaylist" Click="ImportClick" AutomationProperties.Name="导入 M3U"
                             ToolTip="将含公网直链的片单复制到本机，原文件可以移走">
                         <StackPanel Orientation="Horizontal">
@@ -252,6 +278,43 @@
                     </Button>
                 </StackPanel>
                 <TextBlock x:Name="Heading" FontSize="23" FontWeight="Bold" VerticalAlignment="Center"/>
+            </DockPanel>
+
+            <DockPanel x:Name="GuidePage" Grid.Row="1" Visibility="Collapsed">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+                    <Button x:Name="GuideReload" DockPanel.Dock="Right" Style="{StaticResource Symbol}" Content="&#xE72C;"
+                            Click="ReloadClick" ToolTip="刷新节目  Ctrl+R" AutomationProperties.Name="刷新节目"/>
+                    <TextBlock x:Name="GuideInfo" VerticalAlignment="Center" Foreground="{StaticResource Soft}" TextWrapping="Wrap"/>
+                </DockPanel>
+                <ScrollViewer x:Name="GuideScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Text="NBA 央视转播" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12"/>
+                        <TextBlock x:Name="GamesInfo" Foreground="{StaticResource Soft}" Margin="0,0,0,12"/>
+                        <ItemsControl x:Name="Games">
+                            <ItemsControl.ItemTemplate><DataTemplate>
+                                <Button Click="OpenShow" Height="52" Margin="0,0,0,10" HorizontalContentAlignment="Stretch"
+                                        AutomationProperties.Name="{Binding Detail}" ToolTip="{Binding Detail}">
+                                    <DockPanel>
+                                        <TextBlock Text="直播中" Foreground="#FF7982" Margin="0,0,14,0"/>
+                                        <TextBlock Text="{Binding Title}" Margin="0,0,14,0"/>
+                                        <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                </Button>
+                            </DataTemplate></ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <StackPanel x:Name="PreviewSection" Visibility="Collapsed">
+                            <TextBlock Text="转播预告（北京时间） · 开播后确认是否免费" Foreground="{StaticResource Soft}" FontSize="12"/>
+                            <ItemsControl x:Name="Previews">
+                                <ItemsControl.ItemTemplate><DataTemplate>
+                                    <TextBlock Text="{Binding}" ToolTip="{Binding}" TextTrimming="CharacterEllipsis" Margin="0,6,0,0"/>
+                                </DataTemplate></ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                        <TextBlock Text="CCTV 央视直播" FontSize="18" FontWeight="SemiBold" Margin="0,14,0,12"/>
+                        <TextBlock x:Name="ProgramsInfo" Foreground="{StaticResource Soft}"/>
+                        <ItemsControl x:Name="Programs" Style="{StaticResource LiveCards}"/>
+                    </StackPanel>
+                </ScrollViewer>
             </DockPanel>
 
             <Grid x:Name="Empty" Grid.Row="1" Visibility="Collapsed">

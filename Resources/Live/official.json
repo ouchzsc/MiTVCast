@@ -1,0 +1,20 @@
+[
+  {"id": "cctv1", "group": "CCTV", "title": "CCTV-1 综合", "url": "https://tv.cctv.com/live/cctv1/"},
+  {"id": "cctv2", "group": "CCTV", "title": "CCTV-2 财经", "url": "https://tv.cctv.com/live/cctv2/"},
+  {"id": "cctv3", "group": "CCTV", "title": "CCTV-3 综艺", "url": "https://tv.cctv.com/live/cctv3/"},
+  {"id": "cctv4", "group": "CCTV", "title": "CCTV-4 中文国际", "url": "https://tv.cctv.com/live/cctv4/"},
+  {"id": "cctv5", "group": "CCTV", "title": "CCTV-5 体育", "url": "https://tv.cctv.com/live/cctv5/"},
+  {"id": "cctv5plus", "group": "CCTV", "title": "CCTV-5+ 体育赛事", "url": "https://tv.cctv.com/live/cctv5plus/"},
+  {"id": "cctv6", "group": "CCTV", "title": "CCTV-6 电影", "url": "https://tv.cctv.com/live/cctv6/"},
+  {"id": "cctv7", "group": "CCTV", "title": "CCTV-7 国防军事", "url": "https://tv.cctv.com/live/cctv7/"},
+  {"id": "cctv8", "group": "CCTV", "title": "CCTV-8 电视剧", "url": "https://tv.cctv.com/live/cctv8/"},
+  {"id": "cctvjilu", "group": "CCTV", "title": "CCTV-9 纪录", "url": "https://tv.cctv.com/live/cctvjilu/"},
+  {"id": "cctv10", "group": "CCTV", "title": "CCTV-10 科教", "url": "https://tv.cctv.com/live/cctv10/"},
+  {"id": "cctv11", "group": "CCTV", "title": "CCTV-11 戏曲", "url": "https://tv.cctv.com/live/cctv11/"},
+  {"id": "cctv12", "group": "CCTV", "title": "CCTV-12 社会与法", "url": "https://tv.cctv.com/live/cctv12/"},
+  {"id": "cctv13", "group": "CCTV", "title": "CCTV-13 新闻", "url": "https://tv.cctv.com/live/cctv13/"},
+  {"id": "cctvchild", "group": "CCTV", "title": "CCTV-14 少儿", "url": "https://tv.cctv.com/live/cctvchild/"},
+  {"id": "cctv15", "group": "CCTV", "title": "CCTV-15 音乐", "url": "https://tv.cctv.com/live/cctv15/"},
+  {"id": "cctv16", "group": "CCTV", "title": "CCTV-16 奥林匹克", "url": "https://tv.cctv.com/live/cctv16/"},
+  {"id": "cctv17", "group": "CCTV", "title": "CCTV-17 农业农村", "url": "https://tv.cctv.com/live/cctv17/"}
+]
